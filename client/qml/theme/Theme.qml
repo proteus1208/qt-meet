@@ -4,7 +4,7 @@ import QtMeet
 QtObject {
     readonly property bool dark: Shell.darkMode
     readonly property color rail: dark ? "#141623" : "#f7f8fc"
-    readonly property color chatBg: dark ? "#14192b" : "#e6eff6"
+    readonly property color chatBg: dark ? "#14192b" : "#d7e9d3"
     readonly property color bg: dark ? "#10121d" : "#f1f3fa"
     readonly property color surface: dark ? "#181b2a" : "#ffffff"
     readonly property color surfaceAlt: dark ? "#202436" : "#e9edf6"
@@ -22,7 +22,12 @@ QtObject {
     readonly property color dangerSoft: dark ? "#482533" : "#fce4eb"
     readonly property color stop: "#96364c"
     readonly property color bubbleIn: dark ? surfaceAlt : "#ffffff"
-    readonly property color bubbleOut: dark ? "#5746b9" : "#d3e6ff"
+    readonly property color bubbleOut: dark ? "#5746b9" : "#e8ffdc"
+    readonly property int gapXs: 4
+    readonly property int gapSm: 8
+    readonly property int gap: 12
+    readonly property int gapLg: 16
+    readonly property int inset: 24
     readonly property int radius: 16
     readonly property int radiusSm: 10
 

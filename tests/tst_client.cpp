@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QIcon>
 #include <QQuickItem>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -573,6 +574,7 @@ private Q_SLOTS:
         Client a(port), b(port);
         a.session.restoreLogin(temp.filePath("client.ini"));
         DesktopShell shell("QtMeet test");
+        QVERIFY(!QGuiApplication::windowIcon().pixmap(32, 32).isNull());
         qmlRegisterSingletonInstance("QtMeet", 1, 0, "Shell", &shell);
         qmlRegisterType<RetryCountdown>("QtMeet", 1, 0, "RetryCountdown");
         qmlRegisterType<SoftwareVideo>("QtMeet", 1, 0, "SoftwareVideo");
@@ -664,6 +666,58 @@ private Q_SLOTS:
         a.chat.sendText("Great. I'll share my screen.\nSee you in a minute!");
         QTRY_COMPARE(b.messages.rowCount(), 3);
         snapshot("thread");
+        {
+            auto *input = qobject_cast<QQuickItem *>(item("composer"));
+            auto *toggle = qobject_cast<QQuickItem *>(item("emojiToggle"));
+            QVERIFY(input && toggle);
+            input->forceActiveFocus();
+            input->setProperty("text", "Hi :rocket");
+            input->setProperty("cursorPosition", 10);
+            QTRY_VERIFY(item("completions")->property("visible").toBool());
+            QTest::keyClick(window, Qt::Key_Tab);
+            QTRY_COMPARE(input->property("text").toString(), QStringLiteral("Hi \U0001F680"));
+            input->setProperty("text", "@riv");
+            input->setProperty("cursorPosition", 4);
+            QTRY_VERIFY(item("completions")->property("visible").toBool());
+            snapshot("mentions");
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE(input->property("text").toString(), QString("@river "));
+            QTRY_VERIFY(!b.chat.typingName().isEmpty());
+            input->setProperty("text", "Hi there!");
+            QVERIFY(QMetaObject::invokeMethod(input, "select", Q_ARG(int, 3), Q_ARG(int, 8)));
+            const auto point = toggle->mapToScene({12, 18}).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, {}, point);
+            auto *ripple = toggle->findChild<QObject *>("pressRipple");
+            QVERIFY(ripple);
+            QTRY_VERIFY(ripple->property("active").toBool());
+            QCOMPARE(toggle->scale(), 1.0);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, point);
+            QTRY_VERIFY(item("emojiSearch") && item("emojiSearch")->property("activeFocus").toBool());
+            snapshot("emoji");
+            const auto smile = QStringLiteral("\U0001F600");
+            QTRY_VERIFY(item("emoji-" + smile));
+            QVERIFY(QMetaObject::invokeMethod(item("emoji-" + smile), "click"));
+            QTRY_COMPARE(input->property("text").toString(), "Hi " + smile + "!");
+            QCOMPARE(input->property("cursorPosition").toInt(), 3 + smile.size());
+            QTRY_VERIFY(input->hasActiveFocus());
+            QTest::keyClick(window, Qt::Key_Period, Qt::ControlModifier);
+            QTRY_VERIFY(item("emojiSearch")->property("activeFocus").toBool());
+            item("emojiSearch")->setProperty("text", "heart on fire");
+            QTRY_COMPARE(item("emojiGrid")->property("count").toInt(), 1);
+            QTest::keyClick(window, Qt::Key_Return);
+            const auto sequence = QStringLiteral("\u2764\uFE0F\u200D\U0001F525");
+            QTRY_COMPARE(input->property("text").toString(), "Hi " + smile + sequence + "!");
+            QCOMPARE(input->property("cursorPosition").toInt(), 3 + smile.size() + sequence.size());
+            QCOMPARE(b.messages.rowCount(), 3);
+            QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+            QTRY_VERIFY(item("emojiTab-clock"));
+            QVERIFY(QMetaObject::invokeMethod(item("emojiTab-clock"), "click"));
+            QTRY_COMPARE(item("emojiGrid")->property("count").toInt(), 2);
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!item("emojiPicker")->property("visible").toBool());
+            QCOMPARE(input->property("text").toString(), "Hi " + smile + sequence + "!");
+            input->setProperty("text", "");
+        }
         QVERIFY(item("messageList")->property("reuseItems").toBool());
         const auto dark = window->color();
         shell.setDarkMode(false);
@@ -848,6 +902,7 @@ private Q_SLOTS:
         if (qEnvironmentVariable("QT_QUICK_BACKEND") == "software")
             QCOMPARE(a.call.quality().value("renderer").toString(), QString("CPU"));
         QTRY_VERIFY(item("autoQuality"));
+        QVERIFY(item("autoQuality")->property("width").toReal() >= 42);
         QVERIFY(a.call.automaticQuality());
         QVERIFY(QMetaObject::invokeMethod(item("autoQuality"), "click"));
         QVERIFY(!a.call.automaticQuality());
@@ -1000,6 +1055,30 @@ private Q_SLOTS:
         QTRY_COMPARE(a.messages.rowCount(), 2);
         QCOMPARE(a.chat.activeUnread(), 0);
         QCOMPARE(incoming.size(), 1);
+        QVERIFY(QMetaObject::invokeMethod(item("callEmojiToggle"), "click"));
+        QTRY_VERIFY(item("emojiSearch") && item("emojiSearch")->property("activeFocus").toBool());
+        snapshot("meeting-emoji");
+        const auto smile = QStringLiteral("\U0001F600");
+        QTRY_VERIFY(item("emoji-" + smile));
+        QVERIFY(QMetaObject::invokeMethod(item("emoji-" + smile), "click"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(b.messages.rowCount(), 3);
+        QCOMPARE(b.messages.index(2).data(ChatModel::TextRole).toString(), smile);
+        snapshot("meeting-sent");
+        const auto mid = b.messages.index(2).data(ChatModel::MessageIdRole).toLongLong();
+        b.chat.pinMessage(mid, true);
+        QTRY_VERIFY(a.messages.index(2).data(ChatModel::PinnedRole).toBool());
+        b.chat.sendText("Thanks", mid);
+        QTRY_COMPARE(a.messages.rowCount(), 4);
+        QTRY_COMPARE(a.messages.index(3).data(ChatModel::ReplyPreviewRole).toString(), smile);
+        QTRY_VERIFY(b.messages.index(3).data(ChatModel::SeenRole).toBool());
+        a.chat.deleteMessage(mid);
+        QTRY_VERIFY(b.messages.index(2).data(ChatModel::DeletedRole).toBool());
+        QVERIFY(b.messages.index(3).data(ChatModel::ReplyPreviewRole).toString().isEmpty());
+        b.chat.openConversation(b.call.meetingConversationId(), "Design review");
+        QTRY_COMPARE(b.messages.rowCount(), 4);
+        QVERIFY(b.messages.index(2).data(ChatModel::DeletedRole).toBool());
+        QVERIFY(b.messages.index(3).data(ChatModel::SeenRole).toBool());
         b.chat.openConversationWith(a.session.userId(), a.session.displayName());
         QTRY_COMPARE(b.messages.rowCount(), 3);
         b.call.leaveMeeting();

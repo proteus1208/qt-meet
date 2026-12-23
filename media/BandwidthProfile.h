@@ -23,7 +23,7 @@ struct BandwidthProfile
 
     bool sameGeometry(const BandwidthProfile &other) const;
 
-    static BandwidthProfile fromVideoBitrateKbps(int kbps);
+    static BandwidthProfile fromVideoBitrateKbps(int kbps, bool screen = false);
     static BandwidthProfile fromTier(int tier); // 0..3
     static int clampTier(int tier);
 };

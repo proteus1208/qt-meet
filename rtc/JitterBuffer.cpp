@@ -52,7 +52,7 @@ bool JitterBuffer::pop(QByteArray &rtpPacket, qint64 nowUs)
     if (it == m_packets.end()) {
         if (m_gapSinceUs < 0)
             m_gapSinceUs = nowUs;
-        if (m_packets.lastKey() - m_nextSequence >= 8
+        if (m_packets.lastKey() - m_nextSequence >= (m_repairPending ? 128u : 8u)
             || nowUs - m_gapSinceUs >= m_stats.delayMs * 1000LL) {
             m_stats.lost += m_packets.firstKey() - m_nextSequence;
             m_nextSequence = m_packets.firstKey();
@@ -67,6 +67,7 @@ bool JitterBuffer::pop(QByteArray &rtpPacket, qint64 nowUs)
         return false;
 
     m_gapSinceUs = -1;
+    if (m_nextSequence >= m_lastReported) m_repairPending = false;
     rtpPacket = it.value();
     m_packets.erase(it);
     ++m_nextSequence;
@@ -75,7 +76,15 @@ bool JitterBuffer::pop(QByteArray &rtpPacket, qint64 nowUs)
 
 QList<quint16> JitterBuffer::takeNackList()
 {
-    const QList<quint16> out = m_missing;
+    QList<quint16> out;
+    for (quint16 seq : std::as_const(m_missing)) {
+        const auto key = m_nextSequence + quint16(seq - quint16(m_nextSequence));
+        if (key < m_lastReported) continue;
+        if (key - m_nextSequence >= 32) break;
+        out.append(seq);
+        m_lastReported = key + 1;
+    }
+    if (!out.isEmpty()) m_repairPending = true;
     m_missing.clear();
     return out;
 }
@@ -93,6 +102,8 @@ void JitterBuffer::reset()
     m_packets.clear();
     m_missing.clear();
     m_started = false;
+    m_lastReported = 0;
+    m_repairPending = false;
     m_nextSequence = 0;
     m_needKeyFrame = false;
     m_stats = m_previous = {};

@@ -57,6 +57,7 @@ public:
     ChannelService    *channels() const;
     StorageManager    *storage() const;
     const ServerSettings &settings() const;
+    void setDatabase(const DatabaseSettings &db) { if (!m_running) m_settings.database = db; }
 
 Q_SIGNALS:
     void runningChanged();

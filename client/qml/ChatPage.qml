@@ -104,6 +104,7 @@ RowLayout {
                 height: 70
                 padding: 10
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
+                PressFeedback { ink: root.theme.accent; radius: 12 }
                 background: Rectangle {
                     color: contact.selected ? root.theme.accentSoft :
                            contact.hovered || contact.visualFocus ? root.theme.surfaceHover : "transparent"

@@ -43,6 +43,7 @@ public:
 
     bool sendFrame(int trackId, const QByteArray &frame, quint32 rtpTimestamp);   // packetized by the track handler chain
     bool sendRtp(int trackId, const QByteArray &rtpPacket);                       // SFU forwarding, already packetized
+    bool requestPackets(int trackId, quint32 ssrc, const QList<quint16> &missing);
     void requestKeyFrame(int trackId);                                            // sends PLI
 
     void    close();

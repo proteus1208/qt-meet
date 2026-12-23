@@ -38,6 +38,11 @@ struct MessageRecord
     QString        text;
     QString        fileId;
     qint64         timestampMs = 0;
+    MessageId      replyTo = 0;
+    QString        replyPreview;
+    bool           pinned = false;
+    bool           deleted = false;
+    bool           seen = false;
 };
 
 struct RecentChatRecord

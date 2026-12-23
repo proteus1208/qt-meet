@@ -32,6 +32,7 @@ private:
     bool       m_currentKey = false;
     quint16    m_nextSequence = 0;
     bool       m_fragmented = false;
+    bool       m_dropTimestamp = false;
     bool       m_ready = false;
 };
 

@@ -1,6 +1,7 @@
 #include "Sfu.h"
 
 #include <QRandomGenerator>
+#include <QSet>
 
 #include "common/Logger.h"
 #include "rtc/RtcPeer.h"
@@ -17,8 +18,11 @@ struct Sfu::Participant
     QHash<UserId, int> audioSendByPublisher; // publisher -> track id on this peer
     QHash<UserId, int> videoSendByPublisher;
     QHash<UserId, int> preferredLayer;
+    QSet<UserId> needsRefresh;
     quint32            audioSsrc = 0;
     quint32            videoSsrc = 0;
+    int nextSequence = -1;
+    quint32 inputSsrc = 0;
     bool               localPublisher = false; // IPTV server-side source
 };
 
@@ -300,6 +304,24 @@ void Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &p
     if (!pub)
         return;
     const bool isVideo = (trackId == pub->videoRecvTrack);
+    RtpInfo info;
+    if (!RtpUtil::parse(packet, info) || info.isRtcp) return;
+    if (isVideo && pub->peer) {
+        if (pub->inputSsrc != info.ssrc) {
+            pub->inputSsrc = info.ssrc;
+            pub->nextSequence = -1;
+        }
+        const int gap = pub->nextSequence < 0 ? 0 : qint16(info.sequence - pub->nextSequence);
+        if (gap > 0 && gap <= 32) {
+            QList<quint16> missing;
+            for (int i = 0; i < gap; ++i) missing.append(quint16(pub->nextSequence + i));
+            pub->peer->requestPackets(trackId, info.ssrc, missing);
+        }
+        if (gap >= 0) pub->nextSequence = quint16(info.sequence + 1);
+    }
+    // The outgoing SSRC is identical for all subscribers of this publisher.
+    QByteArray copy = packet;
+    RtpUtil::rewriteSsrc(copy, isVideo ? pub->videoSsrc : pub->audioSsrc);
 
     for (Participant *sub : room.participants) {
         if (sub->user == publisher)
@@ -308,9 +330,16 @@ void Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &p
                                      : sub->audioSendByPublisher.value(publisher, -1);
         if (outTrack < 0 || !sub->peer)
             continue;
-        QByteArray copy = packet;
-        RtpUtil::rewriteSsrc(copy, isVideo ? pub->videoSsrc : pub->audioSsrc);
-        sub->peer->sendRtp(outTrack, copy);
+        if (!sub->peer->sendRtp(outTrack, copy) && isVideo)
+            sub->needsRefresh.insert(publisher);  // next successful send triggers recovery
+        else if (isVideo && sub->needsRefresh.remove(publisher)) {
+            auto request = proto::RtcSignal{};
+            request.set_session_id(room.roomId.toStdString());
+            request.mutable_reception()->set_key_frame(true);
+            request.mutable_reception()->set_kind(proto::MEDIA_VIDEO);
+            QMetaObject::invokeMethod(this, [this, publisher, request] { Q_EMIT signalForUser(publisher, request); },
+                                      Qt::QueuedConnection);
+        }
     }
 }
 

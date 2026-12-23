@@ -24,7 +24,7 @@ public:
     int averageUs() const { return m_budget.averageUs(); }
     void requestKeyFrame();
     void discardPending();
-    void submit(const FrameRef &frame);
+    void submit(const FrameRef &frame, bool screen = false);
 
 Q_SIGNALS:
     void encoded(const QByteArray &annexB, quint32 rtpTimestamp);

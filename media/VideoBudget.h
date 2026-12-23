@@ -49,7 +49,8 @@ public:
             if (++m_slow < 2)
                 return false;
             m_slow = 0;
-            const int lower = height > 480 ? (fps > 24 && m_limit > 2600 ? 2600 : 1400)
+            const int lower = height > 720 ? 1800 : height == 720 && fps <= 15 ? 950
+                              : height > 480 ? (fps > 24 && m_limit > 2600 ? 2600 : 1400)
                               : height > 360 ? 650 : 350;
             m_limit = qMin(m_limit, lower);
             return slow;

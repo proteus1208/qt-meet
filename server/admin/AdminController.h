@@ -59,10 +59,15 @@ public:
     void setAutoAccept(bool enabled);
     Q_INVOKABLE bool approveUser(quint64 user);
     Q_INVOKABLE bool resetPassword(quint64 user, const QString &password);
+    Q_INVOKABLE QVariantMap databaseSettings() const;
+    Q_INVOKABLE void databaseAction(const QVariantMap &values, const QString &action);
     Q_INVOKABLE void start();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void chooseFolder(const QUrl &folder);
 
+    Q_INVOKABLE void analyzeFeed(const QString &location, const QString &format);
+    Q_INVOKABLE bool saveFeed(const QString &id, const QString &name, const QString &location,
+                              const QString &format, int video, int audio, int bitrate);
     Q_INVOKABLE void refreshSources();
     Q_INVOKABLE void refreshChannels();
     /// videoIndex / audioIndex: 0 = None, 1..N = device from refreshSources lists.
@@ -79,12 +84,14 @@ public:
     Q_INVOKABLE int audioSourceIndexForLocation(const QString &location) const;
 
 Q_SIGNALS:
+    void databaseResult(bool success, const QString &message);
     void autoAcceptChanged();
     void hostedFolderChanged();
     void runningChanged();
     void statsChanged();
     void channelsChanged();
     void sourcesChanged();
+    void feedAnalyzed(const QString &location, const QString &format, const QVariantMap &info);
     void transportModeChanged();
     void errorOccurred(const QString &message);
 

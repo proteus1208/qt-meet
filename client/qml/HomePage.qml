@@ -206,13 +206,12 @@ Page {
         contentItem: ColumnLayout {
             spacing: 15
             Label { text: qsTr("Settings"); font.pixelSize: 23; font.weight: Font.DemiBold }
-            Switch { id: dark; objectName: "darkMode"; text: qsTr("Dark theme") }
-            Switch { id: notifications; objectName: "notifications"; text: qsTr("Message notifications") }
+            Toggle { id: dark; objectName: "darkMode"; text: qsTr("Dark theme") }
+            Toggle { id: notifications; objectName: "notifications"; text: qsTr("Message notifications") }
             RowLayout {
                 Layout.fillWidth: true
-                Switch {
+                Toggle {
                     objectName: "startAtLogin"
-                    opacity: 0.55
                     enabled: false
                     checked: false
                     text: qsTr("Start with Windows")

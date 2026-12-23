@@ -79,7 +79,7 @@ BandwidthProfile BandwidthProfile::fromTier(int tier)
     return fromVideoBitrateKbps(kAnchors[clampTier(tier)].kbps);
 }
 
-BandwidthProfile BandwidthProfile::fromVideoBitrateKbps(int kbps)
+BandwidthProfile BandwidthProfile::fromVideoBitrateKbps(int kbps, bool screen)
 {
     BandwidthProfile p;
     p.audioSampleRate = 48000;
@@ -97,6 +97,13 @@ BandwidthProfile BandwidthProfile::fromVideoBitrateKbps(int kbps)
     p.width = geo.width;
     p.height = geo.height;
     p.fps = geo.fps;
+    // Trade motion for the extra pixels needed to read small desktop text.
+    if (screen && kbps >= 1100) {
+        const bool fullHd = kbps >= 2400;
+        p.width = fullHd ? 1920 : 1280;
+        p.height = fullHd ? 1080 : 720;
+        p.fps = kbps >= 3200 ? 15 : fullHd ? 12 : 10;
+    }
     p.gopFrames = qMax(10, p.fps * 2);
 
     // Keep Opus running through minor video changes within a tier.

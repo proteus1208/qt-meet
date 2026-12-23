@@ -27,6 +27,7 @@ public:
         FileIdRole,
         FileNameRole,
         FileSizeRole,
+        SeenRole, ReplyIdRole, ReplyPreviewRole, PinnedRole, DeletedRole,
     };
 
     explicit ChatModel(QObject *parent = nullptr);
@@ -40,6 +41,8 @@ public:
     void appendOrConfirm(const proto::ChatEvt &message);
     void prependHistory(const QList<proto::ChatEvt> &messages, bool hasMore);
     void clear();
+    void apply(const proto::ChatAction &action);
+    MessageId newestIncoming() const;
 
     ConversationId conversation() const;
     MessageId      oldestMessageId() const;

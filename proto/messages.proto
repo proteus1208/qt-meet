@@ -116,6 +116,7 @@ message ChatSend {
   string         client_msg_id   = 3;
   string         text            = 4;
   ChatAttachment attachment      = 5;
+  uint64 reply_to_id = 6;
 }
 
 message ChatEvt {
@@ -128,6 +129,20 @@ message ChatEvt {
   int64          timestamp_ms    = 7;
   string         from_display_name = 8;
   uint64         to_user_id = 9; // direct messages only
+  uint64 reply_to_id = 10;
+  string reply_preview = 11;
+  bool pinned = 12;
+  bool deleted = 13;
+  bool seen = 14; // opened by at least one other member
+}
+
+message ChatAction {
+  enum Kind { UNKNOWN = 0; TYPING = 1; STOP_TYPING = 2; READ = 3; PIN = 4; UNPIN = 5; DELETE_MESSAGE = 6; }
+  Kind kind = 1;
+  uint64 conversation_id = 2;
+  uint64 message_id = 3;
+  uint64 actor_id = 4;
+  string actor_name = 5;
 }
 
 message ChatHistoryReq {
@@ -393,6 +408,7 @@ message Envelope {
     ChatEvt        chat_evt         = 31;
     ChatHistoryReq chat_history_req = 32;
     ChatHistoryRes chat_history_res = 33;
+    ChatAction chat_action = 34;
 
     FileOffer      file_offer       = 40;
     FileAccept     file_accept      = 41;

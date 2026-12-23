@@ -27,8 +27,13 @@ void RtpDepacketizer::push(const QByteArray &rtpPacket)
     }
 
     // An access unit can contain several NALs and each NAL may span many packets.
-    if (!m_current.isEmpty() && (info.timestamp != m_currentTimestamp || info.sequence != m_nextSequence))
-        reset();
+    if (info.timestamp != m_currentTimestamp) reset();
+    if (m_dropTimestamp) return;
+    if (!m_current.isEmpty() && info.sequence != m_nextSequence) {
+        m_current.clear();
+        m_dropTimestamp = true;
+        return;
+    }
     m_currentTimestamp = info.timestamp;
     m_nextSequence = quint16(info.sequence + 1);
     static const QByteArray prefix = QByteArray::fromHex("00000001");
@@ -36,7 +41,7 @@ void RtpDepacketizer::push(const QByteArray &rtpPacket)
         m_current += prefix;
         m_current.append(data, size);
         const int type = uchar(data[0]) & 31;
-        m_currentKey |= type == 5 || type == 7;
+        m_currentKey |= type == 5;
     };
     const auto *p = reinterpret_cast<const uchar *>(payload.constData());
     const int type = p[0] & 31;
@@ -86,6 +91,7 @@ bool RtpDepacketizer::takeFrame(Frame &out)
 void RtpDepacketizer::reset()
 {
     m_current.clear();
+    m_dropTimestamp = false;
     m_currentTimestamp = 0;
     m_currentKey = false;
     m_fragmented = false;

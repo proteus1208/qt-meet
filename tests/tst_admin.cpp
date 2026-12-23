@@ -3,6 +3,12 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QQuickItem>
+#include <QIcon>
+#include <QUdpSocket>
+#include <QProcess>
+#include "streaming/NetworkFeed.h"
+#include "services/ChannelService.h"
 #include <QTemporaryDir>
 
 #include "admin/AdminController.h"
@@ -27,6 +33,101 @@ class AdminTests : public QObject {
 private Q_SLOTS:
     void initTestCase() {
         QQuickStyle::setStyle("Basic");
+    }
+
+    void offlineChannels() {
+        QTemporaryDir temp;
+        qm::ServerSettings settings;
+        settings.dataDir = temp.path();
+        const QString url = "udp://239.5.4.3:5000";
+        QString id;
+        {
+            qm::ServerApp server(settings);
+            qm::AdminController admin(&server, temp.filePath("server.ini"));
+            QVERIFY(!admin.running());
+            QVERIFY(admin.saveFeed({}, "Broadcast", url, "mpegts", 0, 1, 1800));
+            id = admin.channels().first().toMap()["id"].toString();
+            QVERIFY(admin.saveFeed(id, "Other", url, "mpegts", 2, 3, 1800));
+        }
+        qm::ServerApp server(settings);
+        qm::AdminController admin(&server, temp.filePath("server.ini"));
+        QCOMPARE(admin.channels().size(),1);
+        const auto row = admin.channels().first().toMap();
+        QCOMPARE(row["name"].toString(), QString("Other"));
+        QCOMPARE(row["videoTrack"].toInt(), 2);
+        QVERIFY(!row["running"].toBool());
+        QVERIFY(admin.removeChannel(id));
+        QVERIFY(admin.channels().isEmpty());
+    }
+
+    void networkInput() {
+        const QString fixture = qEnvironmentVariable("QTMEET_TEST_TS");
+        if (fixture.isEmpty()) QSKIP("Set QTMEET_TEST_TS to the two-program MPEG-TS fixture");
+        QUdpSocket port;
+        QVERIFY(port.bind(QHostAddress::LocalHost, 0));
+        const auto url = QString("udp://127.0.0.1:%1").arg(port.localPort());
+        port.close();
+        QProcess stream;
+        stream.start(qEnvironmentVariable("QTMEET_FFMPEG", "ffmpeg"),
+            {"-loglevel","error","-re","-stream_loop","-1","-i",fixture,"-map","0","-c","copy",
+             "-program","program_num=101:st=0:st=1","-program","program_num=102:st=2:st=3","-f","mpegts",url});
+        QVERIFY(stream.waitForStarted());
+        auto spec = qm::NetworkFeed::source(url, "");
+        const auto info = qm::NetworkFeed::probe(spec);
+        QVERIFY2(info["format"].toString() == "mpegts", qPrintable(info["error"].toString()));
+        QCOMPARE(info["tracks"].toList().size(),4);
+        auto reader = qm::NetworkFeed::acquire(spec);
+        auto second = qm::NetworkFeed::acquire(spec);
+        QCOMPARE(reader.get(), second.get());
+        QSet<int> received;
+        connect(reader.get(), &qm::NetworkFeed::frame, this, [&](int i, const qm::FrameRef &) { received.insert(i); });
+        for (int i=0;i<4;++i) reader->select(i,true);
+        reader->start();
+        QTRY_COMPARE_WITH_TIMEOUT(received.size(),4,14000);
+        QCOMPARE(qm::NetworkFeed::probe(spec)["tracks"].toList().size(),4);
+        stream.write("q");
+        QVERIFY(stream.waitForFinished(4000));
+        reader.reset();
+        second.reset();
+    }
+
+    void postgres() {
+        const int port = qEnvironmentVariableIntValue("QTMEET_TEST_PG");
+        if (!port) QSKIP("Set QTMEET_TEST_PG to an isolated PostgreSQL test port");
+        qm::DatabaseSettings settings;
+        settings.postgres = true;
+        settings.port = port;
+        settings.password = qEnvironmentVariable("PGPASSWORD");
+        qm::StorageManager db(QString{});
+        db.setDatabase(settings);
+        QVERIFY(db.start().result());
+        qm::UserRecord user;
+        user.username = QUuid::createUuid().toString(QUuid::Id128);
+        user.displayName = "River Chen";
+        user.salt = QByteArray::fromHex("00ff91");
+        user.passwordHash = QByteArray::fromHex("01f0a000b5");
+        auto first = db.createUser(user).result();
+        QVERIFY(first && first->id);
+        QCOMPARE(db.userByName(user.username.toUpper()).result()->salt, user.salt);
+        QVERIFY(!db.searchUsers("river", 10).result().isEmpty());
+        user.username += "2";
+        auto second = db.createUser(user).result();
+        QVERIFY(second && second->id);
+        qm::MessageRecord message;
+        message.conversationId = db.directConversation(first->id,second->id).result();
+        QVERIFY(message.conversationId);
+        message.fromUser = first->id;
+        message.text = "Original";
+        message = db.saveMessage(message).result();
+        QVERIFY(message.id);
+        QVERIFY(db.changeMessage(message.conversationId,message.id,second->id,qm::StorageManager::MarkRead).result());
+        QVERIFY(!db.changeMessage(message.conversationId,message.id,second->id,qm::StorageManager::Delete).result());
+        QVERIFY(db.changeMessage(message.conversationId,message.id,second->id,qm::StorageManager::Pin).result());
+        const auto history = db.history(message.conversationId,0,50).result();
+        QCOMPARE(history.size(), 1);
+        QVERIFY(history.first().pinned && history.first().seen);
+        QCOMPARE(db.recentChats(first->id).result().size(), 1);
+        QVERIFY(db.createMeetingConversation({first->id, second->id}).result());
     }
 
     void existingAccounts() {
@@ -99,6 +200,7 @@ private Q_SLOTS:
         QVERIFY(admin.audioSourceLabels().isEmpty());
         QSignalSpy scans(&admin, &qm::AdminController::sourcesChanged);
         qm::DesktopShell shell("Admin test");
+        QVERIFY(!QGuiApplication::windowIcon().pixmap(32, 32).isNull());
         qmlRegisterSingletonInstance("QtMeet.Server", 1, 0, "Admin", &admin);
         qmlRegisterSingletonInstance("QtMeet", 1, 0, "Shell", &shell);
         QQmlApplicationEngine engine;
@@ -158,6 +260,25 @@ private Q_SLOTS:
                 window->grabWindow().save(QString("admin%1.png").arg(i));
         }
         QCOMPARE(scans.size(), 0);
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openDatabase"), "click"));
+        auto *databaseDialog = window->findChild<QObject *>("databaseDialog");
+        QVERIFY(databaseDialog);
+        auto *databaseEngine = databaseDialog->findChild<QObject *>("databaseEngine");
+        QVERIFY(databaseEngine);
+        databaseEngine->setProperty("currentIndex",1);
+        QTest::qWait(120);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("postgres.png");
+        QVERIFY(QMetaObject::invokeMethod(databaseDialog,"close"));
+        auto *choice = window->findChild<QQuickItem *>("deliveryMode");
+        QVERIFY(choice);
+        QTest::mouseClick(window, Qt::LeftButton, {}, choice->mapToScene({20, 20}).toPoint());
+        QTRY_VERIFY(choice->property("down").toBool());
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) {
+            QTest::qWait(160);
+            window->grabWindow().save("delivery-mode.png");
+        }
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!choice->property("down").toBool());
         window->setProperty("currentPage", 2);
         auto *editor = window->findChild<QObject *>("channelEditor");
         QVERIFY(editor);

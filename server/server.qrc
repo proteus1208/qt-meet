@@ -1,8 +1,14 @@
 <RCC>
     <qresource prefix="/">
+        <file>qml/theme/AppIcon.svg</file>
         <file>qml/AdminMain.qml</file>
+        <file>qml/DatabaseDialog.qml</file>
         <file alias="qml/theme/Theme.qml">../client/qml/theme/Theme.qml</file>
         <file alias="qml/theme/Dusk.svg">../client/qml/theme/Dusk.svg</file>
+        <file alias="qml/components/PressFeedback.qml">../client/qml/components/PressFeedback.qml</file>
+        <file alias="qml/components/Toggle.qml">../client/qml/components/Toggle.qml</file>
+        <file alias="qml/components/ValueSlider.qml">../client/qml/components/ValueSlider.qml</file>
+        <file alias="qml/components/ChoiceBox.qml">../client/qml/components/ChoiceBox.qml</file>
         <file alias="qml/components/ActionButton.qml">../client/qml/components/ActionButton.qml</file>
         <file alias="qml/components/Glyph.qml">../client/qml/components/Glyph.qml</file>
         <file alias="qml/components/Brand.qml">../client/qml/components/Brand.qml</file>

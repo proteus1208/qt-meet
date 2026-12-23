@@ -15,6 +15,7 @@ ApplicationWindow {
     minimumHeight: 620
     visible: true
     title: qsTr("QtMeet Server")
+    DatabaseDialog { id: databaseDialog }
     color: theme.bg
 
     readonly property Theme theme: Theme {}
@@ -428,7 +429,6 @@ ApplicationWindow {
                         }
                         ActionButton {
                             text: qsTr("Refresh")
-                            enabled: Admin.running
                             onClicked: Admin.refreshChannels()
                         }
                         ActionButton {
@@ -436,7 +436,6 @@ ApplicationWindow {
                             text: qsTr("Add channel")
                             kind: "primary"
                             glyph: "plus"
-                            enabled: Admin.running
                             onClicked: channelEditor.openCreate()
                         }
                     }
@@ -533,7 +532,7 @@ ApplicationWindow {
                                         text: {
                                             const v = chDelegate.modelData.videoLabel || "—"
                                             const a = chDelegate.modelData.audioLabel || "—"
-                                            return qsTr("Video %1 · Audio %2").arg(v).arg(a)
+                                            return (chDelegate.modelData.status ? chDelegate.modelData.status + " · " : "") + qsTr("Video %1 · Audio %2").arg(v).arg(a)
                                         }
                                         color: window.theme.textMuted
                                         font.pixelSize: 13
@@ -555,13 +554,11 @@ ApplicationWindow {
                                     }
                                     ActionButton {
                                         text: qsTr("Edit")
-                                        enabled: Admin.running
                                         onClicked: channelEditor.openEdit(chDelegate.modelData)
                                     }
                                     Item { Layout.fillWidth: true }
                                     ActionButton {
                                         text: qsTr("Remove")
-                                        enabled: Admin.running
                                         onClicked: Admin.removeChannel(chDelegate.modelData.id)
                                     }
                                 }
@@ -574,7 +571,7 @@ ApplicationWindow {
                         Layout.alignment: Qt.AlignHCenter
                         text: Admin.running
                               ? qsTr("No channels yet — press Add channel.")
-                              : qsTr("Start the service first, then add live channels.")
+                              : qsTr("Add channels now. Publishing starts with the server.")
                         color: window.theme.textDim
                         font.pixelSize: 13
                     }
@@ -593,7 +590,7 @@ ApplicationWindow {
                             wrapMode: Text.Wrap
                             color: window.theme.textMuted
                         }
-                        Switch {
+                        Toggle {
                             objectName: "autoAccept"
                             text: qsTr("Auto-accept new users")
                             checked: Admin.autoAccept
@@ -734,7 +731,17 @@ ApplicationWindow {
                     ColumnLayout {
                         width: settingsView.availableWidth
                         spacing: 18
-                        Switch { text: qsTr("Dark theme"); checked: Shell.darkMode; onToggled: Shell.darkMode = checked }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Toggle { text: qsTr("Dark theme"); checked: Shell.darkMode; onToggled: Shell.darkMode = checked }
+                            Item { Layout.fillWidth: true }
+                            ActionButton {
+                                objectName: "openDatabase"
+                                glyph: "server"
+                                text: qsTr("Database settings")
+                                onClicked: databaseDialog.open()
+                            }
+                        }
 
                         Label {
                             Layout.fillWidth: true
@@ -766,8 +773,10 @@ ApplicationWindow {
                                     font.pixelSize: 14
                                     font.bold: true
                                 }
-                                ComboBox {
+                                ChoiceBox {
                                     Layout.fillWidth: true
+                                    objectName: "deliveryMode"
+                                    Accessible.name: qsTr("Delivery mode")
                                     model: Admin.transportModeLabels
                                     currentIndex: Admin.transportMode
                                     onActivated: index => Admin.transportMode = index
@@ -776,8 +785,8 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     text: Admin.transportMode === 1
-                                          ? qsTr("Multicast: one shared encode for channels, best with many viewers.")
-                                          : qsTr("Direct: unicast SFU relay to each viewer and call participant.")
+                                          ? qsTr("Pause channel processing with no viewers. Each viewer receives a separate WebRTC stream.")
+                                          : qsTr("Keep channels active. Each viewer receives a separate WebRTC stream.")
                                     color: window.theme.textMuted
                                     font.pixelSize: 12
                                 }
@@ -794,11 +803,12 @@ ApplicationWindow {
                                     color: window.theme.textMuted
                                     font.pixelSize: 12
                                 }
-                                Slider {
+                                ValueSlider {
                                     Layout.fillWidth: true
                                     from: 200
                                     to: 4000
                                     stepSize: 50
+                                    Accessible.name: qsTr("Default channel bitrate")
                                     value: Admin.defaultChannelBitrateKbps
                                     onMoved: Admin.defaultChannelBitrateKbps = Math.round(value)
                                 }
@@ -815,11 +825,12 @@ ApplicationWindow {
                                     color: window.theme.textMuted
                                     font.pixelSize: 12
                                 }
-                                Slider {
+                                ValueSlider {
                                     Layout.fillWidth: true
                                     from: 200
                                     to: 4000
                                     stepSize: 50
+                                    Accessible.name: qsTr("Call bitrate")
                                     value: Admin.defaultCallBitrateKbps
                                     onMoved: Admin.defaultCallBitrateKbps = Math.round(value)
                                 }
@@ -836,11 +847,12 @@ ApplicationWindow {
                                     color: window.theme.textMuted
                                     font.pixelSize: 12
                                 }
-                                Slider {
+                                ValueSlider {
                                     Layout.fillWidth: true
                                     from: 200
                                     to: 4000
                                     stepSize: 50
+                                    Accessible.name: qsTr("Meeting bitrate")
                                     value: Admin.defaultMeetingBitrateKbps
                                     onMoved: Admin.defaultMeetingBitrateKbps = Math.round(value)
                                 }
@@ -885,6 +897,35 @@ ApplicationWindow {
         id: channelEditor
         objectName: "channelEditor"
         property string editId: ""
+        readonly property bool network: sourceType.currentIndex === 1
+        readonly property var formats: ["", "mpegts", "sdp", "mov", "flv", "hls"]
+        property var videos: []
+        property var audios: []
+        property bool analyzing: false
+        function clearTracks() {
+            videos = []
+            audios = []
+            feedStatus.text = qsTr("Analyze the feed to choose tracks.")
+        }
+        Connections {
+            target: Admin
+            function onFeedAnalyzed(location, format, info) {
+                channelEditor.analyzing = false
+                if (location !== address.text || format !== channelEditor.formats[demux.currentIndex]) return
+                const tracks = info.tracks || []
+                const chosenVideo = channelEditor.videos[videoBox.currentIndex - 1]
+                const chosenAudio = channelEditor.audios[audioBox.currentIndex - 1]
+                channelEditor.videos = tracks.filter(t => t.video && t.supported)
+                channelEditor.audios = tracks.filter(t => !t.video && t.supported)
+                videoBox.currentIndex = Math.max(chosenVideo ? 0 : Math.min(1, channelEditor.videos.length),
+                    channelEditor.videos.findIndex(t => chosenVideo && t.index === chosenVideo.index) + 1)
+                audioBox.currentIndex = Math.max(chosenAudio ? 0 : Math.min(1, channelEditor.audios.length),
+                    channelEditor.audios.findIndex(t => chosenAudio && t.index === chosenAudio.index) + 1)
+                feedStatus.text = info.error || qsTr("%1 · %2 video · %3 audio · %4 unsupported")
+                    .arg(info.format).arg(channelEditor.videos.length).arg(channelEditor.audios.length)
+                    .arg(tracks.filter(t => !t.supported).length)
+            }
+        }
         property bool isEdit: editId.length > 0
 
         parent: Overlay.overlay
@@ -893,7 +934,7 @@ ApplicationWindow {
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         title: isEdit ? qsTr("Edit channel") : qsTr("Create channel")
-        width: Math.min(480, window.width - 48)
+        width: Math.min(558, window.width - 48)
         padding: 20
 
         background: Rectangle {
@@ -909,6 +950,10 @@ ApplicationWindow {
 
         function openCreate() {
             editId = ""
+            sourceType.currentIndex = 0
+            address.clear()
+            demux.currentIndex = 0
+            clearTracks()
             nameField.text = ""
             Admin.refreshSources()
             videoBox.currentIndex = 0
@@ -921,9 +966,20 @@ ApplicationWindow {
         function openEdit(row) {
             editId = row.id || ""
             nameField.text = row.name || ""
-            Admin.refreshSources()
-            videoBox.currentIndex = Admin.videoSourceIndexForLocation(row.videoLocation || "")
-            audioBox.currentIndex = Admin.audioSourceIndexForLocation(row.audioLocation || "")
+            sourceType.currentIndex = row.url ? 1 : 0
+            if (row.url) {
+                address.text = row.url
+                demux.currentIndex = Math.max(0, formats.indexOf(row.format))
+                videos = row.videoTrack >= 0 ? [{index: row.videoTrack, label: row.videoLabel}] : []
+                audios = row.audioTrack >= 0 ? [{index: row.audioTrack, label: row.audioLabel}] : []
+                videoBox.currentIndex = videos.length
+                audioBox.currentIndex = audios.length
+                feedStatus.text = qsTr("Saved tracks. Analyze to refresh.")
+            } else {
+                Admin.refreshSources()
+                videoBox.currentIndex = Admin.videoSourceIndexForLocation(row.videoLocation || "")
+                audioBox.currentIndex = Admin.audioSourceIndexForLocation(row.audioLocation || "")
+            }
             bitrateSlider.value = row.bitrateKbps || Admin.defaultChannelBitrateKbps
             open()
             nameField.forceActiveFocus()
@@ -933,6 +989,13 @@ ApplicationWindow {
             const name = nameField.text.trim()
             if (name.length === 0)
                 return
+            if (network) {
+                const v = videos[videoBox.currentIndex - 1]
+                const a = audios[audioBox.currentIndex - 1]
+                if (Admin.saveFeed(editId, name, address.text, formats[demux.currentIndex],
+                                   v ? v.index : -1, a ? a.index : -1, Math.round(bitrateSlider.value))) close()
+                return
+            }
             const ok = isEdit
                        ? Admin.updateChannel(editId, name, videoBox.currentIndex,
                                              audioBox.currentIndex, Math.round(bitrateSlider.value))
@@ -943,9 +1006,57 @@ ApplicationWindow {
         }
 
         contentItem: ColumnLayout {
-            spacing: 12
-
+            spacing: window.theme.gapSm
+            ChoiceBox {
+                id: sourceType
+                objectName: "sourceType"
+                Layout.fillWidth: true
+                model: [qsTr("Camera, screen or microphone"), qsTr("Network stream")]
+                onActivated: {
+                    if (currentIndex === 0 && !Admin.videoSourceLabels.length) Admin.refreshSources()
+                    videoBox.currentIndex = 0
+                    audioBox.currentIndex = 0
+                }
+            }
+            Field {
+                id: address
+                objectName: "feedUrl"
+                Layout.fillWidth: true
+                visible: channelEditor.network
+                placeholderText: qsTr("udp://239.1.1.1:5000, RTSP, HTTP or .sdp path")
+                onTextEdited: channelEditor.clearTracks()
+            }
+            RowLayout {
+                visible: channelEditor.network
+                Layout.fillWidth: true
+                ChoiceBox {
+                    id: demux
+                    Layout.fillWidth: true
+                    model: [qsTr("Auto detect"), "MPEG-TS", "SDP / RTP", "MP4 / ISO BMFF", "FLV", "HLS"]
+                    onActivated: channelEditor.clearTracks()
+                }
+                ActionButton {
+                    objectName: "analyzeFeed"
+                    enabled: !!address.text.trim() && !channelEditor.analyzing
+                    text: channelEditor.analyzing ? qsTr("Analyzing…") : qsTr("Analyze")
+                    glyph: "search"
+                    onClicked: {
+                        channelEditor.analyzing = true
+                        Admin.analyzeFeed(address.text, channelEditor.formats[demux.currentIndex])
+                    }
+                }
+            }
             Label {
+                id: feedStatus
+                Layout.fillWidth: true
+                visible: channelEditor.network
+                textFormat: Text.PlainText
+                color: window.theme.textMuted
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+            }
+            Label {
+                visible: !channelEditor.network
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: Admin.audioSourceLabels.length < 2 && Admin.videoSourceLabels.length < 2
@@ -977,23 +1088,25 @@ ApplicationWindow {
                 color: window.theme.textMuted
                 font.pixelSize: 11
             }
-            ComboBox {
+            ChoiceBox {
                 id: videoBox
+                Accessible.name: qsTr("Video source")
                 enabled: count > 1
                 Layout.fillWidth: true
-                model: Admin.videoSourceLabels
+                model: channelEditor.network ? [qsTr("No video")].concat(channelEditor.videos.map(t => t.label)) : Admin.videoSourceLabels
             }
 
             Label {
-                text: qsTr("Audio source (mic or system output)")
+                text: channelEditor.network ? qsTr("Audio track") : qsTr("Audio source (mic or system output)")
                 color: window.theme.textMuted
                 font.pixelSize: 11
             }
-            ComboBox {
+            ChoiceBox {
                 id: audioBox
+                Accessible.name: qsTr("Audio source")
                 enabled: count > 1
                 Layout.fillWidth: true
-                model: Admin.audioSourceLabels
+                model: channelEditor.network ? [qsTr("No audio")].concat(channelEditor.audios.map(t => t.label)) : Admin.audioSourceLabels
             }
 
             Label {
@@ -1001,8 +1114,9 @@ ApplicationWindow {
                 color: window.theme.textMuted
                 font.pixelSize: 11
             }
-            Slider {
+            ValueSlider {
                 id: bitrateSlider
+                Accessible.name: qsTr("Channel bitrate")
                 Layout.fillWidth: true
                 from: 200
                 to: 4000
@@ -1015,6 +1129,7 @@ ApplicationWindow {
                 spacing: 8
                 ActionButton {
                     objectName: "refreshDevices"
+                    visible: !channelEditor.network
                     text: qsTr("Refresh devices")
                     onClicked: {
                         Admin.refreshSources()
@@ -1027,7 +1142,7 @@ ApplicationWindow {
                 }
                 ActionButton {
                     text: channelEditor.isEdit ? qsTr("Save") : qsTr("Create")
-                    enabled: nameField.text.trim().length > 0
+                    enabled: !channelEditor.analyzing && nameField.text.trim().length > 0
                              && (videoBox.currentIndex > 0 || audioBox.currentIndex > 0)
                     onClicked: channelEditor.save()
                 }

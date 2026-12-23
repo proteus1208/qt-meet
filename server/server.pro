@@ -3,6 +3,7 @@ include(../config/libs.pri)
 
 TEMPLATE = app
 TARGET   = QtMeetServer
+win32: RC_ICONS = $$PWD/AppIcon.ico
 DESTDIR  = $$QM_BIN_DIR
 QT      += core gui widgets network sql concurrent quick qml multimedia quickcontrols2
 
@@ -27,6 +28,7 @@ HEADERS += \
     dispatch/RequestContext.h \
     streaming/HttpMediaServer.h \
     streaming/Sfu.h \
+    streaming/NetworkFeed.h \
     streaming/ChannelPublisher.h \
     net/Connection.h \
     net/ConnectionManager.h \
@@ -49,6 +51,7 @@ SOURCES += \
     dispatch/Dispatcher.cpp \
     streaming/HttpMediaServer.cpp \
     streaming/Sfu.cpp \
+    streaming/NetworkFeed.cpp \
     streaming/ChannelPublisher.cpp \
     net/Connection.cpp \
     net/ConnectionManager.cpp \

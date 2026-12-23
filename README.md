@@ -37,6 +37,8 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 
 ## Chat, transfers and playback
 
+Click the smiley or press **Ctrl+.** in a direct chat, call or meeting. Browse a category or search by keyword. Select an emoji or press Enter to insert the first search result at the cursor. Press Escape to dismiss the picker. Recent choices are kept in memory while the chat panel is loaded.
+
 Press **Ctrl+V** in the composer to preview a copied image. Press Enter to send it or use the remove button to discard it. The Shared panel indexes received messages and loaded history. Use **Load earlier items** for older pages. Select a file in **Files** for a preview, then use Play or Download. Click the player to pause or resume, double-click for full screen, and press Escape to return. The timeline shows buffered ranges when supplied by the media backend. Some backends report only buffer fullness or playback status.
 
 - Each client account has a directory under the application’s local data folder, keyed by server address, port and user ID. Set `QTMEET_DATA_DIR` to override the base folder. The SQLite index stores attachment metadata and shared links. Derived PNG previews are cached separately with a 256 MiB budget. Image and first-page PDF previews accept sources up to 32 MiB.

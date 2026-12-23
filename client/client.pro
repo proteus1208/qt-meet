@@ -3,6 +3,7 @@ include(../config/libs.pri)
 
 TEMPLATE = app
 TARGET   = QtMeetClient
+win32: RC_ICONS = $$PWD/AppIcon.ico
 DESTDIR  = $$QM_BIN_DIR
 QT      += core gui widgets network multimedia quick qml quickcontrols2 concurrent sql
 

@@ -35,6 +35,8 @@ class ChatController : public QObject
     Q_PROPERTY(bool hasMoreMessages READ hasMoreMessages NOTIFY hasMoreMessagesChanged)
     Q_PROPERTY(int activeUnread READ activeUnread NOTIFY unreadChanged)
     Q_PROPERTY(QObject *visibleThread READ visibleThread WRITE setVisibleThread NOTIFY visibleThreadChanged)
+    Q_PROPERTY(QString typingName READ typingName NOTIFY typingChanged)
+    Q_PROPERTY(QVariantList mentions READ mentions NOTIFY mentionsChanged)
     Q_PROPERTY(bool canSend READ canSend NOTIFY activeConversationChanged)
 
 public:
@@ -68,7 +70,14 @@ public:
     Q_INVOKABLE void openConversationWith(qint64 userId, const QString &displayName);
     /// Group / meeting chat by conversation id (peer may be 0).
     Q_INVOKABLE void openConversation(qint64 conversationId, const QString &title);
-    Q_INVOKABLE void sendText(const QString &text);
+    QString typingName() const { return m_typingName; }
+    QVariantList mentions() const { return m_mentions; }
+    Q_INVOKABLE void findMentions(const QString &query);
+    Q_INVOKABLE void setTyping(bool active);
+    Q_INVOKABLE void copyText(const QString &text);
+    Q_INVOKABLE void pinMessage(qint64 id, bool pinned);
+    Q_INVOKABLE void deleteMessage(qint64 id);
+    Q_INVOKABLE void sendText(const QString &text, qint64 replyId = 0);
     Q_INVOKABLE void sendFile(const QUrl &localFile);
     Q_INVOKABLE void loadMore();
     Q_INVOKABLE void downloadAttachment(const QString &fileId, const QString &name);
@@ -76,6 +85,9 @@ public:
 Q_SIGNALS:
     void errorOccurred(const QString &reason);
     void historyReady();
+    void typingChanged();
+    void mentionsChanged();
+    void messageDeleted(qint64 id);
     void previewReady(const QString &key, const QUrl &url);
     void sharedChanged();
     void visibleThreadChanged();
@@ -93,6 +105,15 @@ private:
     void onChatEvent(const proto::ChatEvt &message);
     void onPresence(const proto::PresenceEvt &presence);
     void sendSearch();
+    void action(proto::ChatAction::Kind kind, MessageId id = 0);
+    void acknowledge();
+    void clearTyping();
+    QString m_typingName;
+    UserId m_typist = 0;
+    QTimer *m_typingTimeout = nullptr;
+    QTimer *m_typingThrottle = nullptr;
+    quint64 m_mentionRequest = 0;
+    QVariantList m_mentions;
 
     NetworkClient     *m_network = nullptr;
     SessionController *m_session = nullptr;

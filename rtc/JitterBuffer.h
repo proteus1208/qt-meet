@@ -42,6 +42,8 @@ private:
     int                       m_maxDelayMs;
     QMap<quint32, QByteArray> m_packets;          // key = unwrapped sequence number
     quint32                   m_nextSequence = 0;
+    quint32                   m_lastReported = 0;
+    bool                      m_repairPending = false;
     bool                      m_started = false;
     bool                      m_needKeyFrame = false;
     QList<quint16>            m_missing;

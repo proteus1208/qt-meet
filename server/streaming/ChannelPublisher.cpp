@@ -3,6 +3,7 @@
 #include <QtGlobal>
 
 #include "Sfu.h"
+#include "NetworkFeed.h"
 #include "common/Logger.h"
 #include "media/CaptureSource.h"
 #include "media/Encoder.h"
@@ -36,8 +37,8 @@ ChannelPublisher::ChannelPublisher(Sfu *sfu, const QString &channelId, UserId pu
         if (m_videoEncoder)
             m_bitrate.setDeviceLimit(m_videoEncoder->updateLimit(
                 m_resources.pressure() == ResourceMonitor::Pressure::High));
-        m_bitrate.tick(bool(m_videoEncoder));
-        applyProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps()));
+        m_bitrate.tick(m_active && bool(m_videoEncoder));
+        applyProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps(), m_video.kind == SourceKind::Screen));
         if (m_videoEncoder && m_bitrate.last().keyFrame)
             m_videoEncoder->requestKeyFrame();
     });
@@ -74,21 +75,44 @@ bool ChannelPublisher::start()
         Q_EMIT errorOccurred(QStringLiteral("Channel audio encoder failed"));
     }
 
-    m_capture = std::make_unique<CaptureSource>(this);
-    connect(m_capture.get(), &CaptureSource::videoFrame, this, &ChannelPublisher::onVideo);
-    connect(m_capture.get(), &CaptureSource::audioFrame, this, &ChannelPublisher::onAudio);
-    connect(m_capture.get(), &CaptureSource::errorOccurred, this, &ChannelPublisher::errorOccurred);
-
-    m_capture->setOutputSize(m_profile.width, m_profile.height, m_profile.fps);
-    if (!m_capture->open(m_video, m_audio)) {
-        Q_EMIT errorOccurred(QStringLiteral("Cannot open channel capture devices"));
+    if ((!m_video.location.isEmpty() && !m_videoEncoder) || (!m_audio.location.isEmpty() && !m_audioEncoder)) {
         stop();
         return false;
     }
-    m_capture->setVideoEnabled(!m_video.location.isEmpty());
-    m_capture->setAudioEnabled(!m_audio.location.isEmpty());
-    m_capture->start();
+    const auto &input = m_video.location.isEmpty() ? m_audio : m_video;
+    if (input.kind == SourceKind::Url) {
+        m_videoTrack = m_video.options.value("qt_stream", "-1").toInt();
+        m_audioTrack = m_audio.options.value("qt_stream", "-1").toInt();
+        inputState(tr("Connecting…"));
+        m_feed = NetworkFeed::acquire(input);
+        m_feed->select(m_videoTrack, true);
+        m_feed->select(m_audioTrack, true);
+        connect(m_feed.get(), &NetworkFeed::status, this, &ChannelPublisher::inputState);
+        connect(m_feed.get(), &NetworkFeed::frame, this, [this](int id, const FrameRef &frame) {
+            if (!m_active) return;
+            if (id == m_videoTrack && frame->width > 0) onVideo(frame);
+            else if (id == m_audioTrack && frame->nb_samples > 0) onAudio(frame);
+            else return;
+            if (id == m_videoTrack || m_videoTrack < 0) inputState(tr("Receiving"));
+        });
+        if (!m_feed->isRunning()) m_feed->start();
+    } else {
+        m_capture = std::make_unique<CaptureSource>(this);
+        connect(m_capture.get(), &CaptureSource::videoFrame, this, &ChannelPublisher::onVideo);
+        connect(m_capture.get(), &CaptureSource::audioFrame, this, &ChannelPublisher::onAudio);
+        connect(m_capture.get(), &CaptureSource::errorOccurred, this, &ChannelPublisher::errorOccurred);
 
+        m_capture->setOutputSize(m_profile.width, m_profile.height, m_profile.fps);
+        if (!m_capture->open(m_video, m_audio)) {
+            Q_EMIT errorOccurred(QStringLiteral("Cannot open channel capture devices"));
+            stop();
+            return false;
+        }
+        m_capture->setVideoEnabled(!m_video.location.isEmpty());
+        m_capture->setAudioEnabled(!m_audio.location.isEmpty());
+        m_capture->start();
+
+    }
     m_running = true;
     m_resources.start();
     m_qualityTimer.start();
@@ -100,8 +124,39 @@ bool ChannelPublisher::start()
     return true;
 }
 
+void ChannelPublisher::setAudienceActive(bool active)
+{
+    if (m_active == active) return;
+    m_active = active;
+    if (m_feed) {
+        m_feed->select(m_videoTrack, active);
+        m_feed->select(m_audioTrack, active);
+        inputState(active ? tr("Connecting…") : tr("Waiting for viewers"));
+    }
+    if (m_capture) {
+        m_capture->setVideoEnabled(active && !m_video.location.isEmpty());
+        m_capture->setAudioEnabled(active && !m_audio.location.isEmpty());
+    }
+    if (m_videoEncoder) m_videoEncoder->discardPending();
+}
+
+void ChannelPublisher::inputState(const QString &status)
+{
+    if (m_inputStatus == status) return;
+    m_inputStatus = status;
+    Q_EMIT inputChanged();
+}
+
 void ChannelPublisher::stop()
 {
+    if (m_feed) {
+        disconnect(m_feed.get(), nullptr, this, nullptr);
+        if (m_active) {
+            m_feed->select(m_videoTrack, false);
+            m_feed->select(m_audioTrack, false);
+        }
+        m_feed.reset();
+    }
     m_resources.stop();
     m_qualityTimer.stop();
     if (m_capture) {
@@ -126,7 +181,7 @@ bool ChannelPublisher::isRunning() const
 void ChannelPublisher::setVideoBitrate(int bitsPerSecond)
 {
     m_bitrate.setCeiling(bitsPerSecond / 1000);
-    applyProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps()));
+    applyProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps(), m_video.kind == SourceKind::Screen));
 }
 
 int ChannelPublisher::videoBitrate() const
@@ -141,7 +196,7 @@ BandwidthProfile ChannelPublisher::profile() const
 
 void ChannelPublisher::applyProfile(const BandwidthProfile &profile)
 {
-    if (profile.videoBitrate == m_profile.videoBitrate)
+    if (profile.videoBitrate == m_profile.videoBitrate && profile.sameGeometry(m_profile))
         return;
     if (m_running && !m_video.location.isEmpty()) {
         if (!openVideoEncoder(profile)) {
@@ -203,7 +258,7 @@ void ChannelPublisher::onVideo(const FrameRef &frame)
 {
     if (!m_running || !m_videoEncoder || !frame || !m_sfu)
         return;
-    m_videoEncoder->submit(frame);
+    m_videoEncoder->submit(frame, m_video.kind == SourceKind::Screen);
 }
 
 void ChannelPublisher::onAudio(const FrameRef &frame)

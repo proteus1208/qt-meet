@@ -1,0 +1,151 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "../theme"
+import "Emoji.js" as Emoji
+
+Popup {
+    id: picker
+    objectName: "emojiPicker"
+    signal picked(string symbol)
+    readonly property Theme theme: Theme {}
+    readonly property var titles: [qsTr("Recently used"), qsTr("Smileys"), qsTr("Gestures"),
+                                  qsTr("Hearts and symbols"), qsTr("Nature"), qsTr("Food and drink"),
+                                  qsTr("Travel and activities")]
+    property int category: 1
+    property var recent: []
+    readonly property string query: search.text.trim()
+    width: 332
+    height: 354
+    padding: 12
+    margins: 8
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+    onOpened: search.forceActiveFocus()
+    onClosed: search.clear()
+    function choose(entry) {
+        if (!entry) return
+        recent = [entry].concat(recent.filter(value => value !== entry)).slice(0, 28)
+        close()
+        picked(entry.split(" ")[0])
+    }
+
+    background: Rectangle {
+        radius: 18
+        color: picker.theme.surface
+        border.color: picker.theme.border
+    }
+    contentItem: ColumnLayout {
+        spacing: 8
+        Field {
+            id: search
+            objectName: "emojiSearch"
+            Layout.fillWidth: true
+            implicitHeight: 40
+            glyph: "search"
+            placeholderText: qsTr("Search emoji")
+            Accessible.name: placeholderText
+            rightPadding: clear.visible ? 38 : 12
+            onAccepted: picker.choose(grid.model[0])
+            Keys.onDownPressed: if (grid.count) grid.forceActiveFocus()
+            ActionButton {
+                id: clear
+                visible: search.text.length > 0
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                implicitHeight: 32
+                glyph: "close"
+                kind: "quiet"
+                hint: qsTr("Clear search")
+                onClicked: { search.clear(); search.forceActiveFocus() }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 2
+            Repeater {
+                model: ["clock", "emoji", "hand", "heart", "leaf", "cup", "plane"]
+                delegate: ActionButton {
+                    required property string modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    implicitHeight: 35
+                    objectName: "emojiTab-" + modelData
+                    glyph: modelData
+                    hint: picker.titles[index]
+                    kind: !picker.query && index === picker.category ? "selected" : "quiet"
+                    onClicked: {
+                        search.clear()
+                        picker.category = index
+                        search.forceActiveFocus()
+                    }
+                }
+            }
+        }
+        Label {
+            Layout.leftMargin: 5
+            text: picker.query ? qsTr("Search results") : picker.titles[picker.category]
+            color: picker.theme.textMuted
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+        }
+        GridView {
+            id: grid
+            objectName: "emojiGrid"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            reuseItems: true
+            cellWidth: Math.floor((width - 6) / 7)
+            cellHeight: 42
+            boundsBehavior: Flickable.StopAtBounds
+            model: !picker.visible ? [] : picker.query ? Emoji.search(picker.query)
+                : picker.category === 0 ? picker.recent : Emoji.groups[picker.category - 1]
+            onModelChanged: { currentIndex = 0; positionViewAtBeginning() }
+            keyNavigationEnabled: true
+            activeFocusOnTab: true
+            Keys.onReturnPressed: picker.choose(model[currentIndex])
+            Keys.onEnterPressed: picker.choose(model[currentIndex])
+            Keys.onEscapePressed: picker.close()
+            ScrollBar.vertical: ScrollBar {}
+            Label {
+                anchors.centerIn: parent
+                visible: !grid.count
+                text: picker.query ? qsTr("No matching emoji") : qsTr("Your recent emoji will appear here")
+                color: picker.theme.textDim
+            }
+            delegate: Button {
+                id: cell
+                required property string modelData
+                readonly property int separator: modelData.indexOf(" ")
+                objectName: "emoji-" + text
+                width: grid.cellWidth
+                height: grid.cellHeight
+                focusPolicy: Qt.NoFocus
+                text: modelData.slice(0, separator)
+                Accessible.name: modelData.slice(separator + 1)
+                ToolTip.text: Accessible.name
+                ToolTip.visible: hovered && !down
+                ToolTip.delay: 650
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                background: Rectangle {
+                    radius: 10
+                    color: cell.hovered || (grid.activeFocus && cell.GridView.isCurrentItem)
+                           ? picker.theme.accentSoft : "transparent"
+                }
+                contentItem: Text {
+                    text: cell.text
+                    font.family: Qt.platform.os === "windows" ? "Segoe UI Emoji" : Qt.application.font.family
+                    font.pixelSize: 24
+                    color: picker.theme.text
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                PressFeedback { ink: picker.theme.accent }
+                onClicked: picker.choose(modelData)
+            }
+        }
+    }
+}

@@ -115,6 +115,7 @@ Item {
             border.color: option.visualFocus || option.hovered ? page.theme.accent
                           : option.checked ? page.theme.primary : page.theme.textDim
             border.width: option.visualFocus ? 2 : 1
+            Behavior on color { ColorAnimation { duration: 110 } }
             Glyph {
                 anchors.centerIn: parent
                 visible: option.checked

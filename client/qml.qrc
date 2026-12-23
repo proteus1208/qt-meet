@@ -1,14 +1,22 @@
 <RCC>
     <qresource prefix="/">
+        <file>qml/theme/AppIcon.svg</file>
         <file>qml/CallView.qml</file>
         <file>qml/ChannelsPage.qml</file>
         <file>qml/ChannelWatchView.qml</file>
         <file>qml/ChatPage.qml</file>
+        <file>qml/components/PressFeedback.qml</file>
+        <file>qml/components/Toggle.qml</file>
+        <file>qml/components/ValueSlider.qml</file>
+        <file>qml/components/ChoiceBox.qml</file>
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/Avatar.qml</file>
         <file>qml/components/Brand.qml</file>
         <file>qml/components/CallMediaControls.qml</file>
         <file>qml/components/ChatThread.qml</file>
+        <file>qml/components/EmojiPicker.qml</file>
+        <file>qml/components/Emoji.js</file>
+        <file>qml/components/Completions.qml</file>
         <file>qml/components/TransferStrip.qml</file>
         <file>qml/components/SharedPanel.qml</file>
         <file>qml/components/ChatPhoto.qml</file>

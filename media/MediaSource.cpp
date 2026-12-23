@@ -81,6 +81,7 @@ bool MediaSource::open(const SourceSpec &spec)
     close();
     m_spec = spec;
     m_interrupt.store(false);
+    if (m_timeout) m_deadline.setRemainingTime(m_timeout);
     m_error.clear();
 
     AVDictionary *opts = nullptr;
@@ -144,7 +145,7 @@ bool MediaSource::open(const SourceSpec &spec)
     if (err < 0) {
         m_error = errorString(err);
         avformat_free_context(fmt);
-        qCWarning(lcMedia) << "MediaSource open failed:" << m_error << spec.format << spec.location;
+        qCWarning(lcMedia) << "MediaSource open failed:" << m_error << spec.format;
         return false;
     }
 
@@ -156,7 +157,7 @@ bool MediaSource::open(const SourceSpec &spec)
     }
 
     m_format = fmt;
-    qCInfo(lcMedia) << "Opened source" << spec.location << "streams" << m_format->nb_streams;
+    qCInfo(lcMedia) << "Opened source" << spec.format << "streams" << m_format->nb_streams;
     return true;
 }
 
@@ -187,6 +188,7 @@ MediaResult MediaSource::readPacket(AVPacket *packet)
 {
     if (!m_format || !packet)
         return MediaResult::Error;
+    if (m_timeout) m_deadline.setRemainingTime(m_timeout);
     av_packet_unref(packet);
     const int err = av_read_frame(m_format, packet);
     if (err == AVERROR_EOF)
@@ -215,6 +217,26 @@ bool MediaSource::seek(qint64 positionUs)
 void MediaSource::interrupt()
 {
     m_interrupt.store(true);
+}
+
+QString MediaSource::container() const
+{
+    return m_format ? QString::fromUtf8(m_format->iformat->name) : QString();
+}
+
+QString MediaSource::streamLabel(int index) const
+{
+    if (!m_format || index < 0 || unsigned(index) >= m_format->nb_streams) return {};
+    auto *stream = m_format->streams[index];
+    QStringList parts;
+    if (auto *program = av_find_program_from_stream(m_format, nullptr, index)) {
+        parts << QString("Program %1").arg(program->id);
+        if (auto *name = av_dict_get(program->metadata, "service_name", nullptr, 0))
+            parts << QString::fromUtf8(name->value);
+    }
+    if (auto *lang = av_dict_get(stream->metadata, "language", nullptr, 0))
+        parts << QString::fromUtf8(lang->value);
+    return parts.join(" · ");
 }
 
 QList<StreamInfo> MediaSource::streams() const
@@ -290,7 +312,7 @@ QString MediaSource::lastError() const
 int MediaSource::interruptCallback(void *opaque)
 {
     auto *self = static_cast<MediaSource *>(opaque);
-    return self && self->m_interrupt.load() ? 1 : 0;
+    return self && (self->m_interrupt.load() || (self->m_timeout && self->m_deadline.hasExpired())) ? 1 : 0;
 }
 
 namespace {

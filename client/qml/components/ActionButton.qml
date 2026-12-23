@@ -15,26 +15,36 @@ Button {
     property bool trailing: false
     property bool alignLeft: false
     implicitHeight: 42
-    implicitWidth: text ? body.implicitWidth + 30 : implicitHeight
+    readonly property real iconSpace: glyph ? iconSize + body.spacing : 0
+    implicitWidth: text ? Math.ceil(label.implicitWidth) + iconSpace + 30 : implicitHeight
     padding: 0
     font.pixelSize: 14
     font.weight: Font.DemiBold
     opacity: enabled ? 1 : 0.45
     Accessible.name: text || hint
-    ToolTip.visible: hovered && !!hint
+    ToolTip.visible: hovered && !down && !!hint
     ToolTip.delay: 450
     ToolTip.text: hint
-    HoverHandler { cursorShape: Qt.PointingHandCursor }
+    HoverHandler { enabled: control.enabled; cursorShape: Qt.PointingHandCursor }
+    PressFeedback {
+        ink: control.ink
+        radius: control.theme.radiusSm
+    }
     background: Rectangle {
         radius: control.theme.radiusSm
-        readonly property color base: ({
-            primary: control.theme.primary, selected: control.theme.accentSoft,
-            danger: "#b43451", quiet: "transparent"
-        })[control.kind] || control.theme.surfaceAlt
-        color: control.down ? control.theme.surfaceHover
-               : control.hovered ? (control.kind === "quiet" ? control.theme.surfaceAlt : Qt.lighter(base, 1.17)) : base
+        readonly property bool hot: control.enabled && (control.hovered || control.down)
+        color: {
+            switch (control.kind) {
+            case "primary": return control.down ? "#503ac4" : hot ? "#765fee" : control.theme.primary
+            case "danger": return control.down ? "#962941" : hot ? "#c13b57" : "#b43451"
+            case "selected": return control.theme.accentSoft
+            case "quiet": return hot ? control.theme.surfaceHover : "transparent"
+            default: return hot ? control.theme.surfaceHover : control.theme.surfaceAlt
+            }
+        }
         border.width: control.visualFocus ? 2 : control.kind === "secondary" ? 1 : 0
-        border.color: control.visualFocus ? control.theme.accent : control.theme.border
+        border.color: control.visualFocus ? (control.kind === "primary" || control.kind === "danger"
+                                             ? "white" : control.theme.accent) : control.theme.border
         Behavior on color { ColorAnimation { duration: 100 } }
     }
     contentItem: Item {
@@ -52,6 +62,9 @@ Button {
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {
+                id: label
+                width: Math.max(0, Math.min(Math.ceil(implicitWidth), control.availableWidth - control.iconSpace - (control.alignLeft ? 22 : 12)))
+                elide: Text.ElideRight
                 anchors.verticalCenter: parent.verticalCenter
                 visible: !!control.text
                 text: control.text

@@ -19,6 +19,7 @@ public:
     ~VideoReceiver() override;
 
     void submit(const QByteArray &accessUnit, quint32 timestamp, bool keyFrame);
+    void discontinuity() { m_waitForKey = m_requestKey = true; }
     void updateLimit(bool highLoad);
     bool takeKeyFrameRequest();
     const VideoBudget &budget() const { return m_budget; }

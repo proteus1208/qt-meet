@@ -195,6 +195,10 @@ int RtcPeer::addTrack(TrackKind kind, const QString &mid, quint32 ssrc, Directio
     if (packetize && direction != Direction::RecvOnly) {
         if (auto handler = RtpPacketizer::createChain(codec, useSsrc, useMid, m_config.mtu))
             track->setMediaHandler(handler);
+    } else if (!packetize && direction == Direction::SendOnly && kind == TrackKind::Video) {
+        // Relayed packets already have an RTP header. Cache the rewritten packets
+        // so a downstream gap can be repaired without re-encoding the whole room.
+        track->setMediaHandler(std::make_shared<rtc::RtcpNackResponder>(128));
     }
 
     track->onMessage(
@@ -267,6 +271,26 @@ bool RtcPeer::sendRtp(int trackId, const QByteArray &rtpPacket)
     Q_UNUSED(rtpPacket)
 #endif
     return false;
+}
+
+bool RtcPeer::requestPackets(int trackId, quint32 ssrc, const QList<quint16> &missing)
+{
+#ifdef QM_HAVE_DATACHANNEL
+    if (!ssrc || missing.isEmpty() || missing.size() > 32) return false;
+    QByteArray bytes(int(rtc::RtcpNack::Size(unsigned(missing.size()))), char(0));
+    auto *nack = reinterpret_cast<rtc::RtcpNack *>(bytes.data());
+    unsigned count = 0;
+    uint16_t first = 0;
+    for (auto sequence : missing) nack->addMissingPacket(&count, &first, sequence);
+    nack->preparePacket(ssrc, count);
+    bytes.resize(int(rtc::RtcpNack::Size(count)));
+    return sendRtp(trackId, bytes);
+#else
+    Q_UNUSED(trackId)
+    Q_UNUSED(ssrc)
+    Q_UNUSED(missing)
+    return false;
+#endif
 }
 
 void RtcPeer::requestKeyFrame(int trackId)

@@ -1,4 +1,5 @@
 #include "StorageManager.h"
+#include <limits>
 
 #include <QDateTime>
 #include <QPromise>
@@ -16,7 +17,7 @@ namespace qm {
 
 namespace {
 
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 3;
 
 // SQLite extended result code SQLITE_CONSTRAINT_UNIQUE.
 const QString kUniqueViolation = QStringLiteral("2067");
@@ -86,7 +87,7 @@ QFuture<T> StorageManager::post(std::function<T()> job)
     return future;
 }
 
-QFuture<bool> StorageManager::start()
+QFuture<bool> StorageManager::start(bool initialize)
 {
     if (m_thread.isRunning())
         return QtFuture::makeReadyValueFuture(true);
@@ -96,7 +97,7 @@ QFuture<bool> StorageManager::start()
     m_thread.setObjectName(QStringLiteral("StorageThread"));
     m_thread.start();
 
-    return post<bool>([this] { return openDatabase() && migrate(); });
+    return post<bool>([this, initialize] { return openDatabase() && (!initialize || migrate()); });
 }
 
 void StorageManager::stop()
@@ -118,7 +119,7 @@ QFuture<std::optional<UserRecord>> StorageManager::userByName(const QString &use
 {
     return post<std::optional<UserRecord>>([this, username]() -> std::optional<UserRecord> {
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
-        q.prepare(QStringLiteral("SELECT %1 FROM users WHERE username = ?").arg(kUserColumns));
+        q.prepare(QStringLiteral("SELECT %1 FROM users WHERE lower(username) = lower(?)").arg(kUserColumns));
         q.addBindValue(username);
         if (!q.exec()) {
             qCWarning(lcStorage) << "userByName failed:" << q.lastError().text();
@@ -156,7 +157,7 @@ QFuture<std::optional<UserRecord>> StorageManager::createUser(const UserRecord &
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
         q.prepare(QStringLiteral(
             "INSERT INTO users (username, display_name, password_hash, salt, created_ms, approved) "
-            "VALUES (?, ?, ?, ?, ?, ?)"));
+            "VALUES (?, ?, ?, ?, ?, ?) RETURNING id"));
         q.addBindValue(created.username);
         q.addBindValue(created.displayName);
         q.addBindValue(created.passwordHash);
@@ -168,7 +169,8 @@ QFuture<std::optional<UserRecord>> StorageManager::createUser(const UserRecord &
                 qCWarning(lcStorage) << "createUser failed:" << q.lastError().text();
             return std::nullopt;
         }
-        created.id = q.lastInsertId().toULongLong();
+        if (!q.next()) return std::nullopt;
+        created.id = q.value(0).toULongLong();
         return created;
     });
 }
@@ -204,9 +206,9 @@ QFuture<QList<UserRecord>> StorageManager::searchUsers(const QString &query, int
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
         q.prepare(QStringLiteral(
             R"(SELECT %1 FROM users
-               WHERE (username LIKE ? ESCAPE '\' OR display_name LIKE ? ESCAPE '\')
+               WHERE (lower(username) LIKE lower(?) ESCAPE '\' OR lower(display_name) LIKE lower(?) ESCAPE '\')
                  AND id <> ? AND (approved = 1 OR ? = 1)
-               ORDER BY display_name COLLATE NOCASE
+               ORDER BY lower(display_name)
                LIMIT ?)").arg(kUserColumns));
         q.addBindValue(pattern);
         q.addBindValue(pattern);
@@ -255,7 +257,7 @@ QFuture<ConversationId> StorageManager::directConversation(UserId a, UserId b)
         {
             QSqlQuery q(db);
             q.prepare(QStringLiteral(
-                "INSERT INTO conversations (kind, direct_key, created_ms) VALUES (?, ?, ?)"));
+                "INSERT INTO conversations (kind, direct_key, created_ms) VALUES (?, ?, ?) RETURNING id"));
             q.addBindValue(int(ConversationRecord::Kind::Direct));
             q.addBindValue(key);
             q.addBindValue(QDateTime::currentMSecsSinceEpoch());
@@ -270,7 +272,8 @@ QFuture<ConversationId> StorageManager::directConversation(UserId a, UserId b)
                 qCWarning(lcStorage) << "directConversation insert failed:" << q.lastError().text();
                 return 0;
             }
-            id = q.lastInsertId().toULongLong();
+            if (!q.next()) { db.rollback(); return 0; }
+            id = q.value(0).toULongLong();
         }
 
         for (UserId member : {lo, hi}) {
@@ -305,7 +308,7 @@ QFuture<ConversationId> StorageManager::createMeetingConversation(const QList<Us
         {
             QSqlQuery q(db);
             q.prepare(QStringLiteral(
-                "INSERT INTO conversations (kind, direct_key, created_ms) VALUES (?, NULL, ?)"));
+                "INSERT INTO conversations (kind, direct_key, created_ms) VALUES (?, NULL, ?) RETURNING id"));
             q.addBindValue(int(ConversationRecord::Kind::Meeting));
             q.addBindValue(QDateTime::currentMSecsSinceEpoch());
             if (!q.exec()) {
@@ -313,7 +316,8 @@ QFuture<ConversationId> StorageManager::createMeetingConversation(const QList<Us
                 qCWarning(lcStorage) << "createMeetingConversation failed:" << q.lastError().text();
                 return 0;
             }
-            id = q.lastInsertId().toULongLong();
+            if (!q.next()) { db.rollback(); return 0; }
+            id = q.value(0).toULongLong();
         }
 
         for (UserId member : members) {
@@ -321,7 +325,7 @@ QFuture<ConversationId> StorageManager::createMeetingConversation(const QList<Us
                 continue;
             QSqlQuery q(db);
             q.prepare(QStringLiteral(
-                "INSERT OR IGNORE INTO conversation_members (conversation_id, user_id) VALUES (?, ?)"));
+                "INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING"));
             q.addBindValue(qint64(id));
             q.addBindValue(qint64(member));
             if (!q.exec()) {
@@ -343,7 +347,7 @@ QFuture<bool> StorageManager::addMember(ConversationId conversation, UserId user
             return false;
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
         q.prepare(QStringLiteral(
-            "INSERT OR IGNORE INTO conversation_members (conversation_id, user_id) VALUES (?, ?)"));
+            "INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING"));
         q.addBindValue(qint64(conversation));
         q.addBindValue(qint64(user));
         if (!q.exec()) {
@@ -394,7 +398,7 @@ QFuture<QList<RecentChatRecord>> StorageManager::recentChats(UserId user)
         QList<RecentChatRecord> rows;
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
         q.prepare(QStringLiteral(R"(
-            SELECT u.id, u.display_name, c.id, substr(coalesce(nullif(m.text, ''), f.name), 1, 160),
+            SELECT u.id, u.display_name, c.id, case when m.deleted=1 then 'Message deleted' else substr(coalesce(nullif(m.text, ''), f.name), 1, 160) end,
                    m.timestamp_ms
               FROM conversation_members me
               JOIN conversations c ON c.id = me.conversation_id AND c.kind = ?
@@ -415,6 +419,33 @@ QFuture<QList<RecentChatRecord>> StorageManager::recentChats(UserId user)
     });
 }
 
+QFuture<bool> StorageManager::changeMessage(ConversationId conversation, MessageId id, UserId user, Change change)
+{
+    return post<bool>([this, conversation, id, user, change] {
+        QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
+        switch (change) {
+        case MarkRead:
+            q.prepare("INSERT INTO chat_reads (user_id,conversation_id,last_seen) "
+                      "SELECT ?,conversation_id,id FROM messages WHERE conversation_id=? AND id=? "
+                      "ON CONFLICT(conversation_id,user_id) DO UPDATE SET last_seen=excluded.last_seen "
+                      "WHERE chat_reads.last_seen<excluded.last_seen");
+            q.addBindValue(qint64(user));
+            break;
+        case Delete:
+            q.prepare("UPDATE messages SET text=NULL,file_id=NULL,reply_to=NULL,pinned=0,deleted=1 "
+                      "WHERE conversation_id=? AND id=? AND deleted=0 AND from_user=?");
+            break;
+        default:
+            q.prepare("UPDATE messages SET pinned=? WHERE conversation_id=? AND id=? AND deleted=0");
+            q.addBindValue(int(change == Pin));
+        }
+        q.addBindValue(qint64(conversation));
+        q.addBindValue(qint64(id));
+        if (change == Delete) q.addBindValue(qint64(user));
+        return q.exec() && q.numRowsAffected() > 0;
+    });
+}
+
 QFuture<MessageRecord> StorageManager::saveMessage(const MessageRecord &message)
 {
     return post<MessageRecord>([this, message]() -> MessageRecord {
@@ -424,6 +455,15 @@ QFuture<MessageRecord> StorageManager::saveMessage(const MessageRecord &message)
 
         QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
 
+        if (saved.replyTo) {
+            QSqlQuery parent(db);
+            parent.prepare("SELECT coalesce(nullif(m.text,''),f.name) FROM messages m LEFT JOIN files f ON f.file_id=m.file_id "
+                           "WHERE m.id=? AND m.conversation_id=? AND m.deleted=0");
+            parent.addBindValue(qint64(saved.replyTo));
+            parent.addBindValue(qint64(saved.conversationId));
+            if (!parent.exec() || !parent.next()) return MessageRecord{};
+            saved.replyPreview = parent.value(0).toString().left(120);
+        }
         // Idempotent send: same client_msg_id from the same user in the same conversation.
         if (!saved.clientMsgId.isEmpty()) {
             QSqlQuery find(db);
@@ -447,19 +487,21 @@ QFuture<MessageRecord> StorageManager::saveMessage(const MessageRecord &message)
 
         QSqlQuery q(db);
         q.prepare(QStringLiteral(
-            "INSERT INTO messages (conversation_id, from_user, client_msg_id, text, file_id, timestamp_ms) "
-            "VALUES (?, ?, ?, ?, ?, ?)"));
+            "INSERT INTO messages (conversation_id, from_user, client_msg_id, text, file_id, timestamp_ms, reply_to) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id"));
         q.addBindValue(qint64(saved.conversationId));
         q.addBindValue(qint64(saved.fromUser));
         q.addBindValue(saved.clientMsgId.isEmpty() ? QVariant() : saved.clientMsgId);
         q.addBindValue(saved.text);
         q.addBindValue(saved.fileId.isEmpty() ? QVariant() : saved.fileId);
         q.addBindValue(saved.timestampMs);
+        q.addBindValue(qint64(saved.replyTo));
         if (!q.exec()) {
             qCWarning(lcStorage) << "saveMessage failed:" << q.lastError().text();
             return MessageRecord{};
         }
-        saved.id = q.lastInsertId().toULongLong();
+        if (!q.next()) return MessageRecord{};
+        saved.id = q.value(0).toULongLong();
         return saved;
     });
 }
@@ -469,20 +511,17 @@ QFuture<QList<MessageRecord>> StorageManager::history(ConversationId conversatio
     return post<QList<MessageRecord>>([this, conversation, before, limit] {
         QList<MessageRecord> newestFirst;
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
-        if (before == 0) {
-            q.prepare(QStringLiteral(
-                "SELECT id, conversation_id, from_user, client_msg_id, text, file_id, timestamp_ms "
-                "FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?"));
-            q.addBindValue(qint64(conversation));
-            q.addBindValue(limit);
-        } else {
-            q.prepare(QStringLiteral(
-                "SELECT id, conversation_id, from_user, client_msg_id, text, file_id, timestamp_ms "
-                "FROM messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?"));
-            q.addBindValue(qint64(conversation));
-            q.addBindValue(qint64(before));
-            q.addBindValue(limit);
-        }
+        q.prepare(QStringLiteral(R"(
+            SELECT m.id, m.conversation_id, m.from_user, m.client_msg_id, m.text, m.file_id, m.timestamp_ms,
+                   m.reply_to, m.pinned, m.deleted, substr(coalesce(nullif(p.text,''),f.name),1,120),
+                   EXISTS(SELECT 1 FROM chat_reads r WHERE r.conversation_id=m.conversation_id
+                          AND r.user_id<>m.from_user AND r.last_seen>=m.id)
+              FROM messages m LEFT JOIN messages p ON p.id=m.reply_to AND p.deleted=0
+              LEFT JOIN files f ON f.file_id=p.file_id
+             WHERE m.conversation_id=? AND m.id<? ORDER BY m.id DESC LIMIT ?)"));
+        q.addBindValue(qint64(conversation));
+        q.addBindValue(before ? qint64(before) : std::numeric_limits<qint64>::max());
+        q.addBindValue(limit);
         if (!q.exec()) {
             qCWarning(lcStorage) << "history failed:" << q.lastError().text();
             return QList<MessageRecord>{};
@@ -496,6 +535,11 @@ QFuture<QList<MessageRecord>> StorageManager::history(ConversationId conversatio
             m.text = q.value(4).toString();
             m.fileId = q.value(5).toString();
             m.timestampMs = q.value(6).toLongLong();
+            m.replyTo = q.value(7).toULongLong();
+            m.pinned = q.value(8).toBool();
+            m.deleted = q.value(9).toBool();
+            m.replyPreview = q.value(10).toString();
+            m.seen = q.value(11).toBool();
             newestFirst.append(m);
         }
 
@@ -661,7 +705,7 @@ QFuture<std::optional<MeetingRecord>> StorageManager::meetingByCode(const QStrin
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
         q.prepare(QStringLiteral(
             R"(SELECT meeting_id, code, title, host, conversation_id, active, created_ms
-               FROM meetings WHERE code = ? COLLATE NOCASE AND active = 1)"));
+               FROM meetings WHERE lower(code) = lower(?) AND active = 1)"));
         q.addBindValue(code.trimmed());
         if (!q.exec() || !q.next())
             return std::nullopt;
@@ -717,6 +761,20 @@ QFuture<bool> StorageManager::closeMeeting(const QString &meetingId)
 
 bool StorageManager::openDatabase()
 {
+    if (m_database.postgres) {
+        auto db = QSqlDatabase::addDatabase("QPSQL", m_connectionName);
+        db.setHostName(m_database.host);
+        db.setPort(m_database.port);
+        db.setDatabaseName(m_database.name);
+        db.setConnectOptions(m_database.verifyTls ? "connect_timeout=5;sslmode=verify-full"
+                                                  : "connect_timeout=5;sslmode=prefer");
+        if (!db.open(m_database.user, m_database.password)) {
+            qCWarning(lcStorage) << "PostgreSQL connection failed" << db.lastError().nativeErrorCode();
+            return false;
+        }
+        QSqlQuery q(db);
+        return q.exec("SET search_path TO qtmeet") && q.exec("SELECT 1") && q.next();
+    }
     QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
     db.setDatabaseName(m_databasePath);
     if (!db.open()) {
@@ -746,13 +804,20 @@ bool StorageManager::migrate()
     QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
     QSqlQuery q(db);
 
-    if (!q.exec(QStringLiteral("PRAGMA user_version")) || !q.next()) {
+    const bool pg = m_database.postgres;
+    if (pg && (!q.exec("CREATE SCHEMA IF NOT EXISTS qtmeet")
+            || !q.exec("CREATE TABLE IF NOT EXISTS qtmeet.schema_version (version INTEGER PRIMARY KEY)"))) {
+        qCCritical(lcStorage) << "Cannot initialize qtmeet schema" << q.lastError().text();
+        return false;
+    }
+    if (!q.exec(pg ? "SELECT coalesce(max(version),0) FROM qtmeet.schema_version" : "PRAGMA user_version") || !q.next()) {
         qCCritical(lcStorage) << "Cannot read schema version:" << q.lastError().text();
         return false;
     }
     const int version = q.value(0).toInt();
+    q.finish();
     if (version >= kSchemaVersion)
-        return true;
+        return version == kSchemaVersion;
 
     const QStringList v1 = {
         QStringLiteral(R"(CREATE TABLE users (
@@ -814,7 +879,21 @@ bool StorageManager::migrate()
     if (version < 2)
         statements << QStringLiteral("ALTER TABLE users ADD COLUMN approved INTEGER NOT NULL DEFAULT 1")
                    << QStringLiteral("CREATE INDEX IF NOT EXISTS idx_messages_file ON messages(file_id) WHERE file_id IS NOT NULL");
-    statements << QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion);
+    if (version < 3)
+        statements << "ALTER TABLE messages ADD COLUMN reply_to BIGINT"
+                   << "ALTER TABLE messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"
+                   << "ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0"
+                   << "CREATE TABLE chat_reads (conversation_id BIGINT NOT NULL, user_id BIGINT NOT NULL, last_seen BIGINT NOT NULL, PRIMARY KEY(conversation_id,user_id))";
+    if (pg) {
+        for (QString &sql : statements) {
+            sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+               .replace(" COLLATE NOCASE", "").replace("BLOB", "BYTEA").replace("INTEGER", "BIGINT");
+        }
+        if (version < 1) statements << "CREATE UNIQUE INDEX users_folded_name ON users(lower(username))";
+        statements << QStringLiteral("INSERT INTO qtmeet.schema_version VALUES (%1)").arg(kSchemaVersion);
+    } else {
+        statements << QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion);
+    }
 
     if (!db.transaction()) {
         qCCritical(lcStorage) << "Cannot begin migration:" << db.lastError().text();

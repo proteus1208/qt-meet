@@ -73,6 +73,7 @@ void ConversationModel::upsertFromMessage(const proto::ChatEvt &message, const Q
             item.peer = peer;
         item.lastText = preview;
         item.lastTimestamp = message.timestamp_ms();
+        item.lastId = message.message_id();
         if (unread)
             item.unread += 1;
 
@@ -88,6 +89,7 @@ void ConversationModel::upsertFromMessage(const proto::ChatEvt &message, const Q
     item.title = title;
     item.lastText = preview;
     item.lastTimestamp = message.timestamp_ms();
+    item.lastId = message.message_id();
     item.unread = unread ? 1 : 0;
     beginInsertRows({}, 0, 0);
     m_items.prepend(item);
@@ -110,6 +112,16 @@ void ConversationModel::markRead(ConversationId conversation)
         const QModelIndex idx = index(row);
         Q_EMIT dataChanged(idx, idx, {UnreadRole});
         return;
+    }
+}
+
+void ConversationModel::deleted(ConversationId conversation, MessageId id)
+{
+    for (int i = 0; i < m_items.size(); ++i) {
+        if (m_items[i].id == conversation && m_items[i].lastId == id) {
+            m_items[i].lastText = tr("Message deleted");
+            Q_EMIT dataChanged(index(i), index(i), {LastTextRole});
+        }
     }
 }
 

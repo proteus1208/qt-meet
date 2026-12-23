@@ -54,7 +54,6 @@ private:
     class HotkeyFilter;
 
     void setupTray();
-    QIcon makeIcon() const;
     bool  registerHotkey();
     void  unregisterHotkey();
     bool  parseHotkey(const QString &sequence, int *modifiers, int *vk) const;

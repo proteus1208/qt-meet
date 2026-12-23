@@ -30,6 +30,10 @@ ServerApp::ServerApp(const ServerSettings &settings, QObject *parent)
     : QObject(parent)
     , m_settings(settings)
 {
+    if (m_settings.dataDir.isEmpty())
+        m_settings.dataDir = QDir::homePath() + QStringLiteral("/.qtmeet/data");
+    QDir().mkpath(m_settings.dataDir);
+    m_channels = std::make_unique<ChannelService>(nullptr, nullptr, m_settings.dataDir + "/channels.json");
 }
 
 ServerApp::~ServerApp()
@@ -57,7 +61,7 @@ bool ServerApp::start()
     buildComponents();
     if (!m_storage->start().result()) {
         Q_EMIT errorOccurred(QStringLiteral("Cannot open database %1")
-                                 .arg(QDir::toNativeSeparators(databasePath())));
+                                 .arg(m_settings.database.postgres ? m_settings.database.name : QDir::toNativeSeparators(databasePath())));
         stop();
         return false;
     }
@@ -111,7 +115,8 @@ void ServerApp::stop()
     if (m_http)
         m_http->stop();
 
-    m_channels.reset();
+    m_channels = std::make_unique<ChannelService>(nullptr, nullptr, m_settings.dataDir + "/channels.json");
+    m_channels->setDefaultBitrateKbps(m_settings.defaultChannelBitrateKbps);
     m_meetings.reset();
     m_folders.reset();
     m_files.reset();
@@ -268,6 +273,7 @@ QString ServerApp::databasePath() const
 void ServerApp::buildComponents()
 {
     m_storage = std::make_unique<StorageManager>(databasePath());
+    m_storage->setDatabase(m_settings.database);
     m_sessions = std::make_unique<SessionRegistry>();
     m_http = std::make_unique<HttpMediaServer>(m_storage.get());
     m_http->setBlobDir(m_settings.dataDir + QStringLiteral("/blobs"));
@@ -313,6 +319,7 @@ void ServerApp::registerHandlers()
     m_dispatcher->registerHandler(proto::Envelope::kLoginReq, m_auth.get());
     m_dispatcher->registerHandler(proto::Envelope::kLogout, m_auth.get());
     m_dispatcher->registerHandler(proto::Envelope::kUserSearchReq, m_users.get());
+    m_dispatcher->registerHandler(proto::Envelope::kChatAction, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kChatSend, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kChatHistoryReq, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kFileOffer, m_files.get());

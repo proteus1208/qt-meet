@@ -105,6 +105,14 @@ void LocalStore::index(const QList<proto::ChatEvt> &messages)
     q.prepare("INSERT OR IGNORE INTO shared VALUES (?,?,?,?,?,?)");
     bool changed = false;
     for (const auto &msg : messages) {
+        if (msg.deleted()) {
+            QSqlQuery remove(m_db);
+            remove.prepare("DELETE FROM shared WHERE conversation=? AND message=?");
+            remove.addBindValue(qint64(msg.conversation_id()));
+            remove.addBindValue(qint64(msg.message_id()));
+            remove.exec();
+            continue;
+        }
         auto add = [&](const QString &kind, const QString &value, const QString &name, qint64 bytes) {
             q.bindValue(0, qint64(msg.conversation_id()));
             q.bindValue(1, qint64(msg.message_id()));

@@ -8,8 +8,6 @@
 #include <QKeySequence>
 #include <QMenu>
 #include <QEvent>
-#include <QPainter>
-#include <QPixmap>
 #include <QSettings>
 #include <QSystemTrayIcon>
 #include <QWindow>
@@ -46,6 +44,7 @@ DesktopShell::DesktopShell(const QString &appTitle, QObject *parent)
     QSettings settings;
     m_dark = settings.value("ui/dark", true).toBool();
     m_notify = settings.value("ui/notifications", true).toBool();
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qml/theme/AppIcon.svg")));
     setupTray();
     m_filter = new HotkeyFilter(this);
     qApp->installNativeEventFilter(m_filter);
@@ -177,7 +176,7 @@ void DesktopShell::setupTray()
     QAction *quitAction = m_trayMenu->addAction(QStringLiteral("Quit"));
     connect(quitAction, &QAction::triggered, this, &DesktopShell::quitApp);
 
-    m_tray = new QSystemTrayIcon(makeIcon(), this);
+    m_tray = new QSystemTrayIcon(QGuiApplication::windowIcon(), this);
     m_tray->setToolTip(m_title);
     m_tray->setContextMenu(m_trayMenu);
     connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
@@ -186,28 +185,6 @@ void DesktopShell::setupTray()
     });
     connect(m_tray, &QSystemTrayIcon::messageClicked, this, &DesktopShell::showWindow);
     m_tray->show();
-}
-
-QIcon DesktopShell::makeIcon() const
-{
-    QPixmap px(64, 64);
-    px.fill(Qt::transparent);
-    QPainter p(&px);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setBrush(QColor(QStringLiteral("#3B82F6")));
-    p.setPen(Qt::NoPen);
-    p.drawRoundedRect(4, 4, 56, 56, 12, 12);
-    p.setPen(Qt::white);
-    QFont font = p.font();
-    font.setBold(true);
-    font.setPixelSize(28);
-    p.setFont(font);
-    const QString letter = m_title.contains(QStringLiteral("Server"), Qt::CaseInsensitive)
-                               ? QStringLiteral("S")
-                               : QStringLiteral("Q");
-    p.drawText(px.rect(), Qt::AlignCenter, letter);
-    p.end();
-    return QIcon(px);
 }
 
 bool DesktopShell::parseHotkey(const QString &sequence, int *modifiers, int *vk) const

@@ -38,6 +38,11 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
     connect(m_files->store(), &LocalStore::previewReady, this, &ChatController::previewReady);
     connect(this, &ChatController::activeConversationChanged, this, &ChatController::unreadChanged);
     connect(this, &ChatController::activeConversationChanged, this, &ChatController::sharedChanged);
+    m_typingTimeout = new QTimer(this);
+    m_typingTimeout->setSingleShot(true);
+    connect(m_typingTimeout, &QTimer::timeout, this, &ChatController::clearTyping);
+    m_typingThrottle = new QTimer(this);
+    m_typingThrottle->setSingleShot(true);
     m_searchDebounce = new QTimer(this);
     m_searchDebounce->setSingleShot(true);
     m_searchDebounce->setInterval(250);
@@ -155,7 +160,9 @@ int ChatController::activeUnread() const
 void ChatController::setVisibleThread(QObject *thread)
 {
     if (thread == m_thread) return;
+    if (!thread) setTyping(false);
     m_thread = thread;
+    acknowledge();
     if (m_thread) m_conversations->markRead(m_activeConversation);
     Q_EMIT visibleThreadChanged();
     Q_EMIT unreadChanged();
@@ -274,6 +281,11 @@ void ChatController::openConversation(qint64 conversationId, const QString &titl
 
 void ChatController::openHistory(ConversationId conversation, const QString &title)
 {
+    setTyping(false);
+    clearTyping();
+    ++m_mentionRequest;
+    m_mentions.clear();
+    Q_EMIT mentionsChanged();
     ++m_historyRequest;
     m_activePeerName = title;
     m_activeConversation = conversation;
@@ -285,7 +297,84 @@ void ChatController::openHistory(ConversationId conversation, const QString &tit
         requestHistory(0);
 }
 
-void ChatController::sendText(const QString &text)
+void ChatController::findMentions(const QString &query)
+{
+    const auto token = ++m_mentionRequest;
+    m_mentions.clear();
+    Q_EMIT mentionsChanged();
+    if (!canSend()) return;
+    auto env = EnvelopeFactory::request();
+    env.mutable_user_search_req()->set_query(query.toStdString());
+    env.mutable_user_search_req()->set_limit(10);
+    auto *watcher = new QFutureWatcher<proto::Envelope>(this);
+    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, token] {
+        watcher->deleteLater();
+        if (token != m_mentionRequest || watcher->isCanceled()) return;
+        try {
+            const auto reply = watcher->result();
+            for (const auto &user : reply.user_search_res().users())
+                m_mentions.append(QVariantMap{{"name", QString::fromStdString(user.display_name())},
+                                             {"username", QString::fromStdString(user.username())}});
+            Q_EMIT mentionsChanged();
+        } catch (const std::exception &) { /* best-effort completion */ }
+    });
+    watcher->setFuture(m_network->request(env));
+}
+
+void ChatController::copyText(const QString &text)
+{
+    QGuiApplication::clipboard()->setText(text);
+}
+
+void ChatController::action(proto::ChatAction::Kind kind, MessageId id)
+{
+    if (!m_activeConversation || !m_session->loggedIn()) return;
+    auto env = EnvelopeFactory::request();
+    auto *a = env.mutable_chat_action();
+    a->set_conversation_id(m_activeConversation);
+    a->set_kind(kind);
+    a->set_message_id(id);
+    m_network->post(env);
+}
+
+void ChatController::acknowledge()
+{
+    if (m_thread) {
+        const auto id = m_messages->newestIncoming();
+        if (id) action(proto::ChatAction::READ, id);
+    }
+}
+
+void ChatController::pinMessage(qint64 id, bool pin)
+{
+    action(pin ? proto::ChatAction::PIN : proto::ChatAction::UNPIN, id);
+}
+
+void ChatController::deleteMessage(qint64 id)
+{
+    action(proto::ChatAction::DELETE_MESSAGE, id);
+}
+
+void ChatController::clearTyping()
+{
+    m_typingTimeout->stop();
+    m_typist = 0;
+    m_typingName.clear();
+    Q_EMIT typingChanged();
+}
+
+void ChatController::setTyping(bool active)
+{
+    if (active && !m_typingThrottle->isActive() && m_activeConversation) {
+        action(proto::ChatAction::TYPING);
+        m_typingThrottle->start(1500);
+    } else if (!active && m_typingThrottle->isActive()) {
+        action(proto::ChatAction::STOP_TYPING);
+        m_typingThrottle->stop();
+    }
+}
+
+void ChatController::sendText(const QString &text, qint64 replyId)
 {
     const QString trimmed = text.trimmed();
     if (trimmed.isEmpty() || !canSend())
@@ -300,6 +389,8 @@ void ChatController::sendText(const QString &text)
     send->set_to_user_id(m_activePeer);
     send->set_client_msg_id(clientMsgId.toStdString());
     send->set_text(trimmed.toStdString());
+    if (replyId > 0) send->set_reply_to_id(replyId);
+    setTyping(false);
     m_network->post(env);
 }
 
@@ -352,6 +443,7 @@ void ChatController::requestHistory(MessageId before)
             m_messages->prependHistory(messages, res.has_more());
             if (m_thread) {
                 m_conversations->markRead(m_activeConversation);
+                if (!before) acknowledge();
                 Q_EMIT unreadChanged();
             }
             if (!before) {
@@ -378,6 +470,31 @@ void ChatController::onEvent(const proto::Envelope &envelope)
     if (!m_session->loggedIn())
         return;
     switch (envelope.body_case()) {
+    case proto::Envelope::kChatAction: {
+        const auto &a = envelope.chat_action();
+        using A = proto::ChatAction;
+        if (a.kind() == A::DELETE_MESSAGE) {
+            proto::ChatEvt deleted;
+            deleted.set_message_id(a.message_id());
+            deleted.set_conversation_id(a.conversation_id());
+            deleted.set_deleted(true);
+            m_files->store()->index({deleted});
+            m_conversations->deleted(a.conversation_id(), a.message_id());
+        }
+        if (a.conversation_id() != m_activeConversation) break;
+        if (a.kind() == A::TYPING && a.actor_id() != m_session->userId()) {
+            m_typist = a.actor_id();
+            m_typingName = QString::fromStdString(a.actor_name());
+            m_typingTimeout->start(3800);
+            Q_EMIT typingChanged();
+        } else if (a.kind() == A::STOP_TYPING && a.actor_id() == m_typist) {
+            clearTyping();
+        } else {
+            m_messages->apply(a);
+            if (a.kind() == A::DELETE_MESSAGE) Q_EMIT messageDeleted(a.message_id());
+        }
+        break;
+    }
     case proto::Envelope::kPresenceEvt:
         onPresence(envelope.presence_evt());
         break;
@@ -411,6 +528,8 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
         }
         m_messages->setContext(m_activeConversation, me);
         m_messages->appendOrConfirm(message);
+        if (from == m_typist) clearTyping();
+        if (!fromMe) acknowledge();
         if (m_thread && conv != 0)
             m_conversations->markRead(conv);
     }

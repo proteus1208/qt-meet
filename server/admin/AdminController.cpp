@@ -4,11 +4,14 @@
 
 #include <QSet>
 #include <QTimer>
+#include <QtConcurrent>
+#include <QFutureWatcher>
 #include <QtGlobal>
 
 #include "ServerApp.h"
 #include "common/AppConfig.h"
 #include "media/MediaSource.h"
+#include "streaming/NetworkFeed.h"
 #include "media/MediaTypes.h"
 #include "net/ConnectionManager.h"
 #include "net/SessionRegistry.h"
@@ -77,6 +80,7 @@ AdminController::AdminController(ServerApp *server, const QString &configPath, Q
     m_statsTimer->setInterval(1000);
     connect(m_statsTimer, &QTimer::timeout, this, &AdminController::refreshStats);
     m_statsTimer->start();
+    bindChannelSignals();
 }
 
 QString AdminController::hostedFolder() const
@@ -105,7 +109,7 @@ QString AdminController::listenInfo() const
         return QStringLiteral("Stopped");
     const auto &s = m_server->settings();
     const bool httpUp = m_server->httpMediaListening();
-    const QString mode = s.transportMode == TransportMode::Multicast ? QStringLiteral("Multicast")
+    const QString mode = s.transportMode == TransportMode::Multicast ? QStringLiteral("On demand")
                                                                      : QStringLiteral("Direct");
     return QStringLiteral("TCP %1 | HTTP %2%3 | UDP %4-%5 | %6")
         .arg(s.tcpPort)
@@ -182,7 +186,66 @@ void AdminController::setDefaultMeetingBitrateKbps(int kbps)
 
 QStringList AdminController::transportModeLabels() const
 {
-    return {QStringLiteral("Direct (unicast SFU)"), QStringLiteral("Multicast (shared feed)")};
+    return {QStringLiteral("Always on · WebRTC"), QStringLiteral("On demand · WebRTC")};
+}
+
+QVariantMap AdminController::databaseSettings() const
+{
+    const auto &db = m_server->settings().database;
+    return {{"postgres", db.postgres}, {"host", db.host}, {"port", db.port}, {"name", db.name},
+            {"user", db.user}, {"verifyTls", db.verifyTls}};
+}
+
+void AdminController::databaseAction(const QVariantMap &values, const QString &action)
+{
+    DatabaseSettings db;
+    db.postgres = values.value("postgres").toBool();
+    db.host = values.value("host").toString().trimmed();
+    db.port = values.value("port").toInt();
+    db.name = values.value("name").toString().trimmed();
+    db.user = values.value("user").toString().trimmed();
+    db.verifyTls = values.value("verifyTls").toBool();
+    db.password = values.value("password").toString();
+    if (db.postgres && (db.host.isEmpty() || db.port < 1 || db.port > 65535 || db.user.isEmpty()
+                        || db.name.isEmpty() || db.name.contains('=') || db.name.contains("://"))) {
+        Q_EMIT databaseResult(false, tr("Enter a host, port, database name and user."));
+        return;
+    }
+    if (running() && action != "test") {
+        Q_EMIT databaseResult(false, tr("Stop the server before changing storage."));
+        return;
+    }
+    if (action == "save") {
+        const auto previous = m_server->settings().database;
+        m_server->setDatabase(db);
+        AppConfig config;
+        config.load(m_configPath);
+        config.setServer(m_server->settings());
+        if (!config.save(m_configPath)) {
+            m_server->setDatabase(previous);
+            Q_EMIT databaseResult(false, tr("Cannot write settings."));
+            return;
+        }
+        Q_EMIT databaseResult(true, tr("Saved. Start the server to use this database."));
+        return;
+    }
+    if (!db.postgres) {
+        Q_EMIT databaseResult(false, tr("Select PostgreSQL first."));
+        return;
+    }
+    const bool initialize = action == "initialize";
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, initialize] {
+        const bool ok = watcher->result();
+        watcher->deleteLater();
+        Q_EMIT databaseResult(ok, ok ? (initialize ? tr("QtMeet schema is ready.") : tr("Connection successful."))
+          : tr("Check the PostgreSQL driver, address, credentials, TLS and schema permissions."));
+    });
+    watcher->setFuture(QtConcurrent::run([db, initialize] {
+        StorageManager storage(QString{});
+        storage.setDatabase(db);
+        return storage.start(initialize).result();
+    }));
 }
 
 void AdminController::start()
@@ -197,8 +260,7 @@ void AdminController::start()
 void AdminController::stop()
 {
     m_server->stop();
-    m_channels.clear();
-    Q_EMIT channelsChanged();
+    bindChannelSignals();
     refreshStats();
 }
 
@@ -206,6 +268,43 @@ void AdminController::chooseFolder(const QUrl &folder)
 {
     m_server->setHostedFolder(folder.toLocalFile());
     persistSettings();
+}
+
+void AdminController::analyzeFeed(const QString &location, const QString &format)
+{
+    auto *watch = new QFutureWatcher<QVariantMap>(this);
+    connect(watch, &QFutureWatcher<QVariantMap>::finished, this, [this, watch, location, format] {
+        Q_EMIT feedAnalyzed(location, format, watch->result());
+        watch->deleteLater();
+    });
+    const auto input = NetworkFeed::source(location, format);
+    watch->setFuture(QtConcurrent::run([input] { return NetworkFeed::probe(input); }));
+}
+
+bool AdminController::saveFeed(const QString &id, const QString &name, const QString &location,
+                               const QString &format, int video, int audio, int bitrate)
+{
+    const auto input = NetworkFeed::source(location, format);
+    if (input.location.isEmpty() || (video < 0 && audio < 0) || video == audio) {
+        Q_EMIT errorOccurred(tr("Choose at least one valid network track."));
+        return false;
+    }
+    const auto track = [&](int index) {
+        if (index < 0) return SourceSpec{};
+        auto s = input;
+        s.options.insert("qt_stream", QString::number(index));
+        s.displayName = tr("Network track %1").arg(index);
+        return s;
+    };
+    auto *service = m_server->channels();
+    if (!service) return false;
+    QString error;
+    const bool ok = id.isEmpty()
+        ? !service->addChannel(name, track(video), track(audio), bitrate, &error).isEmpty()
+        : service->updateChannel(id, name, track(video), track(audio), bitrate, &error);
+    if (!ok) Q_EMIT errorOccurred(error);
+    refreshChannels();
+    return ok;
 }
 
 void AdminController::refreshSources()

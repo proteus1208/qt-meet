@@ -8,10 +8,11 @@
 #include <optional>
 
 #include "StorageTypes.h"
+#include "common/AppConfig.h"
 
 namespace qm {
 
-/// Aim: the single owner of the SQLite database. All queries run on its private thread in
+/// Aim: the single owner of the server database. All queries run on its private thread in
 /// submission order; callers on any thread get a QFuture. No other class touches QSqlDatabase.
 class StorageManager : public QObject
 {
@@ -21,7 +22,8 @@ public:
     explicit StorageManager(const QString &databasePath, QObject *parent = nullptr);
     ~StorageManager() override;
 
-    QFuture<bool> start();     // spawns the thread, opens the db, applies migrations
+    void setDatabase(const DatabaseSettings &settings) { m_database = settings; }
+    QFuture<bool> start(bool initialize = true);     // spawns the thread, opens the db, applies migrations
     void          stop();
 
     // users
@@ -44,6 +46,9 @@ public:
     QFuture<MessageRecord>          saveMessage(const MessageRecord &message);
     QFuture<QList<MessageRecord>>   history(ConversationId conversation, MessageId before, int limit);
 
+    enum Change { MarkRead, Pin, Unpin, Delete };
+    QFuture<bool> changeMessage(ConversationId conversation, MessageId id, UserId user, Change change);
+
     // files
     QFuture<bool>                      saveFile(const FileRecord &file);
     QFuture<std::optional<FileRecord>> fileById(const QString &fileId);
@@ -64,6 +69,7 @@ private:
     bool migrate();
     void closeDatabase();
 
+    DatabaseSettings m_database;
     QString m_databasePath;
     QString m_connectionName;
     QThread m_thread;

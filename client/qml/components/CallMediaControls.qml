@@ -124,9 +124,10 @@ Rectangle {
                 ActionButton { glyph: "refresh"; kind: "quiet"; hint: qsTr("Refresh devices"); onClicked: Call.refreshDevices() }
             }
             Label { text: qsTr("Camera"); visible: !root.watchMode }
-            ComboBox {
+            ChoiceBox {
                 visible: !root.watchMode
                 Layout.fillWidth: true
+                Accessible.name: qsTr("Camera")
                 model: Call.videoDevices
                 enabled: count && !Call.screenSharing
                 currentIndex: Call.videoIndex
@@ -134,14 +135,15 @@ Rectangle {
                 onActivated: index => Call.videoIndex = index
             }
             Label { text: qsTr("Microphone"); visible: !root.watchMode }
-            ComboBox {
+            ChoiceBox {
                 visible: !root.watchMode
                 Layout.fillWidth: true
+                Accessible.name: qsTr("Microphone")
                 model: Call.microphoneDevices
                 currentIndex: Call.microphoneIndex
                 onActivated: index => Call.microphoneIndex = index
             }
-            Slider {
+            ValueSlider {
                 visible: !root.watchMode
                 Layout.fillWidth: true
                 value: Call.micVolume
@@ -149,13 +151,14 @@ Rectangle {
                 Accessible.name: qsTr("Microphone volume")
             }
             Label { text: qsTr("Speaker") }
-            ComboBox {
+            ChoiceBox {
                 Layout.fillWidth: true
+                Accessible.name: qsTr("Speaker")
                 model: Call.speakerDevices
                 currentIndex: Call.speakerIndex
                 onActivated: index => Call.speakerIndex = index
             }
-            Slider {
+            ValueSlider {
                 Layout.fillWidth: true
                 value: Call.speakerVolume
                 onMoved: Call.speakerVolume = value

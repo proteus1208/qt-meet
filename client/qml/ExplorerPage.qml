@@ -53,6 +53,7 @@ Item {
                     height: 43
                     leftPadding: Math.min(52, 4 + modelData.depth * 15)
                     rightPadding: 8
+                    PressFeedback { ink: page.theme.accent; radius: 9 }
                     background: Rectangle {
                         radius: 9
                         color: branch.modelData.path === Explorer.currentPath ? page.theme.accentSoft :
@@ -61,6 +62,7 @@ Item {
                     contentItem: RowLayout {
                         spacing: 6
                         ToolButton {
+                            PressFeedback { ink: page.theme.accent; radius: 5 }
                             Layout.preferredWidth: 23
                             background: Rectangle { radius: 5; color: parent.hovered ? page.theme.surfaceHover : "transparent" }
                             enabled: branch.modelData.expandable
@@ -128,6 +130,7 @@ Item {
                 height: 62
                 enabled: !Explorer.busy
                 padding: 12
+                PressFeedback { ink: page.theme.accent }
                 background: Rectangle {
                     radius: 10
                     color: page.selected.row === row.index ? page.theme.accentSoft

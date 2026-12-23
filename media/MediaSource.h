@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <QDeadlineTimer>
 
 #include "MediaTypes.h"
 
@@ -17,6 +18,9 @@ public:
     ~MediaSource();
 
     bool open(const SourceSpec &spec);
+    void setTimeout(int ms) { m_timeout = ms; }
+    QString container() const;
+    QString streamLabel(int index) const;
     void close();
     bool isOpen() const;
     bool isLive() const;
@@ -45,6 +49,8 @@ public:
 private:
     static int interruptCallback(void *opaque);
 
+    int m_timeout = 0;
+    QDeadlineTimer m_deadline;
     AVFormatContext *m_format = nullptr;
     SourceSpec       m_spec;
     QString          m_error;

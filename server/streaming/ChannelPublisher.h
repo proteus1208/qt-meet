@@ -19,6 +19,7 @@ class CaptureSource;
 class Encoder;
 class VideoSender;
 class Sfu;
+class NetworkFeed;
 
 /// Aim: capture video+audio on the server and publish encoded frames into an SFU room
 /// as a synthetic IPTV publisher (no client PeerConnection). Adapts geometry/fps/bitrate
@@ -36,8 +37,10 @@ public:
     bool start();
     void stop();
     bool isRunning() const;
+    QString inputStatus() const { return m_inputStatus; }
 
     void setVideoBitrate(int bitsPerSecond);
+    void setAudienceActive(bool active);
     int  videoBitrate() const;
     BandwidthProfile profile() const;
 
@@ -47,6 +50,7 @@ public:
     QString  audioLabel() const;
 
 Q_SIGNALS:
+    void inputChanged();
     void runningChanged(bool running);
     void errorOccurred(const QString &message);
 
@@ -63,10 +67,15 @@ private:
     SourceSpec                   m_video;
     SourceSpec                   m_audio;
     BandwidthProfile             m_profile;
+    std::shared_ptr<NetworkFeed> m_feed;
+    int m_videoTrack = -1, m_audioTrack = -1;
+    QString m_inputStatus;
+    void inputState(const QString &status);
     std::unique_ptr<CaptureSource> m_capture;
     std::unique_ptr<VideoSender>   m_videoEncoder;
     std::unique_ptr<Encoder>       m_audioEncoder;
     bool                         m_running = false;
+    bool                         m_active = true;
     QTimer                       m_qualityTimer;
     AdaptiveBitrate              m_bitrate;
     ResourceMonitor              m_resources;

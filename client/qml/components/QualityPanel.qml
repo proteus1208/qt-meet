@@ -92,21 +92,12 @@ Popup {
         RowLayout {
             visible: !panel.watching
             Label { Layout.fillWidth: true; text: qsTr("Automatic quality"); font.weight: Font.DemiBold }
-            Switch {
+            Toggle {
                 id: automatic
                 objectName: "autoQuality"
                 checked: Call.automaticQuality
                 Accessible.name: qsTr("Automatic quality")
                 onClicked: Call.automaticQuality = checked
-                indicator: Rectangle {
-                    implicitWidth: 42; implicitHeight: 24; radius: 12
-                    color: automatic.checked ? panel.theme.primary : panel.theme.border
-                    Rectangle {
-                        x: automatic.checked ? 21 : 3; y: 3
-                        width: 18; height: 18; radius: 9; color: "white"
-                        Behavior on x { NumberAnimation { duration: 120 } }
-                    }
-                }
             }
         }
         Label {
@@ -127,7 +118,7 @@ Popup {
             }
             Label { text: Call.bandwidthKbps + " kbps"; color: panel.theme.accent; font.weight: Font.DemiBold }
         }
-        Slider {
+        ValueSlider {
             id: limit
             objectName: "videoLimit"
             Layout.fillWidth: true
@@ -137,18 +128,6 @@ Popup {
             stepSize: 100
             onMoved: Call.bandwidthKbps = value
             Accessible.name: qsTr("Video bitrate in kilobits per second")
-            background: Rectangle {
-                x: limit.leftPadding; y: limit.topPadding + limit.availableHeight / 2 - 2
-                width: limit.availableWidth; height: 4; radius: 2
-                color: panel.theme.border
-                Rectangle { width: limit.visualPosition * parent.width; height: 4; radius: 2; color: panel.theme.accent }
-            }
-            handle: Rectangle {
-                x: limit.leftPadding + limit.visualPosition * (limit.availableWidth - width)
-                y: limit.topPadding + limit.availableHeight / 2 - height / 2
-                implicitWidth: 18; implicitHeight: 18; radius: 9
-                color: limit.pressed ? "white" : panel.theme.accent
-            }
         }
         Label {
             Layout.fillWidth: true

@@ -13,6 +13,11 @@ proto::ChatEvt toEvt(const MessageRecord &message, const std::optional<FileRecor
 {
     proto::ChatEvt evt;
     evt.set_message_id(message.id);
+    evt.set_seen(message.seen);
+    evt.set_pinned(message.pinned);
+    evt.set_deleted(message.deleted);
+    evt.set_reply_to_id(message.replyTo);
+    evt.set_reply_preview(message.replyPreview.toStdString());
     evt.set_conversation_id(message.conversationId);
     evt.set_from_user_id(message.fromUser);
     evt.set_client_msg_id(message.clientMsgId.toStdString());
@@ -39,6 +44,38 @@ ChatService::ChatService(StorageManager *storage, SessionRegistry *sessions)
 void ChatService::handle(const RequestContext &context, const proto::Envelope &envelope)
 {
     switch (envelope.body_case()) {
+    case proto::Envelope::kChatAction: {
+        using Action = proto::ChatAction;
+        const auto &a = envelope.chat_action();
+        const auto id = a.conversation_id();
+        const auto members = m_storage->members(id).result();
+        if (!context.user || !members.contains(context.user)) return;
+        StorageManager::Change change{};
+        bool ephemeral = false;
+        switch (a.kind()) {
+        case Action::TYPING: case Action::STOP_TYPING: ephemeral = true; break;
+        case Action::READ: change = StorageManager::MarkRead; break;
+        case Action::PIN: change = StorageManager::Pin; break;
+        case Action::UNPIN: change = StorageManager::Unpin; break;
+        case Action::DELETE_MESSAGE: change = StorageManager::Delete; break;
+        default: return;
+        }
+        if (!ephemeral && !m_storage->changeMessage(id, a.message_id(), context.user, change).result()) {
+            if (change != StorageManager::MarkRead)
+                m_sessions->sendToConn(context.conn, EnvelopeFactory::error(envelope, proto::ERR_FORBIDDEN,
+                    QStringLiteral("Message unavailable or action not allowed")));
+            return;
+        }
+        auto event = EnvelopeFactory::event();
+        auto *out = event.mutable_chat_action();
+        out->set_kind(a.kind());
+        out->set_conversation_id(id);
+        out->set_message_id(a.message_id());
+        out->set_actor_id(context.user);
+        out->set_actor_name(m_sessions->displayName(context.user).toStdString());
+        m_sessions->broadcast(members, event);
+        break;
+    }
     case proto::Envelope::kChatSend:
         onSend(context, envelope);
         break;
@@ -105,6 +142,7 @@ void ChatService::onSend(const RequestContext &context, const proto::Envelope &e
     record.fromUser = context.user;
     record.clientMsgId = clientMsgId;
     record.text = text;
+    record.replyTo = req.reply_to_id();
     record.fileId = fileId;
     record = m_storage->saveMessage(record).result();
     if (record.id == 0) {

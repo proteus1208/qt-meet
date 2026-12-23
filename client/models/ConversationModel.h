@@ -33,6 +33,7 @@ public:
     void upsertFromMessage(const proto::ChatEvt &message, const QString &title, UserId peer, bool unread);
     int unread(ConversationId conversation) const;
     void markRead(ConversationId conversation);
+    void deleted(ConversationId conversation, MessageId id);
     void clear();
 
 private:
@@ -41,6 +42,7 @@ private:
         ConversationId id = 0;
         UserId         peer = 0;
         QString        title;
+        MessageId lastId = 0;
         QString        lastText;
         qint64         lastTimestamp = 0;
         int            unread = 0;

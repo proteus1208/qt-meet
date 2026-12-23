@@ -63,7 +63,7 @@ ChannelService::ChannelService(SessionRegistry *sessions, Sfu *sfu, const QStrin
 {
     loadStore();
     for (Channel *channel : m_channels) {
-        if (channel->wantRunning)
+        if (m_sfu && channel->wantRunning)
             startLocked(*channel, nullptr);
     }
 }
@@ -140,6 +140,14 @@ QVariantList ChannelService::listForAdmin() const
         row.insert(QStringLiteral("bitrateKbps"), bitrate);
         row.insert(QStringLiteral("currentBandwidthKbps"), channel->publisher
             ? channel->publisher->videoBitrate() / 1000 : targetBitrateKbpsLocked(*channel));
+        const auto &source = channel->video.location.isEmpty() ? channel->audio : channel->video;
+        if (source.kind == SourceKind::Url) {
+            row["url"] = source.location;
+            row["format"] = source.format;
+            row["videoTrack"] = channel->video.options.value("qt_stream","-1").toInt();
+            row["audioTrack"] = channel->audio.options.value("qt_stream","-1").toInt();
+            row["status"] = channel->publisher ? channel->publisher->inputStatus() : QString();
+        }
         row.insert(QStringLiteral("videoLocation"), channel->video.location);
         row.insert(QStringLiteral("audioLocation"), channel->audio.location);
         out.append(row);
@@ -174,7 +182,7 @@ QString ChannelService::addChannel(const QString &name, const SourceSpec &video,
     {
         QMutexLocker locker(&m_mutex);
         m_channels.insert(channel->id, channel);
-        if (!startLocked(*channel, error)) {
+        if (m_sfu && !startLocked(*channel, error)) {
             m_channels.remove(channel->id);
             delete channel;
             return {};
@@ -481,6 +489,7 @@ bool ChannelService::startLocked(Channel &channel, QString *error)
     channel.publisher = std::make_unique<ChannelPublisher>(m_sfu, channel.id, channel.publisherId,
                                                            channel.video, channel.audio, this);
     channel.publisher->setVideoBitrate(targetBitrateKbpsLocked(channel) * 1000);
+    connect(channel.publisher.get(), &ChannelPublisher::inputChanged, this, &ChannelService::channelsChanged, Qt::QueuedConnection);
     connect(channel.publisher.get(), &ChannelPublisher::errorOccurred, this,
             [this](const QString &message) {
                 qCWarning(lcApp) << "ChannelPublisher:" << message;
@@ -491,6 +500,7 @@ bool ChannelService::startLocked(Channel &channel, QString *error)
         channel.publisher.reset();
         return false;
     }
+    channel.publisher->setAudienceActive(m_transportMode == TransportMode::Direct || !channel.viewers.isEmpty());
     return true;
 }
 
@@ -502,7 +512,9 @@ void ChannelService::applyChannelBitrateLocked(Channel &channel)
     // publisher thread, serialized with capture and the quality timer.
     auto *publisher = channel.publisher.get();
     const int cap = targetBitrateKbpsLocked(channel) * 1000;
-    QMetaObject::invokeMethod(publisher, [publisher, cap] {
+    const bool active = m_transportMode == TransportMode::Direct || !channel.viewers.isEmpty();
+    QMetaObject::invokeMethod(publisher, [publisher, cap, active] {
+        publisher->setAudienceActive(active);
         publisher->setVideoBitrate(cap);
     }, Qt::QueuedConnection);
 }

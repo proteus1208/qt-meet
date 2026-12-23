@@ -111,7 +111,7 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
         initial.seed(perf.encodeUs.value(perf.encoders.value(0)));
         m_bitrate.setDeviceLimit(initial.limitKbps());
     }
-    m_profile = BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps());
+    m_profile = BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps(), m_screenSharing);
 
     m_peer = std::make_unique<RtcPeer>(m_config, RtcPeer::Role::Client, sessionId, this);
     connect(m_peer.get(), &RtcPeer::localSignal, this, &CallEngine::onLocalSignal);
@@ -240,7 +240,7 @@ void CallEngine::setTargetVideoBitrate(int bitsPerSecond)
     const int kbps = (m_targetVideoBitrate > 0 ? m_targetVideoBitrate : m_config.videoBitrateMax)
                      / 1000;
     m_bitrate.setCeiling(kbps);
-    applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps()));
+    applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps(), m_screenSharing));
     Q_EMIT qualityChanged();
 }
 
@@ -306,13 +306,13 @@ bool CallEngine::deviceLimited() const
 void CallEngine::setAutomaticQuality(bool enabled)
 {
     m_bitrate.setAutomatic(enabled);
-    applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps()));
+    applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps(), m_screenSharing));
     Q_EMIT qualityChanged();
 }
 
 void CallEngine::applyBandwidthProfile(const BandwidthProfile &profile)
 {
-    if (profile.videoBitrate == m_profile.videoBitrate)
+    if (profile.videoBitrate == m_profile.videoBitrate && profile.sameGeometry(m_profile))
         return;
     // Some FFmpeg encoders only read bit_rate on open. Swap a working encoder
     // at a key frame even for changes inside one resolution tier.
@@ -335,7 +335,8 @@ bool CallEngine::openVideoEncoder(const BandwidthProfile &profile)
         return false;
     connect(sender.get(), &VideoSender::encoded, this, [this](const QByteArray &bytes, quint32 timestamp) {
         if (m_peer && m_videoTrack >= 0 && (m_cameraEnabled || m_screenSharing))
-            m_peer->sendFrame(m_videoTrack, bytes, timestamp);
+            if (!m_peer->sendFrame(m_videoTrack, bytes, timestamp) && m_videoEncoder)
+                m_videoEncoder->requestKeyFrame();
     });
     m_videoEncoder = std::move(sender);
     return true;
@@ -567,6 +568,7 @@ void CallEngine::setScreenSharing(bool enabled)
         }
         qCInfo(lcRtc) << "Screen sharing stopped";
     }
+    applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps(), m_screenSharing));
     Q_EMIT screenSharingChanged(m_screenSharing);
 }
 
@@ -690,7 +692,7 @@ void CallEngine::onCapturedVideo(const FrameRef &frame)
 {
     if ((!m_cameraEnabled && !m_screenSharing) || !m_videoEncoder || !m_peer || m_videoTrack < 0 || !frame)
         return;
-    m_videoEncoder->submit(frame);
+    m_videoEncoder->submit(frame, m_screenSharing);
 }
 
 void CallEngine::onCapturedAudio(const FrameRef &frame)
@@ -748,8 +750,14 @@ void CallEngine::onRemoteRtp(int trackId, const QByteArray &packet, qint64 arriv
 
     stream->ssrc = info.ssrc;
     stream->jitter->push(packet, arrivalUs);
+    if (stream->video) {
+        const auto missing = stream->jitter->takeNackList();
+        if (!missing.isEmpty()) m_peer->requestPackets(trackId, info.ssrc, missing);
+    }
     QByteArray ordered;
     while (stream->jitter->pop(ordered, arrivalUs)) {
+        if (stream->video && stream->jitter->takeKeyFrameRequest())
+            stream->video->discontinuity();
         stream->depacketizer->push(ordered);
         RtpDepacketizer::Frame frame;
         while (stream->depacketizer->takeFrame(frame)) {
@@ -826,7 +834,7 @@ void CallEngine::updateQuality()
     m_reception.tick();
     m_bitrate.tick(m_videoEncoder && (m_cameraEnabled || m_screenSharing));
     if (m_bitrate.targetKbps() * 1000 != m_profile.videoBitrate)
-        applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps()));
+        applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps(), m_screenSharing));
     if (m_videoEncoder && m_bitrate.last().keyFrame)
         m_videoEncoder->requestKeyFrame();
     Q_EMIT qualityChanged();

@@ -7,11 +7,23 @@ namespace qm {
 
 enum class TransportMode {
     Direct = 0,     // unicast SFU relay to each participant / viewer
-    Multicast = 1,  // shared encode + SFU fan-out (best for many IPTV viewers)
+    Multicast = 1,  // legacy INI value for viewer-driven channel processing
+};
+
+struct DatabaseSettings
+{
+    bool postgres = false;
+    QString host = QStringLiteral("127.0.0.1");
+    int port = 5432;
+    QString name = QStringLiteral("qtmeet");
+    QString user = QStringLiteral("qtmeet");
+    bool verifyTls = false;
+    QString password; // Session only. libpq can also use pgpass.conf.
 };
 
 struct ServerSettings
 {
+    DatabaseSettings database;
     QHostAddress bindAddress = QHostAddress::Any;
     quint16 tcpPort        = 7400;
     quint16 httpPort       = 7401;

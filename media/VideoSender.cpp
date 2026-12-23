@@ -4,6 +4,7 @@
 #include "HwDetector.h"
 #include "Scaler.h"
 #include <utility>
+#include <cstring>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -16,6 +17,24 @@ struct VideoSender::Worker : QObject
     std::unique_ptr<Encoder> encoder;
     Scaler scaler;
     qint64 pts = 0;
+    FrameRef lastScreen;
+    qint64 lastRefresh = 0;
+    bool unchanged(const FrameRef &src, qint64 now)
+    {
+        // GDI and X11 deliver packed RGB. Compare visible rows, ignoring stride
+        // padding. Never sample just a few pixels: a single caret can change.
+        const auto format = src->format;
+        if (format != AV_PIX_FMT_BGRA && format != AV_PIX_FMT_BGR0 &&
+            format != AV_PIX_FMT_RGB0 && format != AV_PIX_FMT_RGBA) return false;
+        const auto *old = lastScreen.get();
+        if (!old || now - lastRefresh >= 1000000 || old->width != src->width
+            || old->height != src->height || old->format != format) return false;
+        for (int y = 0; y < src->height; ++y) {
+            if (std::memcmp(old->data[0] + y * old->linesize[0], src->data[0] + y * src->linesize[0],
+                            size_t(src->width) * 4)) return false;
+        }
+        return true;
+    }
 
     QList<QByteArray> encode(const FrameRef &src, bool keyFrame)
     {
@@ -78,6 +97,7 @@ bool VideoSender::configure(const BandwidthProfile &profile)
         m_worker->encoder = std::move(next);
         m_worker->scaler.configure(profile.width, profile.height, m_worker->encoder->pixelFormat());
         m_worker->pts = 0;
+        m_worker->lastScreen.reset();
     }, Qt::BlockingQueuedConnection);
     if (selected.isEmpty())
         return false;
@@ -132,7 +152,7 @@ void VideoSender::requestKeyFrame()
     m_keyFrame = true;
 }
 
-void VideoSender::submit(const FrameRef &frame)
+void VideoSender::submit(const FrameRef &frame, bool screen)
 {
     // Limit the queue to one frame. A slow encoder should drop stale video,
     // never delay the call controls, feedback or audio.
@@ -144,10 +164,19 @@ void VideoSender::submit(const FrameRef &frame)
     const bool keyFrame = std::exchange(m_keyFrame, false);
     // Keep the 90 kHz RTP clock continuous across fps and geometry changes.
     const quint32 timestamp = quint32(now * 9 / 100);
-    QMetaObject::invokeMethod(m_worker, [this, frame, keyFrame, timestamp, generation = m_generation] {
+    QMetaObject::invokeMethod(m_worker, [this, frame, keyFrame, timestamp, screen, now, generation = m_generation] {
+        if (screen && !keyFrame && m_worker->unchanged(frame, now)) {
+            QMetaObject::invokeMethod(this, [this] { m_busy = false; }, Qt::QueuedConnection);
+            return;
+        }
+        if (!screen) m_worker->lastScreen.reset();
         QElapsedTimer work;
         work.start();
         const auto packets = m_worker->encode(frame, keyFrame);
+        if (screen) {
+            m_worker->lastScreen = packets.isEmpty() ? FrameRef{} : frame;
+            m_worker->lastRefresh = now;
+        }
         const auto workUs = work.nsecsElapsed() / 1000;
         QMetaObject::invokeMethod(this, [this, generation, packets, timestamp, workUs] {
             m_busy = false;
