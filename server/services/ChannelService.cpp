@@ -138,7 +138,8 @@ QVariantList ChannelService::listForAdmin() const
         const int bitrate = channel->adminBitrateKbps > 0 ? channel->adminBitrateKbps
                                                           : m_defaultBitrateKbps;
         row.insert(QStringLiteral("bitrateKbps"), bitrate);
-        row.insert(QStringLiteral("currentBandwidthKbps"), targetBitrateKbpsLocked(*channel));
+        row.insert(QStringLiteral("currentBandwidthKbps"), channel->publisher
+            ? channel->publisher->videoBitrate() / 1000 : targetBitrateKbpsLocked(*channel));
         row.insert(QStringLiteral("videoLocation"), channel->video.location);
         row.insert(QStringLiteral("audioLocation"), channel->audio.location);
         out.append(row);
@@ -362,10 +363,10 @@ void ChannelService::onJoin(const RequestContext &context, const proto::Envelope
     }
 
     const int bw = clampBitrateKbps(int(req.bandwidth_kbps()));
-    Channel *channel = nullptr;
+    proto::Envelope reply = EnvelopeFactory::reply(envelope);
     {
         QMutexLocker locker(&m_mutex);
-        channel = m_channels.value(channelId);
+        Channel *channel = m_channels.value(channelId);
         if (!channel || !channel->publisher || !channel->publisher->isRunning()) {
             m_sessions->sendToConn(context.conn,
                                    EnvelopeFactory::error(envelope, proto::ERR_NOT_FOUND,
@@ -376,22 +377,22 @@ void ChannelService::onJoin(const RequestContext &context, const proto::Envelope
         if (bw > 0)
             channel->viewerBandwidthKbps.insert(context.user, bw);
         applyChannelBitrateLocked(*channel);
-    }
 
-    if (m_sfu) {
-        m_sfu->openRoom(channelId);
-        m_sfu->addParticipant(channelId, context.user);
-    }
+        // Keep the channel alive until the subscription and reply are complete.
+        if (m_sfu) {
+            m_sfu->openRoom(channelId);
+            m_sfu->addParticipant(channelId, context.user);
+        }
 
-    proto::Envelope reply = EnvelopeFactory::reply(envelope);
-    auto *joined = reply.mutable_channel_joined();
-    joined->set_channel_id(channelId.toStdString());
-    joined->set_name(channel->name.toStdString());
-    joined->set_session_id(channelId.toStdString());
-    joined->set_publisher_id(channel->publisherId);
-    if (m_sfu) {
-        for (const proto::TrackInfo &track : m_sfu->tracksOf(channelId, channel->publisherId))
-            *joined->add_tracks() = track;
+        auto *joined = reply.mutable_channel_joined();
+        joined->set_channel_id(channelId.toStdString());
+        joined->set_name(channel->name.toStdString());
+        joined->set_session_id(channelId.toStdString());
+        joined->set_publisher_id(channel->publisherId);
+        if (m_sfu) {
+            for (const proto::TrackInfo &track : m_sfu->tracksOf(channelId, channel->publisherId))
+                *joined->add_tracks() = track;
+        }
     }
     m_sessions->sendToConn(context.conn, reply);
     qCInfo(lcApp) << "Channel join" << channelId << "user" << context.user << "bw" << bw;
@@ -462,7 +463,8 @@ proto::ChannelInfo ChannelService::toInfo(const Channel &channel) const
                                                               : channel.audio.displayName)
                              .toStdString());
     info.set_viewer_count(uint32_t(channel.viewers.size()));
-    info.set_bitrate_kbps(uint32_t(targetBitrateKbpsLocked(channel)));
+    info.set_bitrate_kbps(uint32_t(channel.publisher
+        ? channel.publisher->videoBitrate() / 1000 : targetBitrateKbpsLocked(channel)));
     return info;
 }
 
@@ -496,24 +498,23 @@ void ChannelService::applyChannelBitrateLocked(Channel &channel)
 {
     if (!channel.publisher)
         return;
-    channel.publisher->setVideoBitrate(targetBitrateKbpsLocked(channel) * 1000);
+    // Viewer requests run on pool threads. Encoder swaps belong to the
+    // publisher thread, serialized with capture and the quality timer.
+    auto *publisher = channel.publisher.get();
+    const int cap = targetBitrateKbpsLocked(channel) * 1000;
+    QMetaObject::invokeMethod(publisher, [publisher, cap] {
+        publisher->setVideoBitrate(cap);
+    }, Qt::QueuedConnection);
 }
 
 int ChannelService::targetBitrateKbpsLocked(const Channel &channel) const
 {
-    const int channelBase =
-        channel.adminBitrateKbps > 0 ? channel.adminBitrateKbps : m_defaultBitrateKbps;
-    int target = channelBase;
-    if (!channel.viewerBandwidthKbps.isEmpty()) {
-        target = 0;
-        for (int kbps : channel.viewerBandwidthKbps)
-            target = qMax(target, kbps);
-        // Multicast shares one encode: keep at least this channel's admin floor.
-        if (m_transportMode == TransportMode::Multicast)
-            target = qMax(target, channelBase);
+    // The publisher sends one encoded stream to every subscriber.
+    int target = channel.adminBitrateKbps > 0 ? channel.adminBitrateKbps : m_defaultBitrateKbps;
+    for (int kbps : channel.viewerBandwidthKbps) {
+        if (kbps > 0)
+            target = qMin(target, kbps);
     }
-    if (target <= 0)
-        target = channelBase;
     return qBound(200, target, 8000);
 }
 

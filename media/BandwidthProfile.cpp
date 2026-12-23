@@ -22,13 +22,11 @@ constexpr Anchor kAnchors[] = {
     {4000, 1280, 720, 30, 48'000},
 };
 
-int lerpInt(int a, int b, double t)
-{
-    return int(qRound(a + (b - a) * t));
-}
-
 const Anchor &geometryAnchorForKbps(int kbps)
 {
+    static constexpr Anchor lowBandwidth{200, 426, 240, 8, 16000};
+    if (kbps < 400)
+        return lowBandwidth;
     if (kbps < 800)
         return kAnchors[0];
     if (kbps < 1800)
@@ -101,23 +99,9 @@ BandwidthProfile BandwidthProfile::fromVideoBitrateKbps(int kbps)
     p.fps = geo.fps;
     p.gopFrames = qMax(10, p.fps * 2);
 
-    // Audio bitrate eases between neighboring anchors.
-    if (kbps <= kAnchors[0].kbps) {
-        p.audioBitrate = kAnchors[0].audioBitrate;
-        p.tier = 0;
-    } else if (kbps >= kAnchors[3].kbps) {
-        p.audioBitrate = kAnchors[3].audioBitrate;
-        p.tier = 3;
-    } else {
-        int hi = 1;
-        while (hi < 3 && kbps > kAnchors[hi].kbps)
-            ++hi;
-        const Anchor &a = kAnchors[hi - 1];
-        const Anchor &b = kAnchors[hi];
-        const double t = double(kbps - a.kbps) / double(b.kbps - a.kbps);
-        p.audioBitrate = lerpInt(a.audioBitrate, b.audioBitrate, t);
-        p.tier = (t < 0.5) ? (hi - 1) : hi;
-    }
+    // Keep Opus running through minor video changes within a tier.
+    p.audioBitrate = geo.audioBitrate;
+    p.tier = kbps >= 3200 ? 3 : kbps >= 1800 ? 2 : kbps >= 800 ? 1 : 0;
 
     return p;
 }

@@ -1,6 +1,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QApplication>
+#include <QSystemTrayIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QtQml>
@@ -12,6 +13,7 @@
 #include "common/BuildMode.h"
 #include "common/DesktopShell.h"
 #include "common/Logger.h"
+#include "common/ResourceMonitor.h"
 #include "common/SingleInstance.h"
 #include "ServerApp.h"
 
@@ -37,7 +39,7 @@ int main(int argc, char *argv[])
         app = std::make_unique<QCoreApplication>(argc, argv);
     } else {
         auto *gui = new QApplication(argc, argv);
-        QApplication::setQuitOnLastWindowClosed(false);
+        QApplication::setQuitOnLastWindowClosed(!QSystemTrayIcon::isSystemTrayAvailable());
         QQuickStyle::setStyle(QStringLiteral("Basic"));
         app.reset(gui);
     }
@@ -75,7 +77,11 @@ int main(int argc, char *argv[])
         }
     }
 
+    if (!headless)
+        qm::ResourceMonitor::configureGraphics();
     qm::ServerApp server(config.server());
+    QObject::connect(&server, &qm::ServerApp::errorOccurred, &server,
+                     [](const QString &message) { qWarning().noquote() << message; });
 
     if (headless) {
         if (!server.start())
@@ -116,8 +122,10 @@ int main(int argc, char *argv[])
                      app.get(), [] { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
     engine.load(QUrl(QStringLiteral("qrc:/qml/AdminMain.qml")));
 
-    if (!engine.rootObjects().isEmpty())
+    if (!engine.rootObjects().isEmpty()) {
         shell.attachWindow(engine.rootObjects().constFirst());
+        qInfo("Admin window ready. Service stopped. Click Start server to accept connections.");
+    }
 
     return app->exec();
 }

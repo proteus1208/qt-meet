@@ -36,6 +36,7 @@ public:
     QFuture<bool>                   addMember(ConversationId conversation, UserId user);
     QFuture<bool>                   isMember(ConversationId conversation, UserId user);
     QFuture<QList<UserId>>          members(ConversationId conversation);
+    QFuture<QList<RecentChatRecord>> recentChats(UserId user);
     QFuture<MessageRecord>          saveMessage(const MessageRecord &message);
     QFuture<QList<MessageRecord>>   history(ConversationId conversation, MessageId before, int limit);
 

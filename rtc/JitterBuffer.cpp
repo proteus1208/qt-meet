@@ -18,45 +18,46 @@ void JitterBuffer::push(const QByteArray &rtpPacket, qint64 arrivalUs)
     if (!RtpUtil::parse(rtpPacket, info) || info.isRtcp)
         return;
 
-    ++m_stats.received;
-    updateJitter(info.timestamp, arrivalUs);
-
     if (!m_started) {
         m_nextSequence = info.sequence;
         m_started = true;
     }
 
-    // Unwrap roughly into a 32-bit key around next expected.
-    quint32 key = info.sequence;
-    const qint32 delta = qint16(info.sequence - quint16(m_nextSequence));
-    if (delta < -1000)
-        key += 0x10000u;
-
+    // Map the 16-bit wire sequence into the current playout window.
+    const qint16 delta = qint16(info.sequence - quint16(m_nextSequence));
+    if (delta < 0) {
+        ++m_stats.late;
+        return;
+    }
+    const quint32 key = m_nextSequence + quint32(delta);
     if (m_packets.contains(key))
         return;
     m_packets.insert(key, rtpPacket);
-
-    // Track gaps for NACK.
-    if (delta > 1) {
-        for (qint32 s = 1; s < delta && m_missing.size() < 64; ++s)
-            m_missing.append(quint16(m_nextSequence + quint32(s)));
-        m_needKeyFrame = true;
+    ++m_stats.received;
+    m_stats.bytes += rtpPacket.size();
+    updateJitter(info.timestamp, arrivalUs);
+    m_missing.removeAll(info.sequence);
+    for (quint32 seq = m_nextSequence; seq < key && m_missing.size() < 64; ++seq) {
+        if (!m_packets.contains(seq) && !m_missing.contains(quint16(seq)))
+            m_missing.append(quint16(seq));
     }
 }
 
 bool JitterBuffer::pop(QByteArray &rtpPacket, qint64 nowUs)
 {
-    Q_UNUSED(nowUs)
     if (!m_started || m_packets.isEmpty())
         return false;
 
     auto it = m_packets.find(m_nextSequence);
     if (it == m_packets.end()) {
-        // Skip if head is stuck too long (packet loss).
-        if (m_packets.firstKey() > m_nextSequence + 8) {
+        if (m_gapSinceUs < 0)
+            m_gapSinceUs = nowUs;
+        if (m_packets.lastKey() - m_nextSequence >= 8
+            || nowUs - m_gapSinceUs >= m_stats.delayMs * 1000LL) {
+            m_stats.lost += m_packets.firstKey() - m_nextSequence;
             m_nextSequence = m_packets.firstKey();
+            m_missing.clear();
             m_needKeyFrame = true;
-            ++m_stats.lost;
             it = m_packets.find(m_nextSequence);
         } else {
             return false;
@@ -65,6 +66,7 @@ bool JitterBuffer::pop(QByteArray &rtpPacket, qint64 nowUs)
     if (it == m_packets.end())
         return false;
 
+    m_gapSinceUs = -1;
     rtpPacket = it.value();
     m_packets.erase(it);
     ++m_nextSequence;
@@ -93,7 +95,9 @@ void JitterBuffer::reset()
     m_started = false;
     m_nextSequence = 0;
     m_needKeyFrame = false;
-    m_stats = {};
+    m_stats = m_previous = {};
+    m_gapSinceUs = m_lastArrivalUs = -1;
+    m_jitterUs = m_growthUs = 0;
     m_stats.delayMs = m_minDelayMs;
 }
 
@@ -102,12 +106,42 @@ JitterBuffer::Stats JitterBuffer::stats() const
     return m_stats;
 }
 
+JitterBuffer::Stats JitterBuffer::takeInterval()
+{
+    Stats sample = m_stats;
+    sample.received -= m_previous.received;
+    sample.lost -= m_previous.lost;
+    sample.late -= m_previous.late;
+    sample.bytes -= m_previous.bytes;
+    sample.delayGrowthMs = int(qMax<qint64>(0, m_growthUs) / 1000);
+    m_previous = m_stats;
+    m_growthUs = 0;
+    return sample;
+}
+
 void JitterBuffer::updateJitter(quint32 rtpTimestamp, qint64 arrivalUs)
 {
-    Q_UNUSED(rtpTimestamp)
-    Q_UNUSED(arrivalUs)
-    // Keep delay within bounds; full RFC 3550 jitter can come later.
-    m_stats.delayMs = qBound(m_minDelayMs, m_stats.delayMs, m_maxDelayMs);
+    // Compare frame start times. Counting every fragment of a large video
+    // frame as a separate timing sample would hide network jitter.
+    if (m_lastArrivalUs >= 0) {
+        const qint32 ticks = qint32(rtpTimestamp - m_lastTimestamp);
+        const qint64 elapsed = arrivalUs - m_lastArrivalUs;
+        if (elapsed < 0 || (ticks <= 0 && elapsed < 2000000))
+            return;
+        const qint64 expected = qint64(ticks) * 1000000 / m_clockRate;
+        if (elapsed < 2000000 && expected > 0 && expected < 2000000) {
+            const qint64 delta = elapsed - expected;
+            m_jitterUs += (qAbs(delta) - m_jitterUs) / 16.0;
+            m_growthUs += delta;
+        } else {
+            // A paused camera or a new RTP clock starts a new baseline.
+            m_jitterUs = m_growthUs = 0;
+        }
+        m_stats.jitterMs = qRound(m_jitterUs / 1000.0);
+        m_stats.delayMs = qBound(m_minDelayMs, 3 * m_stats.jitterMs, m_maxDelayMs);
+    }
+    m_lastArrivalUs = arrivalUs;
+    m_lastTimestamp = rtpTimestamp;
 }
 
 } // namespace qm

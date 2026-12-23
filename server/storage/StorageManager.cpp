@@ -363,6 +363,33 @@ QFuture<QList<UserId>> StorageManager::members(ConversationId conversation)
     });
 }
 
+QFuture<QList<RecentChatRecord>> StorageManager::recentChats(UserId user)
+{
+    return post<QList<RecentChatRecord>>([this, user] {
+        QList<RecentChatRecord> rows;
+        QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
+        q.prepare(QStringLiteral(R"(
+            SELECT u.id, u.display_name, c.id, substr(coalesce(nullif(m.text, ''), f.name), 1, 160),
+                   m.timestamp_ms
+              FROM conversation_members me
+              JOIN conversations c ON c.id = me.conversation_id AND c.kind = ?
+              JOIN conversation_members peer ON peer.conversation_id = c.id AND peer.user_id != me.user_id
+              JOIN users u ON u.id = peer.user_id
+              JOIN messages m ON m.id = (SELECT max(id) FROM messages WHERE conversation_id = c.id)
+              LEFT JOIN files f ON f.file_id = m.file_id
+             WHERE me.user_id = ?
+             ORDER BY m.id DESC LIMIT 100)"));
+        q.addBindValue(int(ConversationRecord::Kind::Direct));
+        q.addBindValue(qint64(user));
+        if (!q.exec())
+            qCWarning(lcStorage) << "Recent chats failed:" << q.lastError().text();
+        while (q.next())
+            rows.append({q.value(0).toULongLong(), q.value(1).toString(), q.value(2).toULongLong(),
+                         q.value(3).toString(), q.value(4).toLongLong()});
+        return rows;
+    });
+}
+
 QFuture<MessageRecord> StorageManager::saveMessage(const MessageRecord &message)
 {
     return post<MessageRecord>([this, message]() -> MessageRecord {

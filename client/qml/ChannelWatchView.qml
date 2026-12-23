@@ -14,16 +14,13 @@ Page {
 
     Connections {
         target: Call
-        function onStateChanged() {
-            if (Call.state === 0)
-                page.StackView.view.pop()
-        }
         function onErrorOccurred(message) {
             errorLabel.text = message
         }
     }
 
     header: ToolBar {
+        implicitHeight: 68
         background: Rectangle { color: theme.surface }
         RowLayout {
             anchors.fill: parent
@@ -55,7 +52,8 @@ Page {
                 Layout.maximumWidth: 220
             }
 
-            Button {
+            ActionButton {
+                kind: "danger"
                 text: qsTr("Leave")
                 onClicked: Call.leaveChannel()
             }
@@ -111,7 +109,6 @@ Page {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 18
         watchMode: true
-        showLeave: true
         leaveText: qsTr("Leave")
         onLeaveRequested: Call.leaveChannel()
     }

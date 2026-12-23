@@ -25,6 +25,7 @@ class SessionController;
 class CallController : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool joining MEMBER m_joining NOTIFY joiningChanged)
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
     Q_PROPERTY(QAbstractItemModel *participants READ participants CONSTANT)
     Q_PROPERTY(QString meetingCode READ meetingCode NOTIFY meetingChanged)
@@ -42,12 +43,15 @@ class CallController : public QObject
     Q_PROPERTY(qreal speakerVolume READ speakerVolume WRITE setSpeakerVolume NOTIFY speakerVolumeChanged)
     Q_PROPERTY(QStringList videoDevices READ videoDevices NOTIFY devicesChanged)
     Q_PROPERTY(QStringList cameraDevices READ videoDevices NOTIFY devicesChanged)
+    Q_PROPERTY(bool hasMicrophone READ hasMicrophone NOTIFY deviceSelectionChanged)
     Q_PROPERTY(QStringList microphoneDevices READ microphoneDevices NOTIFY devicesChanged)
     Q_PROPERTY(QStringList speakerDevices READ speakerDevices NOTIFY devicesChanged)
     Q_PROPERTY(int videoIndex READ videoIndex WRITE setVideoIndex NOTIFY deviceSelectionChanged)
     Q_PROPERTY(int cameraIndex READ videoIndex WRITE setVideoIndex NOTIFY deviceSelectionChanged)
     Q_PROPERTY(int microphoneIndex READ microphoneIndex WRITE setMicrophoneIndex NOTIFY deviceSelectionChanged)
     Q_PROPERTY(int speakerIndex READ speakerIndex WRITE setSpeakerIndex NOTIFY deviceSelectionChanged)
+    Q_PROPERTY(bool automaticQuality READ automaticQuality WRITE setAutomaticQuality NOTIFY qualityChanged)
+    Q_PROPERTY(QVariantMap quality READ quality NOTIFY qualityChanged)
     Q_PROPERTY(int bandwidthKbps READ bandwidthKbps WRITE setBandwidthKbps NOTIFY bandwidthChanged)
     Q_PROPERTY(int bandwidthMinKbps READ bandwidthMinKbps CONSTANT)
     Q_PROPERTY(int bandwidthMaxKbps READ bandwidthMaxKbps CONSTANT)
@@ -84,6 +88,7 @@ public:
     void                setSpeakerVolume(qreal volume);
 
     QStringList videoDevices() const;
+    bool        hasMicrophone() const;
     QStringList microphoneDevices() const;
     QStringList speakerDevices() const;
     int         videoIndex() const;
@@ -93,6 +98,9 @@ public:
     int         speakerIndex() const;
     void        setSpeakerIndex(int index);
 
+    bool automaticQuality() const { return m_automaticQuality; }
+    void setAutomaticQuality(bool enabled);
+    QVariantMap quality() const;
     int     bandwidthKbps() const;
     void    setBandwidthKbps(int kbps);
     int     bandwidthMinKbps() const;
@@ -107,7 +115,7 @@ public:
     Q_INVOKABLE void rejectCall();
     Q_INVOKABLE void hangup();
 
-    Q_INVOKABLE void createMeeting(const QString &title, bool video);
+    Q_INVOKABLE void createMeeting(const QString &title, bool video, bool audio = true);
     Q_INVOKABLE void joinMeeting(const QString &code, bool audio, bool video);
     Q_INVOKABLE void leaveMeeting();
 
@@ -122,6 +130,7 @@ public:
 
 Q_SIGNALS:
     void stateChanged();
+    void joiningChanged();
     void meetingChanged();
     void channelChanged();
     void channelsChanged();
@@ -134,6 +143,7 @@ Q_SIGNALS:
     void devicesChanged();
     void deviceSelectionChanged();
     void bandwidthChanged();
+    void qualityChanged();
     void incomingCall(const QString &callerName, bool video);
     void callEnded(const QString &reason);
     void errorOccurred(const QString &message);
@@ -148,6 +158,10 @@ private:
     void onChannelEvent(const proto::ChannelEvt &event);
     void onParticipantEvent(const proto::ParticipantEvt &event);
     void setState(State state);
+    void finishCall(const QString &reason);
+    void setInitialMedia(bool audio, bool video);
+    void setJoining(bool joining);
+    bool m_joining = false;
     void flushPendingSignals();
     void postMediaState();
     void enterMeeting(const proto::MeetingJoined &joined, bool video);
@@ -187,6 +201,7 @@ private:
     int                m_videoIndex = 0;
     int                m_microphoneIndex = 0;
     int                m_speakerIndex = 0;
+    bool               m_automaticQuality = true;
     int                m_bandwidthKbps = 1200;
     QTimer            *m_bandwidthTimer = nullptr;
     QList<proto::RtcSignal> m_pendingSignals;

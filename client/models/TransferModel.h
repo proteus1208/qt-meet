@@ -32,7 +32,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void add(const QString &transferId, const QString &name, quint64 total, bool upload);
-    void updateProgress(const QString &transferId, quint64 done);
+    void updateProgress(const QString &transferId, quint64 done, quint64 total = 0);
     void setState(const QString &transferId, State state, const QString &localPath = {});
     void removeFinished();
 

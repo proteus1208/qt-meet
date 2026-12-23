@@ -80,9 +80,11 @@ HwCaps HwDetector::probe()
         QStringLiteral("libx264"),
     };
     for (const QString &name : h264Candidates) {
-        if (tryOpenEncoder(name))
+        if (hasEncoder(name))
             caps.h264Encoders.append(name);
     }
+    if (const auto mf = caps.h264Encoders.indexOf("h264_mf"); mf >= 0)
+        caps.h264Encoders.insert(mf, "h264_mf_hw");
     if (!caps.h264Encoders.isEmpty())
         caps.bestH264Encoder = caps.h264Encoders.first();
 
@@ -117,11 +119,13 @@ QString HwDetector::softwareEncoder(VideoCodec codec)
 {
     switch (codec) {
     case VideoCodec::H264:
-        if (tryOpenEncoder(QStringLiteral("libopenh264")))
+        if (hasEncoder(QStringLiteral("libopenh264")))
             return QStringLiteral("libopenh264");
-        if (tryOpenEncoder(QStringLiteral("libx264")))
+        if (hasEncoder(QStringLiteral("libx264")))
             return QStringLiteral("libx264");
-        return QStringLiteral("libopenh264");
+        if (hasEncoder(QStringLiteral("h264_mf")))
+            return QStringLiteral("h264_mf");
+        return {};
     case VideoCodec::Hevc:
         return QStringLiteral("libx265");
     case VideoCodec::Vp8:
@@ -170,7 +174,7 @@ int HwDetector::toAvDeviceType(HwDevice device)
     }
 }
 
-bool HwDetector::tryOpenEncoder(const QString &name)
+bool HwDetector::hasEncoder(const QString &name)
 {
     const AVCodec *codec = avcodec_find_encoder_by_name(name.toUtf8().constData());
     return codec != nullptr;

@@ -32,6 +32,8 @@ bool AudioOutput::open(int sampleRate, int channels, const QAudioDevice &device)
     QAudioDevice dev = device;
     if (dev.isNull())
         dev = QMediaDevices::defaultAudioOutput();
+    if (dev.isNull())
+        return false;
     if (!dev.isFormatSupported(format)) {
         format = dev.preferredFormat();
         format.setSampleFormat(QAudioFormat::Int16);

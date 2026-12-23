@@ -36,13 +36,15 @@ public:
 
 Q_SIGNALS:
     void progress(const QString &transferId, quint64 done, quint64 total);
-    void uploaded(const QString &transferId, const qm::proto::ChatAttachment &attachment);
+    void uploaded(const QString &transferId, const qm::proto::ChatAttachment &attachment,
+                  ConversationId conversation, UserId toUser);
     void downloaded(const QString &transferId, const QString &localPath);
     void failed(const QString &transferId, const QString &reason);
 
 private:
     struct Transfer;
 
+    void finishUpload(Transfer *transfer);
     void fail(Transfer *transfer, const QString &reason);
     void startUpload(Transfer *transfer);
     void sendNextChunks(Transfer *transfer);

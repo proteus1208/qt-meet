@@ -117,7 +117,7 @@ QUrl RemoteFsModel::urlOf(int row) const
 
     QUrl url(m_urlPrefix);
     QUrlQuery query;
-    query.addQueryItem(QStringLiteral("path"), rel);
+    query.addQueryItem(QStringLiteral("path"), QString::fromLatin1(QUrl::toPercentEncoding(rel)));
     query.addQueryItem(QStringLiteral("t"), m_token);
     url.setQuery(query);
     return url;

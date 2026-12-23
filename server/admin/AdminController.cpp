@@ -76,8 +76,6 @@ AdminController::AdminController(ServerApp *server, const QString &configPath, Q
     m_statsTimer->setInterval(1000);
     connect(m_statsTimer, &QTimer::timeout, this, &AdminController::refreshStats);
     m_statsTimer->start();
-
-    refreshSources();
 }
 
 QString AdminController::hostedFolder() const
@@ -231,11 +229,12 @@ void AdminController::refreshSources()
     }
 
     // System output first so admins can pick speakers/loopback as the "mic" source.
-    for (const SourceSpec &sys : MediaSource::enumerateSystemAudio()) {
+    const auto inputs = MediaSource::enumerateMicrophones();
+    for (const SourceSpec &sys : MediaSource::enumerateSystemAudio(inputs)) {
         m_audioSources.append(sourceToVariant(sys));
         m_audioLabels.append(sys.displayName.isEmpty() ? sys.location : sys.displayName);
     }
-    for (const SourceSpec &mic : MediaSource::enumerateMicrophones()) {
+    for (const SourceSpec &mic : inputs) {
         bool dup = false;
         for (const QVariant &existing : m_audioSources) {
             if (existing.toMap().value(QStringLiteral("location")).toString() == mic.location) {

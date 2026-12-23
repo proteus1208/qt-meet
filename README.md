@@ -5,11 +5,11 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 ## Features
 
 - **Users**: register / login, user search, presence (online, busy, in call)
-- **Chat**: direct and meeting chat, history, file sharing (chunked, resumable uploads)
-- **Calls**: 1:1 voice and video calls
+- **Chat** supports direct and meeting messages, history and file sharing with chunked uploads.
+- **Calls** support voice, video and screen sharing. Open the signal bars during a call to see receiver feedback, set a video bitrate limit or switch to a fixed target.
 - **Meetings**: create a meeting, others join with a short code (5-20 participants)
 - **Streaming server**: the server hosts a selected folder; clients browse it and play files (video + audio, seekable)
-- **Media**: FFmpeg-based encode / decode / scale / resample; sources from file, local camera / microphone or RTSP IP camera; automatic GPU (NVENC, QSV, AMF, VAAPI, D3D11VA) or CPU selection based on available hardware and load
+- **Media** uses FFmpeg with file, camera, microphone and RTSP sources. QtMeet benchmarks H.264 encoding and decoding separately and adjusts video resolution and frame rate for processing load and network congestion.
 
 ## Stack
 
@@ -143,10 +143,12 @@ See [Reference/COMPLETION_PLAN.md](Reference/COMPLETION_PLAN.md) for the full co
 
 ### Phase 1 quick test
 
-1. Run `QtMeetServer`, click **Start** (or `QtMeetServer --headless`).
-2. Run two `QtMeetClient` windows.
-3. On each, check **Create new account**, register different usernames, Sign in.
-4. Server admin **Online users** should list both display names.
+1. Run `QtMeetServer` and click **Start server**. For a local test, leave the client address at `127.0.0.1` and the port at `7400`.
+2. Open two instances of `QtMeetClient --dev`.
+3. Choose **Create account** in each window and register different usernames.
+4. In the server window, open **Users** and check that both people appear.
+
+See [automated tests](docs/DEVELOPMENT.md#automated-tests-on-windows) for the headless client and admin suites.
 
 ### Phase 2 quick test
 
@@ -171,13 +173,13 @@ Chat and attachments use the control TLS channel; downloads use HTTP on port 740
 
 Requires FFmpeg shared libs (`FFMPEG_DIR` or pkg-config).
 
-1. Sign in → open **Files** → **Local…** and pick a local video or audio file.
+1. Sign in → open **Files** → **Open local media** and pick a local video or audio file.
 2. PlayerPage: Play / Pause / Stop / seek / volume; video appears in `VideoOutput`, audio through the default output device.
-3. Toolbar shows **GPU** when hardware decode was selected, otherwise **CPU**.
+3. Go back to **Files** and verify that playback stops.
 
 ### Phase 5 quick test
 
-1. On `QtMeetServer`, choose a **Hosted folder** containing media, then Start.
+1. On `QtMeetServer`, choose a folder containing media under **Library**, then select **Start server**.
 2. Client: Sign in → **Files** — listing loads from `DirListReq`.
 3. Enter a folder, open a video/audio file — playback uses `http://<server>:7401/hosted?path=…&t=<session_token>` with HTTP Range seek.
 4. Paths with `..` are rejected; empty hosted folder yields a clear error.
@@ -188,14 +190,14 @@ Requires libdatachannel (`DATACHANNEL_DIR`) and UDP 40000–40100 reachable to t
 
 1. Sign in as A and B on two clients.
 2. A: **People** → select B → **Voice call** or **Video call**.
-3. B: incoming CallView → **Accept** (or **Reject**).
+3. B: incoming CallView → **Accept** (or **Decline**).
 4. Both sides: mute / camera / hang up; media flows client ↔ server SFU (not peer-to-peer).
 
 ### Phase 7 quick test
 
-1. A: right panel **New meeting** → MeetingView shows a shareable code.
-2. B: **Join with code** → enter the code → both see each other in the grid (up to 20 participants).
-3. Mute / camera updates propagate; **Leave** removes a participant; the last leaver closes the meeting.
+1. Open **Meetings**, enter a meeting name and choose **New meeting**. Use **Copy code** to share the code.
+2. On the second client, open **Meetings**, enter the code and select **Join meeting**. Both participants should appear in the grid.
+3. The microphone and camera start off unless selected before entry. Check that microphone and camera changes reach the other client and that **Leave** removes the participant.
 
 ## Licensing notes
 

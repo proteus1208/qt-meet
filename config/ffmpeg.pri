@@ -3,6 +3,9 @@
 FFMPEG_DIR = $$(FFMPEG_DIR)
 win32:isEmpty(FFMPEG_DIR): FFMPEG_DIR = D:/Apps/FFmpeg_9_Mingw/install_mingw
 
+# Native DirectShow input discovery distinguishes an empty list from a failed scan.
+win32:!contains(TEMPLATE, lib): LIBS += -lstrmiids -lole32 -loleaut32 -luuid
+
 FFMPEG_LIBS = avformat avcodec avdevice avfilter swscale swresample avutil
 
 isEmpty(FFMPEG_DIR) {

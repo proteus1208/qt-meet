@@ -121,7 +121,11 @@ bool Scaler::convert(const AVFrame *src, AVFrame *dst)
     // Letterbox / pillarbox with black (Y=0, UV=128 for YUV420P).
     const AVPixelFormat fmt = AVPixelFormat(m_dstFormat);
     const bool yuv420 = (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P);
-    if (yuv420) {
+    const bool nv12 = fmt == AV_PIX_FMT_NV12;
+    if (nv12) {
+        fillPlane(dst->data[0], dst->linesize[0], m_dstWidth, m_dstHeight, 16);
+        fillPlane(dst->data[1], dst->linesize[1], m_dstWidth, m_dstHeight / 2, 128);
+    } else if (yuv420) {
         fillPlane(dst->data[0], dst->linesize[0], m_dstWidth, m_dstHeight, 0);
         fillPlane(dst->data[1], dst->linesize[1], m_dstWidth / 2, m_dstHeight / 2, 128);
         fillPlane(dst->data[2], dst->linesize[2], m_dstWidth / 2, m_dstHeight / 2, 128);
@@ -135,6 +139,8 @@ bool Scaler::convert(const AVFrame *src, AVFrame *dst)
             continue;
         if (i == 0)
             dstSlice[i] = dst->data[i] + offY * dst->linesize[i] + offX;
+        else if (nv12)
+            dstSlice[i] = dst->data[i] + (offY / 2) * dst->linesize[i] + offX;
         else if (yuv420)
             dstSlice[i] = dst->data[i] + (offY / 2) * dst->linesize[i] + (offX / 2);
         else

@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QObject>
 
+#include <atomic>
 #include <memory>
 
 #include "RtcConfig.h"
@@ -36,13 +37,13 @@ public:
     void createOffer();
     void applyRemoteSignal(const proto::RtcSignal &signal);
 
-    int  addTrack(TrackKind kind, const QString &mid, quint32 ssrc, Direction direction);
+    int  addTrack(TrackKind kind, const QString &mid, quint32 ssrc, Direction direction,
+                  bool packetize = true);
     void removeTrack(int trackId);
 
     bool sendFrame(int trackId, const QByteArray &frame, quint32 rtpTimestamp);   // packetized by the track handler chain
     bool sendRtp(int trackId, const QByteArray &rtpPacket);                       // SFU forwarding, already packetized
     void requestKeyFrame(int trackId);                                            // sends PLI
-    void setBitrateHint(int trackId, int bitsPerSecond);
 
     void    close();
     State   state() const;
@@ -53,9 +54,8 @@ Q_SIGNALS:
     void stateChanged(qm::RtcPeer::State state);
     void trackOpened(int trackId);
     void trackClosed(int trackId);
-    void rtpReceived(int trackId, const QByteArray &rtpPacket);
+    void rtpReceived(int trackId, const QByteArray &rtpPacket, qint64 arrivalUs);
     void keyFrameRequested(int trackId);
-    void bitrateEstimate(int bitsPerSecond);
 
 private:
     void setupCallbacks();
@@ -67,7 +67,8 @@ private:
     std::shared_ptr<rtc::PeerConnection>     m_pc;
     QHash<int, std::shared_ptr<rtc::Track>>  m_tracks;
     int                                      m_nextTrackId = 1;
-    State                                    m_state = State::New;
+    bool                                     m_offerPending = false;
+    std::atomic<State>                       m_state{State::New};
 };
 
 } // namespace qm

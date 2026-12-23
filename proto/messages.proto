@@ -63,6 +63,11 @@ message LoginReq {
   string client_version = 5;
 }
 
+message RecentChat {
+  UserInfo peer = 1;
+  ChatEvt last_message = 2;
+}
+
 message LoginRes {
   bool          ok             = 1;
   ErrorCode     error          = 2;
@@ -74,6 +79,7 @@ message LoginRes {
   TransportMode transport_mode = 8;
   uint32        default_call_bitrate_kbps    = 9;  // server default for 1:1 calls
   uint32        default_meeting_bitrate_kbps = 10; // server default for meetings
+  repeated RecentChat recent_chats = 11;
 }
 
 message Logout {}
@@ -120,6 +126,8 @@ message ChatEvt {
   string         text            = 5;
   ChatAttachment attachment      = 6;
   int64          timestamp_ms    = 7;
+  string         from_display_name = 8;
+  uint64         to_user_id = 9; // direct messages only
 }
 
 message ChatHistoryReq {
@@ -207,12 +215,28 @@ message IceCandidate {
   string mid       = 2;
 }
 
-// session_id is a call_id or a meeting_id; both are SFU rooms on the server.
+// One interval of unique RTP packets for one rewritten SFU stream.
+// The SFU validates the subscription and supplies receiver_id and kind.
+message ReceptionReport {
+  uint32 ssrc            = 1;
+  uint32 received        = 2;
+  uint32 lost            = 3;
+  uint32 jitter_ms       = 4;
+  uint32 delay_growth_ms = 5;
+  uint32 received_kbps   = 6;
+  bool   key_frame       = 7;
+  uint64 receiver_id     = 8;
+  MediaKind kind         = 9;
+  uint32 decode_limit_kbps = 10; // Receiver processing limit, 0 when unconstrained.
+}
+
+// The session may be a direct call, a meeting or a live channel.
 message RtcSignal {
   string session_id = 1;
   oneof payload {
     SessionDescription sdp       = 2;
     IceCandidate       candidate = 3;
+    ReceptionReport    reception = 4;
   }
 }
 

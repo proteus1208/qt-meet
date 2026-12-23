@@ -39,6 +39,15 @@ struct MessageRecord
     qint64         timestampMs = 0;
 };
 
+struct RecentChatRecord
+{
+    UserId peer;
+    QString name;
+    ConversationId conversation;
+    QString preview;
+    qint64 timestampMs;
+};
+
 struct FileRecord
 {
     QString fileId;

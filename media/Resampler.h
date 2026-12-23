@@ -24,6 +24,9 @@ private:
     bool ensureContext(const AVFrame *src);
 
     SwrContext *m_context = nullptr;
+    int m_srcRate = 0;
+    int m_srcChannels = 0;
+    int m_srcFormat = -1;
     int m_dstRate = 48000;
     int m_dstChannels = 2;
     int m_dstFormat = -1;

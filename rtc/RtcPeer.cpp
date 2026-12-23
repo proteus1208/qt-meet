@@ -1,6 +1,7 @@
 #include "RtcPeer.h"
 
 #include <QRandomGenerator>
+#include <chrono>
 
 #include "RtpPacketizer.h"
 #include "common/Logger.h"
@@ -11,6 +12,12 @@
 #endif
 
 namespace qm {
+
+static qint64 arrivalTimeUs()
+{
+    using namespace std::chrono;
+    return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+}
 
 RtcPeer::RtcPeer(const RtcConfig &config, Role role, const QString &sessionId, QObject *parent)
     : QObject(parent)
@@ -30,6 +37,8 @@ void RtcPeer::setupCallbacks()
 {
 #ifdef QM_HAVE_DATACHANNEL
     rtc::Configuration conf;
+    // The SFU is the sole offerer. We explicitly answer offers below.
+    conf.disableAutoNegotiation = true;
     conf.portRangeBegin = m_config.portRangeBegin;
     conf.portRangeEnd = m_config.portRangeEnd;
     if (!m_config.bindAddress.isEmpty())
@@ -92,14 +101,11 @@ void RtcPeer::setupCallbacks()
             [this, id](rtc::binary data) {
                 const QByteArray packet(reinterpret_cast<const char *>(data.data()),
                                         int(data.size()));
-                Q_EMIT rtpReceived(id, packet);
+                Q_EMIT rtpReceived(id, packet, arrivalTimeUs());
             },
             nullptr);
         track->onOpen([this, id] { Q_EMIT trackOpened(id); });
-        track->onClosed([this, id] {
-            Q_EMIT trackClosed(id);
-            m_tracks.remove(id);
-        });
+        track->onClosed([this, id] { Q_EMIT trackClosed(id); });
     });
 #else
     qCWarning(lcRtc) << "RtcPeer built without libdatachannel (set DATACHANNEL_DIR)";
@@ -112,6 +118,11 @@ void RtcPeer::createOffer()
     if (!m_pc)
         return;
     try {
+        if (m_pc->signalingState() != rtc::PeerConnection::SignalingState::Stable) {
+            m_offerPending = true;
+            return;
+        }
+        m_offerPending = false;
         m_pc->setLocalDescription(rtc::Description::Type::Offer);
     } catch (const std::exception &ex) {
         qCWarning(lcRtc) << "createOffer failed:" << ex.what();
@@ -131,6 +142,8 @@ void RtcPeer::applyRemoteSignal(const proto::RtcSignal &signal)
             m_pc->setRemoteDescription(desc);
             if (sdp.type() == "offer")
                 m_pc->setLocalDescription(rtc::Description::Type::Answer);
+            else if (m_offerPending)
+                createOffer();
         } else if (signal.has_candidate()) {
             const auto &c = signal.candidate();
             rtc::Candidate candidate(c.candidate(), c.mid());
@@ -144,7 +157,7 @@ void RtcPeer::applyRemoteSignal(const proto::RtcSignal &signal)
 #endif
 }
 
-int RtcPeer::addTrack(TrackKind kind, const QString &mid, quint32 ssrc, Direction direction)
+int RtcPeer::addTrack(TrackKind kind, const QString &mid, quint32 ssrc, Direction direction, bool packetize)
 {
 #ifdef QM_HAVE_DATACHANNEL
     if (!m_pc)
@@ -179,7 +192,7 @@ int RtcPeer::addTrack(TrackKind kind, const QString &mid, quint32 ssrc, Directio
     const int id = m_nextTrackId++;
     m_tracks.insert(id, track);
 
-    if (direction != Direction::RecvOnly) {
+    if (packetize && direction != Direction::RecvOnly) {
         if (auto handler = RtpPacketizer::createChain(codec, useSsrc, useMid, m_config.mtu))
             track->setMediaHandler(handler);
     }
@@ -187,14 +200,11 @@ int RtcPeer::addTrack(TrackKind kind, const QString &mid, quint32 ssrc, Directio
     track->onMessage(
         [this, id](rtc::binary data) {
             const QByteArray packet(reinterpret_cast<const char *>(data.data()), int(data.size()));
-            Q_EMIT rtpReceived(id, packet);
+            Q_EMIT rtpReceived(id, packet, arrivalTimeUs());
         },
         nullptr);
     track->onOpen([this, id] { Q_EMIT trackOpened(id); });
-    track->onClosed([this, id] {
-        Q_EMIT trackClosed(id);
-        m_tracks.remove(id);
-    });
+    track->onClosed([this, id] { Q_EMIT trackClosed(id); });
 
     Q_UNUSED(m_role)
     return id;
@@ -203,6 +213,7 @@ int RtcPeer::addTrack(TrackKind kind, const QString &mid, quint32 ssrc, Directio
     Q_UNUSED(mid)
     Q_UNUSED(ssrc)
     Q_UNUSED(direction)
+    Q_UNUSED(packetize)
     return -1;
 #endif
 }
@@ -223,9 +234,9 @@ bool RtcPeer::sendFrame(int trackId, const QByteArray &frame, quint32 rtpTimesta
     auto track = m_tracks.value(trackId);
     if (!track || !track->isOpen() || frame.isEmpty())
         return false;
-    Q_UNUSED(rtpTimestamp)
     try {
-        track->send(reinterpret_cast<const std::byte *>(frame.constData()), size_t(frame.size()));
+        track->sendFrame(reinterpret_cast<const std::byte *>(frame.constData()), size_t(frame.size()),
+                         rtc::FrameInfo(rtpTimestamp));
         return true;
     } catch (const std::exception &ex) {
         qCWarning(lcRtc) << "sendFrame failed:" << ex.what();
@@ -241,7 +252,21 @@ bool RtcPeer::sendFrame(int trackId, const QByteArray &frame, quint32 rtpTimesta
 
 bool RtcPeer::sendRtp(int trackId, const QByteArray &rtpPacket)
 {
-    return sendFrame(trackId, rtpPacket, 0);
+#ifdef QM_HAVE_DATACHANNEL
+    auto track = m_tracks.value(trackId);
+    if (!track || !track->isOpen() || rtpPacket.isEmpty())
+        return false;
+    try {
+        return track->send(reinterpret_cast<const std::byte *>(rtpPacket.constData()),
+                           size_t(rtpPacket.size()));
+    } catch (const std::exception &ex) {
+        qCWarning(lcRtc) << "RTP forwarding failed:" << ex.what();
+    }
+#else
+    Q_UNUSED(trackId)
+    Q_UNUSED(rtpPacket)
+#endif
+    return false;
 }
 
 void RtcPeer::requestKeyFrame(int trackId)
@@ -260,18 +285,16 @@ void RtcPeer::requestKeyFrame(int trackId)
 #endif
 }
 
-void RtcPeer::setBitrateHint(int trackId, int bitsPerSecond)
-{
-    Q_UNUSED(trackId)
-    Q_UNUSED(bitsPerSecond)
-}
-
 void RtcPeer::close()
 {
 #ifdef QM_HAVE_DATACHANNEL
-    for (auto it = m_tracks.begin(); it != m_tracks.end(); ++it) {
-        if (it.value())
-            it.value()->close();
+    if (m_pc)
+        m_pc->resetCallbacks();
+    for (const auto &track : std::as_const(m_tracks)) {
+        if (track) {
+            track->resetCallbacks();
+            track->close();
+        }
     }
     m_tracks.clear();
     if (m_pc) {

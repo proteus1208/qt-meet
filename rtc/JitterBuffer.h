@@ -6,14 +6,15 @@
 
 namespace qm {
 
-/// Aim: per-stream RTP reordering and playout timing; detects loss to produce NACK lists and
-/// key-frame (PLI) requests; adapts target delay to measured network jitter.
+/// Reorder one RTP stream and count missing packets only after a gap expires.
 class JitterBuffer
 {
 public:
     struct Stats
     {
         quint64 received = 0;
+        quint64 bytes = 0;
+        int     delayGrowthMs = 0;
         quint64 lost = 0;
         quint64 late = 0;
         int     jitterMs = 0;
@@ -31,6 +32,7 @@ public:
     bool           takeKeyFrameRequest();
     void           reset();
     Stats          stats() const;
+    Stats          takeInterval();
 
 private:
     void updateJitter(quint32 rtpTimestamp, qint64 arrivalUs);
@@ -44,6 +46,12 @@ private:
     bool                      m_needKeyFrame = false;
     QList<quint16>            m_missing;
     Stats                     m_stats;
+    Stats                     m_previous;
+    qint64                    m_gapSinceUs = -1;
+    qint64                    m_lastArrivalUs = -1;
+    quint32                   m_lastTimestamp = 0;
+    double                    m_jitterUs = 0;
+    qint64                    m_growthUs = 0;
 };
 
 } // namespace qm

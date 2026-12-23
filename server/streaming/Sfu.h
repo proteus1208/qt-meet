@@ -16,7 +16,7 @@ class RtcPeer;
 
 /// Aim: Selective Forwarding Unit. Per room, one RtcPeer per participant (server side).
 /// Incoming RTP from a publisher is forwarded (no decode) to every subscriber in the room;
-/// picks the simulcast layer per subscriber and relays PLI / key-frame requests upstream.
+/// routes receiver measurements and key-frame requests back to each publisher.
 class Sfu : public QObject
 {
     Q_OBJECT
@@ -44,6 +44,7 @@ public:
     void setPreferredLayer(const QString &roomId, UserId subscriber, UserId publisher, int layer);
 
 Q_SIGNALS:
+    void localReception(const qm::proto::RtcSignal &signal);
     void signalForUser(qm::UserId user, const qm::proto::RtcSignal &signal);
     void tracksChanged(const QString &roomId, qm::UserId publisher);
 

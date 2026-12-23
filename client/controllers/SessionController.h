@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <functional>
 #include <QString>
 
 #include "common/Ids.h"
@@ -57,6 +58,7 @@ public:
     Q_INVOKABLE void logout();
 
 Q_SIGNALS:
+    void recentChat(const qm::proto::RecentChat &chat);
     void sessionChanged();
     void busyChanged();
     void serverHostChanged();
@@ -65,6 +67,10 @@ Q_SIGNALS:
     void loginFailed(const QString &reason);
 
 private:
+    void clearSession();
+    void failLogin(const QString &reason);
+    std::function<void()> m_onConnected;
+    quint64 m_attempt = 0;
     void sendLogin(const QString &username, const QString &password, bool registerNew, const QString &displayName);
     void onLoginReply(const proto::Envelope &reply);
 

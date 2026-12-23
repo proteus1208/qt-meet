@@ -30,7 +30,9 @@ private:
     QByteArray m_current;
     quint32    m_currentTimestamp = 0;
     bool       m_currentKey = false;
-    bool       m_gap = false;
+    quint16    m_nextSequence = 0;
+    bool       m_fragmented = false;
+    bool       m_ready = false;
 };
 
 } // namespace qm

@@ -58,6 +58,11 @@ Decoder::~Decoder()
 
 bool Decoder::open(const AVCodecParameters *parameters, HwPolicy policy)
 {
+    return openStream(parameters, policy, false);
+}
+
+bool Decoder::openStream(const AVCodecParameters *parameters, HwPolicy policy, bool live, HwDevice preferred)
+{
     close();
     if (!parameters)
         return false;
@@ -81,22 +86,32 @@ bool Decoder::open(const AVCodecParameters *parameters, HwPolicy policy)
                                                             : MediaType::Other;
 
     if (m_type == MediaType::Video && policy != HwPolicy::SoftwareOnly) {
-        const HwDevice device = HwDetector::bestDecodeDevice(policy);
+        const HwDevice device = preferred != HwDevice::None ? preferred
+            : live && parameters->codec_id == AV_CODEC_ID_H264 ? HwDetector::decodeChoice()
+            : HwDetector::bestDecodeDevice(policy);
         if (device != HwDevice::None && setupHardware(device)) {
             m_context->opaque = this;
             m_context->get_format = &Decoder::getHwFormat;
         }
     }
 
-    m_context->thread_count = 0; // auto
+    // Auto frame threading queues a picture per worker, adding seconds of
+    // delay at low fps on many-core machines. RTP needs immediate playout.
+    if (live) {
+        m_context->flags |= AV_CODEC_FLAG_LOW_DELAY;
+        m_context->thread_type = FF_THREAD_SLICE;
+        m_context->thread_count = 2;
+    } else {
+        m_context->thread_count = 0;
+    }
     if (avcodec_open2(m_context, codec, nullptr) < 0) {
         // Retry software-only.
         if (m_hwDevice) {
             av_buffer_unref(&m_hwDevice);
             m_hwDevice = nullptr;
             m_device = HwDevice::None;
-            m_context->hw_device_ctx = nullptr;
-            m_context->get_format = nullptr;
+            av_buffer_unref(&m_context->hw_device_ctx);
+            m_context->get_format = avcodec_default_get_format;
             if (avcodec_open2(m_context, codec, nullptr) < 0) {
                 close();
                 return false;
@@ -124,7 +139,20 @@ bool Decoder::open(VideoCodec codec, HwPolicy policy)
         return false;
     par->codec_type = AVMEDIA_TYPE_VIDEO;
     par->codec_id = avcodec->id;
-    const bool ok = open(par, policy);
+    const bool ok = openStream(par, policy, true);
+    avcodec_parameters_free(&par);
+    return ok;
+}
+
+bool Decoder::openH264(HwDevice device)
+{
+    AVCodecParameters *par = avcodec_parameters_alloc();
+    if (!par)
+        return false;
+    par->codec_type = AVMEDIA_TYPE_VIDEO;
+    par->codec_id = AV_CODEC_ID_H264;
+    const auto policy = device == HwDevice::None ? HwPolicy::SoftwareOnly : HwPolicy::PreferHardware;
+    const bool ok = openStream(par, policy, true, device);
     avcodec_parameters_free(&par);
     return ok;
 }
@@ -166,6 +194,7 @@ void Decoder::close()
         m_hwDevice = nullptr;
     }
     m_device = HwDevice::None;
+    m_hwPixFmt = -1;
     m_type = MediaType::Other;
 }
 
@@ -193,11 +222,6 @@ bool Decoder::setupHardware(HwDevice device)
     if (type == AV_HWDEVICE_TYPE_NONE)
         return false;
 
-    if (av_hwdevice_ctx_create(&m_hwDevice, type, nullptr, nullptr, 0) < 0) {
-        m_hwDevice = nullptr;
-        return false;
-    }
-
     for (int i = 0;; ++i) {
         const AVCodecHWConfig *config = avcodec_get_hw_config(m_context->codec, i);
         if (!config)
@@ -209,7 +233,13 @@ bool Decoder::setupHardware(HwDevice device)
         }
     }
 
+    if (m_hwPixFmt < 0 || av_hwdevice_ctx_create(&m_hwDevice, type, nullptr, nullptr, 0) < 0)
+        return false;
     m_context->hw_device_ctx = av_buffer_ref(m_hwDevice);
+    if (!m_context->hw_device_ctx) {
+        av_buffer_unref(&m_hwDevice);
+        return false;
+    }
     m_device = device;
     return true;
 }
@@ -241,6 +271,9 @@ MediaResult Decoder::receive(AVFrame *frame)
     if (err < 0)
         return MediaResult::Error;
 
+    if (m_type != MediaType::Video)
+        return MediaResult::Ok;
+
     // Always hand system-memory frames to callers (QVideoFrame / swscale cannot map D3D11).
     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(AVPixelFormat(frame->format));
     if (desc && (desc->flags & AV_PIX_FMT_FLAG_HWACCEL)) {
@@ -256,6 +289,8 @@ MediaResult Decoder::receive(AVFrame *frame)
         av_frame_unref(frame);
         av_frame_move_ref(frame, sw);
         av_frame_free(&sw);
+    } else {
+        m_device = HwDevice::None;
     }
     return MediaResult::Ok;
 }

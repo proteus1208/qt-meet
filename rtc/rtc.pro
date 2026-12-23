@@ -7,6 +7,7 @@ TARGET = qmrtc
 QT    += core network
 
 HEADERS += \
+    AdaptiveBitrate.h \
     AudioProcessor.h \
     JitterBuffer.h \
     RtcConfig.h \
@@ -16,6 +17,7 @@ HEADERS += \
     RtpUtil.h
 
 SOURCES += \
+    AdaptiveBitrate.cpp \
     AudioProcessor.cpp \
     JitterBuffer.cpp \
     RtcPeer.cpp \

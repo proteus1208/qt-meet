@@ -31,7 +31,10 @@ void NetworkClient::start()
     m_worker->moveToThread(&m_thread);
     connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
 
-    connect(m_worker, &NetworkWorker::encrypted, this, [this] { setState(State::Connected); });
+    connect(m_worker, &NetworkWorker::encrypted, this, [this] {
+        if (state() == State::Connecting)
+            setState(State::Connected);
+    });
     connect(m_worker, &NetworkWorker::disconnected, this, [this] {
         failPending(QStringLiteral("Connection closed"));
         setState(State::Disconnected);

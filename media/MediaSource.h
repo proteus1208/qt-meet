@@ -35,7 +35,7 @@ public:
     static QList<SourceSpec> enumerateMicrophones();
     static QList<SourceSpec> enumerateScreens();
     /// Loopback / "what you hear" style devices for IPTV system-audio capture.
-    static QList<SourceSpec> enumerateSystemAudio();
+    static QList<SourceSpec> enumerateSystemAudio(const QList<SourceSpec> &inputs = enumerateMicrophones());
     /// Build a default camera / mic pair for the current platform (first device or defaults).
     static SourceSpec defaultCamera();
     static SourceSpec defaultMicrophone();

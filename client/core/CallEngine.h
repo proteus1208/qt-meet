@@ -4,7 +4,9 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSize>
 #include <QVideoSink>
+#include <QTimer>
 
 #include <memory>
 
@@ -13,6 +15,7 @@
 #include "media/MediaTypes.h"
 #include "messages.pb.h"
 #include "rtc/RtcConfig.h"
+#include "rtc/AdaptiveBitrate.h"
 
 struct AVFrame;
 
@@ -24,9 +27,8 @@ class CaptureSource;
 class Encoder;
 class NetworkClient;
 class ResourceMonitor;
-class Resampler;
 class RtcPeer;
-class Scaler;
+class VideoSender;
 
 /// Aim: the media pipeline of one call / meeting session.
 ///   send:    CaptureSource -> scale/pace/resample -> Encoder -> RtcPeer
@@ -58,6 +60,17 @@ public:
     void setTargetVideoBitrate(int bitsPerSecond);
     int  targetVideoBitrate() const;
     BandwidthProfile bandwidthProfile() const;
+    void setAutomaticQuality(bool enabled);
+    const AdaptiveBitrate::Sample &outgoingQuality() const { return m_bitrate.last(); }
+    const AdaptiveBitrate::Sample &incomingQuality() const { return m_reception.last(); }
+    int cpuPercent() const;
+    int encodeUs() const;
+    int decodeUs() const;
+    QString encoderName() const;
+    QString decoderName() const;
+    bool deviceLimited() const;
+    bool receiverLimited() const { return m_bitrate.receiverLimited(); }
+    QSize receivedSize() const { return m_receivedSize; }
 
     void  setMicVolume(qreal volume);      // 0..1 send gain
     qreal micVolume() const;
@@ -80,6 +93,7 @@ public:
 
 Q_SIGNALS:
     void connectedChanged(bool connected);
+    void qualityChanged();
     void remoteVideoActive(qm::UserId user, bool active);
     void audioLevel(qm::UserId user, float level);
     void screenSharingChanged(bool sharing);
@@ -87,20 +101,25 @@ Q_SIGNALS:
 
 private:
     struct RemoteStream;
+    QTimer m_mixTimer;
+    QTimer m_qualityTimer;
+    QElapsedTimer m_reportClock;
+    AdaptiveBitrate m_bitrate;
+    AdaptiveBitrate m_reception;
+    QSize m_receivedSize;
+    quint32 m_audioTimestamp = 0;
 
     void onCapturedVideo(const qm::FrameRef &frame);
     void onCapturedAudio(const qm::FrameRef &frame);
-    void onRemoteRtp(int trackId, const QByteArray &packet);
+    void onRemoteRtp(int trackId, const QByteArray &packet, qint64 arrivalUs);
     void onLocalSignal(const proto::RtcSignal &signal);
-    void adaptToLoad();
+    void updateQuality();
     void mixAndPlayAudio();
     void applySpeakerMute();
     bool ensureVideoPipeline();
-    void applyBandwidthProfile(const BandwidthProfile &profile, bool forceReopen);
+    void applyBandwidthProfile(const BandwidthProfile &profile);
     bool openVideoEncoder(const BandwidthProfile &profile);
     bool openAudioEncoder(const BandwidthProfile &profile);
-    bool shouldSendVideoFrame();
-    FrameRef scaleVideoFrame(const FrameRef &frame);
     SourceSpec activeVideoSpec() const;
     static void applyPcmGain(AVFrame *frame, qreal gain);
 
@@ -110,13 +129,11 @@ private:
     QString                          m_sessionId;
 
     std::unique_ptr<CaptureSource>   m_capture;
-    std::unique_ptr<Encoder>         m_videoEncoder;
+    std::unique_ptr<VideoSender>     m_videoEncoder;
     std::unique_ptr<Encoder>         m_audioEncoder;
     std::unique_ptr<AudioProcessor>  m_audioProcessor;
     std::unique_ptr<AudioOutput>     m_audioOutput;
     std::unique_ptr<RtcPeer>         m_peer;
-    std::unique_ptr<Scaler>          m_scaler;
-    std::unique_ptr<Resampler>       m_audioResampler;
 
     SourceSpec                       m_camera;
     SourceSpec                       m_microphone;
@@ -131,9 +148,6 @@ private:
     int                              m_audioTrack = -1;
     int                              m_videoTrack = -1;
     int                              m_videoLowTrack = -1;
-    QElapsedTimer                    m_videoPaceTimer;
-    qint64                           m_nextVideoSendMs = 0;
-    qint64                           m_videoPts = 0;
     QHash<int, RemoteStream *>       m_remoteByTrack;
     QHash<quint32, UserId>           m_ssrcToUser;
     QHash<UserId, QPointer<QVideoSink>> m_remoteSinks;

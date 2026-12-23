@@ -37,6 +37,18 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
 
     connect(m_network, &NetworkClient::envelopeReceived, this, &ChatController::onEvent);
     connect(m_messages, &ChatModel::hasMoreChanged, this, &ChatController::hasMoreMessagesChanged);
+    connect(m_session, &SessionController::recentChat, this, [this](const proto::RecentChat &chat) {
+        const auto &peer = chat.peer();
+        m_names[peer.id()] = QString::fromStdString(peer.display_name());
+        m_presence[peer.id()] = peer.presence();
+        m_conversations->upsertFromMessage(chat.last_message(), m_names[peer.id()], peer.id(), false);
+    });
+    connect(m_files, &FileTransfer::failed, this, [this](const QString &, const QString &reason) {
+        Q_EMIT errorOccurred(reason);
+    });
+    connect(m_files, &FileTransfer::downloaded, this, [this](const QString &, const QString &path) {
+        Q_EMIT downloaded(path);
+    });
     connect(m_session, &SessionController::sessionChanged, this, [this] {
         if (m_session->loggedIn()) {
             m_files->setHttpAccess(m_session->httpBaseUrl(), m_session->sessionToken());
@@ -44,6 +56,9 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
         }
         m_searchDebounce->stop();
         m_latestSearchSeq = 0;
+        m_names.clear();
+        m_presence.clear();
+        m_meetings.clear();
         m_searchResults->clear();
         m_conversations->clear();
         m_messages->clear();
@@ -52,16 +67,18 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
     });
 
     connect(m_files, &FileTransfer::uploaded, this,
-            [this](const QString &, const proto::ChatAttachment &attachment) {
-                if (!canSend())
+            [this](const QString &, const proto::ChatAttachment &attachment,
+                   ConversationId conversation, UserId peer) {
+                if (!m_session->loggedIn())
                     return;
                 const QString clientMsgId = Ids::uuid();
-                m_messages->appendLocal(clientMsgId, {}, attachment);
+                if ((conversation && conversation == m_activeConversation) || (peer && peer == m_activePeer))
+                    m_messages->appendLocal(clientMsgId, {}, attachment);
 
                 proto::Envelope env = EnvelopeFactory::request();
                 auto *send = env.mutable_chat_send();
-                send->set_conversation_id(m_activeConversation);
-                send->set_to_user_id(m_activePeer);
+                send->set_conversation_id(conversation);
+                send->set_to_user_id(peer);
                 send->set_client_msg_id(clientMsgId.toStdString());
                 *send->mutable_attachment() = attachment;
                 m_network->post(env);
@@ -119,8 +136,24 @@ bool ChatController::canSend() const
            && (m_activeConversation != 0 || m_activePeer != 0);
 }
 
+void ChatController::clearFinished()
+{
+    m_transfers->removeFinished();
+}
+
+void ChatController::cancelTransfer(const QString &id)
+{
+    m_files->cancel(id);
+}
+
+QString ChatController::nameForUser(qint64 id) const
+{
+    return m_names.value(UserId(id), tr("User %1").arg(id));
+}
+
 void ChatController::searchUsers(const QString &query)
 {
+    m_latestSearchSeq = 0;
     m_searchQuery = query.trimmed();
     m_searchDebounce->start();
 }
@@ -150,7 +183,7 @@ void ChatController::sendSearch()
         try {
             reply = watcher->result();
         } catch (const std::exception &ex) {
-            qCWarning(lcNet) << "User search failed:" << ex.what();
+            Q_EMIT errorOccurred(QString::fromUtf8(ex.what()));
             return;
         }
         if (!reply.has_user_search_res())
@@ -158,8 +191,15 @@ void ChatController::sendSearch()
 
         QList<proto::UserInfo> users;
         users.reserve(reply.user_search_res().users_size());
-        for (const proto::UserInfo &user : reply.user_search_res().users())
+        for (const proto::UserInfo &user : reply.user_search_res().users()) {
+            m_names[user.id()] = QString::fromStdString(user.display_name());
+            m_presence[user.id()] = user.presence();
+            if (m_activePeer == user.id() && m_activePeerPresence != user.presence()) {
+                m_activePeerPresence = user.presence();
+                Q_EMIT activePeerPresenceChanged();
+            }
             users.append(user);
+        }
         m_searchResults->setUsers(users);
     });
     watcher->setFuture(m_network->request(env));
@@ -168,97 +208,32 @@ void ChatController::sendSearch()
 void ChatController::openConversationWith(qint64 userId, const QString &displayName)
 {
     m_activePeer = UserId(userId);
-    m_activePeerName = displayName;
-    m_activePeerPresence = m_searchResults->presenceOf(m_activePeer);
-    m_activeConversation = 0;
-    m_messages->clear();
-    m_messages->setContext(0, m_session->userId());
-    Q_EMIT activeConversationChanged();
-    Q_EMIT activePeerPresenceChanged();
-
-    if (m_activePeer == 0 || !m_session->loggedIn())
-        return;
-
-    proto::Envelope env = EnvelopeFactory::request();
-    auto *req = env.mutable_chat_history_req();
-    req->set_peer_user_id(m_activePeer);
-    req->set_limit(50);
-
-    auto *watcher = new QFutureWatcher<proto::Envelope>(this);
-    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this,
-            [this, watcher, peer = m_activePeer] {
-                watcher->deleteLater();
-                if (peer != m_activePeer)
-                    return;
-                proto::Envelope reply;
-                try {
-                    reply = watcher->result();
-                } catch (const std::exception &ex) {
-                    qCWarning(lcNet) << "History failed:" << ex.what();
-                    return;
-                }
-                if (reply.has_error() || !reply.has_chat_history_res())
-                    return;
-
-                const auto &res = reply.chat_history_res();
-                m_activeConversation = res.conversation_id();
-                m_messages->setContext(m_activeConversation, m_session->userId());
-                QList<proto::ChatEvt> messages;
-                messages.reserve(res.messages_size());
-                for (const proto::ChatEvt &message : res.messages())
-                    messages.append(message);
-                m_messages->prependHistory(messages, res.has_more());
-                m_conversations->markRead(m_activeConversation);
-                Q_EMIT activeConversationChanged();
-            });
-    watcher->setFuture(m_network->request(env));
+    if (m_activePeer)
+        m_names[m_activePeer] = displayName;
+    m_activePeerPresence = m_presence.value(m_activePeer, proto::PRESENCE_OFFLINE);
+    openHistory(0, displayName);
 }
 
 void ChatController::openConversation(qint64 conversationId, const QString &title)
 {
     m_activePeer = 0;
-    m_activePeerName = title.trimmed().isEmpty() ? QStringLiteral("Meeting chat") : title.trimmed();
     m_activePeerPresence = proto::PRESENCE_OFFLINE;
-    m_activeConversation = ConversationId(conversationId);
+    const QString name = title.trimmed().isEmpty() ? tr("Meeting chat") : title.trimmed();
+    m_meetings[conversationId] = name;
+    openHistory(ConversationId(conversationId), name);
+}
+
+void ChatController::openHistory(ConversationId conversation, const QString &title)
+{
+    ++m_historyRequest;
+    m_activePeerName = title;
+    m_activeConversation = conversation;
     m_messages->clear();
     m_messages->setContext(m_activeConversation, m_session->userId());
     Q_EMIT activeConversationChanged();
     Q_EMIT activePeerPresenceChanged();
-
-    if (m_activeConversation == 0 || !m_session->loggedIn())
-        return;
-
-    proto::Envelope env = EnvelopeFactory::request();
-    auto *req = env.mutable_chat_history_req();
-    req->set_conversation_id(m_activeConversation);
-    req->set_limit(50);
-
-    auto *watcher = new QFutureWatcher<proto::Envelope>(this);
-    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this,
-            [this, watcher, conv = m_activeConversation] {
-                watcher->deleteLater();
-                if (conv != m_activeConversation)
-                    return;
-                proto::Envelope reply;
-                try {
-                    reply = watcher->result();
-                } catch (const std::exception &ex) {
-                    qCWarning(lcNet) << "Meeting history failed:" << ex.what();
-                    return;
-                }
-                if (reply.has_error() || !reply.has_chat_history_res())
-                    return;
-
-                const auto &res = reply.chat_history_res();
-                QList<proto::ChatEvt> messages;
-                messages.reserve(res.messages_size());
-                for (const proto::ChatEvt &message : res.messages())
-                    messages.append(message);
-                m_messages->prependHistory(messages, res.has_more());
-                m_conversations->markRead(m_activeConversation);
-                Q_EMIT activeConversationChanged();
-            });
-    watcher->setFuture(m_network->request(env));
+    if (canSend())
+        requestHistory(0);
 }
 
 void ChatController::sendText(const QString &text)
@@ -294,35 +269,46 @@ void ChatController::loadMore()
     if (!canSend() || !m_messages->hasMore())
         return;
 
+    requestHistory(m_messages->oldestMessageId());
+}
+
+void ChatController::requestHistory(MessageId before)
+{
     proto::Envelope env = EnvelopeFactory::request();
     auto *req = env.mutable_chat_history_req();
     req->set_conversation_id(m_activeConversation);
     req->set_peer_user_id(m_activePeer);
-    req->set_before_message_id(m_messages->oldestMessageId());
+    req->set_before_message_id(before);
     req->set_limit(50);
 
-    const ConversationId conv = m_activeConversation;
-    const UserId peer = m_activePeer;
     auto *watcher = new QFutureWatcher<proto::Envelope>(this);
     connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this,
-            [this, watcher, conv, peer] {
-                watcher->deleteLater();
-                if (conv != m_activeConversation || peer != m_activePeer)
-                    return;
-                proto::Envelope reply;
-                try {
-                    reply = watcher->result();
-                } catch (const std::exception &) {
-                    return;
-                }
-                if (!reply.has_chat_history_res())
-                    return;
-                const auto &res = reply.chat_history_res();
-                QList<proto::ChatEvt> messages;
-                for (const proto::ChatEvt &message : res.messages())
-                    messages.append(message);
-                m_messages->prependHistory(messages, res.has_more());
-            });
+            [this, watcher, request = ++m_historyRequest, before] {
+        watcher->deleteLater();
+        if (request != m_historyRequest)
+            return;
+        try {
+            const auto reply = watcher->result();
+            if (!reply.has_chat_history_res()) {
+                Q_EMIT errorOccurred(tr("Could not load the conversation."));
+                return;
+            }
+            const auto &res = reply.chat_history_res();
+            m_activeConversation = res.conversation_id();
+            m_messages->setContext(m_activeConversation, m_session->userId());
+            QList<proto::ChatEvt> messages;
+            for (const auto &message : res.messages())
+                messages.append(message);
+            m_messages->prependHistory(messages, res.has_more());
+            m_conversations->markRead(m_activeConversation);
+            if (!before) {
+                Q_EMIT activeConversationChanged();
+                Q_EMIT historyReady();
+            }
+        } catch (const std::exception &ex) {
+            Q_EMIT errorOccurred(QString::fromUtf8(ex.what()));
+        }
+    });
     watcher->setFuture(m_network->request(env));
 }
 
@@ -336,6 +322,8 @@ void ChatController::downloadAttachment(const QString &fileId, const QString &na
 
 void ChatController::onEvent(const proto::Envelope &envelope)
 {
+    if (!m_session->loggedIn())
+        return;
     switch (envelope.body_case()) {
     case proto::Envelope::kPresenceEvt:
         onPresence(envelope.presence_evt());
@@ -355,27 +343,14 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
     const bool fromMe = from == me;
     const ConversationId conv = message.conversation_id();
 
-    auto displayNameOf = [this](UserId user) -> QString {
-        for (int i = 0; i < m_searchResults->rowCount(); ++i) {
-            const QVariantMap row = m_searchResults->get(i);
-            if (row.value(QStringLiteral("userId")).toLongLong() == qint64(user))
-                return row.value(QStringLiteral("displayName")).toString();
-        }
-        return QStringLiteral("User %1").arg(user);
-    };
-
-    UserId peer = fromMe ? m_activePeer : from;
-    QString title = fromMe ? m_activePeerName : displayNameOf(from);
-    if (conv != 0 && conv == m_activeConversation) {
-        peer = m_activePeer;
-        title = m_activePeerName;
-    }
-
-    const bool inActive = (m_activeConversation != 0 && conv == m_activeConversation)
-                          || (m_activePeer != 0
-                              && (conv == m_activeConversation
-                                  || (m_activeConversation == 0
-                                      && (from == m_activePeer || fromMe))));
+    if (!message.from_display_name().empty())
+        m_names[from] = QString::fromStdString(message.from_display_name());
+    const bool meeting = m_meetings.contains(conv);
+    const UserId peer = meeting ? 0 : (fromMe ? message.to_user_id() : from);
+    const bool inActive = conv == m_activeConversation
+                          || (!m_activeConversation && m_activePeer && peer == m_activePeer);
+    const QString title = inActive ? m_activePeerName
+                                   : meeting ? m_meetings.value(conv) : nameForUser(qint64(peer));
     if (inActive) {
         if (m_activeConversation == 0 && conv != 0)
             m_activeConversation = conv;
@@ -385,8 +360,6 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
             m_conversations->markRead(conv);
     }
 
-    if (title.isEmpty())
-        title = m_activePeerName.isEmpty() ? QStringLiteral("Chat") : m_activePeerName;
     const bool unread = !fromMe && !inActive;
     m_conversations->upsertFromMessage(message, title, peer, unread);
 
@@ -397,6 +370,7 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
 void ChatController::onPresence(const proto::PresenceEvt &presence)
 {
     const UserId user = presence.user_id();
+    m_presence[user] = presence.presence();
     if (user != 0 && user == m_activePeer && m_activePeerPresence != presence.presence()) {
         m_activePeerPresence = presence.presence();
         Q_EMIT activePeerPresenceChanged();

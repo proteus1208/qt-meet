@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QSystemTrayIcon>
 #include <QCommandLineParser>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -11,6 +12,8 @@
 #include "common/BuildMode.h"
 #include "common/DesktopShell.h"
 #include "common/Logger.h"
+#include "common/ResourceMonitor.h"
+#include "media/HwDetector.h"
 #include "common/SingleInstance.h"
 
 int main(int argc, char *argv[])
@@ -18,7 +21,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("QtMeet"));
     QApplication::setApplicationName(QStringLiteral("QtMeetClient"));
-    QApplication::setQuitOnLastWindowClosed(false);
+    QApplication::setQuitOnLastWindowClosed(!QSystemTrayIcon::isSystemTrayAvailable());
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     QCommandLineParser parser;
@@ -51,6 +54,8 @@ int main(int argc, char *argv[])
     qm::AppConfig config;
     config.load(configPath);
 
+    qm::ResourceMonitor::configureGraphics();
+    qm::HwDetector::startBenchmark();
     qm::ClientApp client(config.client());
     client.registerQml();
     client.start();

@@ -83,7 +83,10 @@ void Sfu::addParticipant(const QString &roomId, UserId user)
         participant->user = user;
         participant->audioSsrc = quint32(QRandomGenerator::global()->generate());
         participant->videoSsrc = quint32(QRandomGenerator::global()->generate());
-        participant->peer = new RtcPeer(m_config, RtcPeer::Role::Sfu, roomId, this);
+        // Requests arrive on pool threads without event loops. Retire peers via
+        // deleteLater on the SFU thread, never as children of a cross-thread parent.
+        participant->peer = new RtcPeer(m_config, RtcPeer::Role::Sfu, roomId);
+        participant->peer->moveToThread(thread());
 
         // IPTV rooms (any local publisher): viewers only subscribe to publishers, no viewer mesh.
         bool channelRoom = false;
@@ -110,10 +113,10 @@ void Sfu::addParticipant(const QString &roomId, UserId user)
 
             const int a = participant->peer->addTrack(
                 RtcPeer::TrackKind::Audio, QStringLiteral("a-%1").arg(other->user),
-                other->audioSsrc, RtcPeer::Direction::SendOnly);
+                other->audioSsrc, RtcPeer::Direction::SendOnly, other->localPublisher);
             const int v = participant->peer->addTrack(
                 RtcPeer::TrackKind::Video, QStringLiteral("v-%1").arg(other->user),
-                other->videoSsrc, RtcPeer::Direction::SendOnly);
+                other->videoSsrc, RtcPeer::Direction::SendOnly, other->localPublisher);
             participant->audioSendByPublisher.insert(other->user, a);
             participant->videoSendByPublisher.insert(other->user, v);
 
@@ -121,38 +124,34 @@ void Sfu::addParticipant(const QString &roomId, UserId user)
             if (!channelRoom && other->peer && !other->localPublisher) {
                 const int oa = other->peer->addTrack(
                     RtcPeer::TrackKind::Audio, QStringLiteral("a-%1").arg(user),
-                    participant->audioSsrc, RtcPeer::Direction::SendOnly);
+                    participant->audioSsrc, RtcPeer::Direction::SendOnly, false);
                 const int ov = other->peer->addTrack(
                     RtcPeer::TrackKind::Video, QStringLiteral("v-%1").arg(user),
-                    participant->videoSsrc, RtcPeer::Direction::SendOnly);
+                    participant->videoSsrc, RtcPeer::Direction::SendOnly, false);
                 other->audioSendByPublisher.insert(user, oa);
                 other->videoSendByPublisher.insert(user, ov);
             }
         }
 
         room->participants.insert(user, participant);
-    }
 
-    connect(participant->peer, &RtcPeer::localSignal, this,
-            [this, user](const proto::RtcSignal &signal) { Q_EMIT signalForUser(user, signal); });
-    connect(participant->peer, &RtcPeer::rtpReceived, this,
-            [this, roomId, user](int trackId, const QByteArray &packet) {
-                onRtp(roomId, user, trackId, packet);
-            });
+        connect(participant->peer, &RtcPeer::localSignal, this,
+                [this, user](const proto::RtcSignal &signal) { Q_EMIT signalForUser(user, signal); });
+        connect(participant->peer, &RtcPeer::rtpReceived, this,
+                [this, roomId, user](int trackId, const QByteArray &packet) {
+                    onRtp(roomId, user, trackId, packet);
+                });
 
-    // Renegotiate peers that gained new send tracks.
-    {
-        QMutexLocker locker(&m_mutex);
-        room = m_rooms.value(roomId);
-        if (!room)
-            return;
-        for (Participant *p : room->participants) {
-            if (p->user != user)
-                renegotiate(*room, p->user);
+        // Keep the room locked until all peers have been offered their tracks.
+        // A simultaneous hangup can otherwise free the new participant.
+        if (!channelRoom) {
+            for (Participant *p : room->participants) {
+                if (p->user != user)
+                    renegotiate(*room, p->user);
+            }
         }
+        participant->peer->createOffer();
     }
-
-    participant->peer->createOffer();
     Q_EMIT tracksChanged(roomId, user);
 }
 
@@ -173,6 +172,9 @@ void Sfu::removeParticipant(const QString &roomId, UserId user)
 
     for (Participant *other : room->participants) {
         if (!other->peer)
+            continue;
+        // Viewers of a channel do not subscribe to one another.
+        if (!other->audioSendByPublisher.contains(user) && !other->videoSendByPublisher.contains(user))
             continue;
         if (const int t = other->audioSendByPublisher.take(user); t >= 0)
             other->peer->removeTrack(t);
@@ -211,7 +213,35 @@ void Sfu::applySignal(UserId user, const proto::RtcSignal &signal)
     Participant *p = room->participants.value(user);
     if (!p || !p->peer)
         return;
-    p->peer->applyRemoteSignal(signal);
+    if (!signal.has_reception()) {
+        p->peer->applyRemoteSignal(signal);
+        return;
+    }
+
+    // Resolve the rewritten SSRC inside this room. A subscriber cannot choose
+    // another room, publisher identity or media kind in its feedback.
+    const auto &sample = signal.reception();
+    if (sample.received() > 1000000 || sample.lost() > 1000000)
+        return;
+    for (const Participant *pub : room->participants) {
+        const bool video = sample.ssrc() == pub->videoSsrc;
+        if (pub == p || (!video && sample.ssrc() != pub->audioSsrc))
+            continue;
+        const auto &tracks = video ? p->videoSendByPublisher : p->audioSendByPublisher;
+        if (tracks.value(pub->user, -1) < 0)
+            return;
+        proto::RtcSignal routed = signal;
+        routed.mutable_reception()->set_receiver_id(user);
+        routed.mutable_reception()->set_kind(video ? proto::MEDIA_VIDEO : proto::MEDIA_AUDIO);
+        const auto target = pub->user;
+        const bool local = pub->localPublisher;
+        locker.unlock();
+        if (local)
+            Q_EMIT localReception(routed);
+        else
+            Q_EMIT signalForUser(target, routed);
+        return;
+    }
 }
 
 QList<proto::TrackInfo> Sfu::tracksOf(const QString &roomId, UserId publisher) const

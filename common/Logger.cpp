@@ -25,7 +25,7 @@ qint64 g_maxBytes = 10 * 1024 * 1024;
 
 void messageHandler(QtMsgType type, const QMessageLogContext &context, const QString &msg)
 {
-    const QString line = QStringLiteral("%1 %2 %3\n")
+    const QString line = QStringLiteral("%1 %2\n")
                              .arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs),
                                   qFormatLogMessage(type, context, msg));
 

@@ -2,10 +2,14 @@
 
 #include <QElapsedTimer>
 #include <QObject>
+#include <QTimer>
+#include <atomic>
+#include "rtc/AdaptiveBitrate.h"
 
 #include <memory>
 
 #include "common/Ids.h"
+#include "common/ResourceMonitor.h"
 #include "media/BandwidthProfile.h"
 #include "media/MediaTypes.h"
 
@@ -13,8 +17,7 @@ namespace qm {
 
 class CaptureSource;
 class Encoder;
-class Resampler;
-class Scaler;
+class VideoSender;
 class Sfu;
 
 /// Aim: capture video+audio on the server and publish encoded frames into an SFU room
@@ -50,11 +53,9 @@ Q_SIGNALS:
 private:
     void onVideo(const FrameRef &frame);
     void onAudio(const FrameRef &frame);
-    void applyProfile(const BandwidthProfile &profile, bool forceReopen);
+    void applyProfile(const BandwidthProfile &profile);
     bool openVideoEncoder(const BandwidthProfile &profile);
     bool openAudioEncoder(const BandwidthProfile &profile);
-    bool shouldSendVideoFrame();
-    FrameRef scaleVideoFrame(const FrameRef &frame);
 
     Sfu                         *m_sfu = nullptr;
     QString                      m_channelId;
@@ -63,15 +64,13 @@ private:
     SourceSpec                   m_audio;
     BandwidthProfile             m_profile;
     std::unique_ptr<CaptureSource> m_capture;
-    std::unique_ptr<Encoder>       m_videoEncoder;
+    std::unique_ptr<VideoSender>   m_videoEncoder;
     std::unique_ptr<Encoder>       m_audioEncoder;
-    std::unique_ptr<Scaler>        m_scaler;
-    std::unique_ptr<Resampler>     m_audioResampler;
     bool                         m_running = false;
-    QElapsedTimer                m_videoPaceTimer;
-    qint64                       m_nextVideoSendMs = 0;
-    qint64                       m_videoPts = 0;
-    quint32                      m_videoTs = 0;
+    QTimer                       m_qualityTimer;
+    AdaptiveBitrate              m_bitrate;
+    ResourceMonitor              m_resources;
+    std::atomic<int>             m_activeBitrate{1200000};
     quint32                      m_audioTs = 0;
 };
 

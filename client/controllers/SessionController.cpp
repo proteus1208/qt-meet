@@ -2,6 +2,8 @@
 
 #include <QFutureWatcher>
 #include <QUrl>
+#include <QTimer>
+#include <utility>
 
 #include "common/EnvelopeFactory.h"
 #include "common/Logger.h"
@@ -13,12 +15,24 @@ SessionController::SessionController(NetworkClient *network, QObject *parent)
     : QObject(parent)
     , m_network(network)
 {
-    connect(m_network, &NetworkClient::stateChanged, this, [this](NetworkClient::State) {
+    connect(m_network, &NetworkClient::stateChanged, this, [this](NetworkClient::State state) {
         Q_EMIT connectedChanged();
+        if (state == NetworkClient::State::Connected && m_onConnected) {
+            auto request = std::exchange(m_onConnected, {});
+            request();
+        } else if (state == NetworkClient::State::Disconnected) {
+            if (m_loggedIn) {
+                m_error = tr("Connection lost. Check the server and sign in again.");
+                clearSession();
+                Q_EMIT errorChanged();
+            } else if (m_busy) {
+                failLogin(tr("Connection closed. Check the server address and port."));
+            }
+        }
     });
     connect(m_network, &NetworkClient::errorOccurred, this, [this](const QString &msg) {
-        m_error = msg;
-        Q_EMIT errorChanged();
+        if (m_busy)
+            failLogin(msg);
     });
 }
 
@@ -141,104 +155,97 @@ void SessionController::logout()
         env.mutable_logout();
         m_network->post(env);
     }
+    clearSession();
+    m_network->disconnectFromServer();
+}
+
+void SessionController::clearSession()
+{
     m_loggedIn = false;
     m_token.clear();
+    m_httpBaseUrl.clear();
     m_me.Clear();
     Q_EMIT sessionChanged();
+}
+
+void SessionController::failLogin(const QString &reason)
+{
+    m_onConnected = {};
+    m_busy = false;
+    m_error = reason;
+    m_network->disconnectFromServer();
+    Q_EMIT busyChanged();
+    Q_EMIT errorChanged();
+    Q_EMIT loginFailed(m_error);
 }
 
 void SessionController::sendLogin(const QString &username, const QString &password, bool registerNew,
                                   const QString &displayName)
 {
-    if (m_busy)
+    if (m_busy || m_loggedIn)
         return;
+    if (m_serverHost.trimmed().isEmpty() || !m_serverPort || username.trimmed().isEmpty()
+        || password.isEmpty()) {
+        failLogin(tr("Enter a server, port, username and password."));
+        return;
+    }
 
     m_busy = true;
     m_error.clear();
     Q_EMIT busyChanged();
     Q_EMIT errorChanged();
 
-    if (m_serverHost.trimmed().isEmpty()) {
-        m_busy = false;
-        m_error = QStringLiteral("Server address is empty");
-        Q_EMIT busyChanged();
-        Q_EMIT errorChanged();
-        Q_EMIT loginFailed(m_error);
-        return;
-    }
-
-    // Connect first if needed, then send login.
-    auto doRequest = [this, username, password, registerNew, displayName] {
+    // Each attempt dials the requested endpoint, including after changing servers.
+    const auto attempt = ++m_attempt;
+    m_onConnected = [this, attempt, username, password, registerNew, displayName] {
         proto::Envelope env = EnvelopeFactory::request();
         auto *req = env.mutable_login_req();
-        req->set_username(username.toStdString());
+        req->set_username(username.trimmed().toStdString());
         req->set_password(password.toStdString());
         req->set_register_new(registerNew);
         req->set_display_name(displayName.toStdString());
-        req->set_client_version(QStringLiteral("0.1.0").toStdString());
+        req->set_client_version("0.1.0");
 
-        auto future = m_network->request(env, 10000);
         auto *watcher = new QFutureWatcher<proto::Envelope>(this);
-        connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher] {
+        connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, attempt] {
             watcher->deleteLater();
-            m_busy = false;
-            Q_EMIT busyChanged();
+            if (!m_busy || attempt != m_attempt)
+                return;
             try {
                 onLoginReply(watcher->result());
             } catch (const std::exception &ex) {
-                m_error = QString::fromUtf8(ex.what());
-                Q_EMIT errorChanged();
-                Q_EMIT loginFailed(m_error);
+                failLogin(QString::fromUtf8(ex.what()));
             }
         });
-        watcher->setFuture(future);
+        watcher->setFuture(m_network->request(env, 10000));
     };
-
-    if (m_network->state() == NetworkClient::State::Connected) {
-        doRequest();
-        return;
-    }
-
-    QObject *context = new QObject(this);
-    connect(m_network, &NetworkClient::stateChanged, context,
-            [this, context, doRequest](NetworkClient::State state) {
-                if (state == NetworkClient::State::Connected) {
-                    context->deleteLater();
-                    doRequest();
-                } else if (state == NetworkClient::State::Disconnected) {
-                    // wait — connection attempt in progress
-                }
-            });
-    connect(m_network, &NetworkClient::errorOccurred, context,
-            [this, context](const QString &msg) {
-                context->deleteLater();
-                m_busy = false;
-                m_error = msg;
-                Q_EMIT busyChanged();
-                Q_EMIT errorChanged();
-                Q_EMIT loginFailed(msg);
-            });
-
+    QTimer::singleShot(10000, this, [this, attempt] {
+        if (attempt == m_attempt && m_onConnected)
+            failLogin(tr("Connection timed out. Check the server address and port."));
+    });
     m_network->connectToServer(m_serverHost.trimmed(), m_serverPort);
 }
 
 void SessionController::onLoginReply(const proto::Envelope &reply)
 {
     if (!reply.has_login_res()) {
-        m_error = QStringLiteral("Unexpected login reply");
-        Q_EMIT errorChanged();
-        Q_EMIT loginFailed(m_error);
+        failLogin(tr("Unexpected response from the server."));
         return;
     }
 
     const auto &res = reply.login_res();
     if (!res.ok()) {
-        m_error = QStringLiteral("Login failed (code %1)").arg(int(res.error()));
-        Q_EMIT errorChanged();
-        Q_EMIT loginFailed(m_error);
+        switch (res.error()) {
+        case proto::ERR_UNAUTHORIZED: failLogin(tr("Incorrect username or password.")); break;
+        case proto::ERR_CONFLICT: failLogin(tr("That username is taken. Try another or sign in.")); break;
+        case proto::ERR_INVALID: failLogin(tr("Enter a username and password.")); break;
+        default: failLogin(tr("Sign-in failed. Please try again.")); break;
+        }
         return;
     }
 
+    m_busy = false;
+    Q_EMIT busyChanged();
     m_me = res.me();
     m_token = QString::fromStdString(res.session_token());
     m_httpBaseUrl = QString::fromStdString(res.http_base_url());
@@ -266,6 +273,8 @@ void SessionController::onLoginReply(const proto::Envelope &reply)
             m_httpBaseUrl = http.toString();
         }
     }
+    for (int i = res.recent_chats_size() - 1; i >= 0; --i)
+        Q_EMIT recentChat(res.recent_chats(i));
     m_loggedIn = true;
     m_error.clear();
     Q_EMIT errorChanged();

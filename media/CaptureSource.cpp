@@ -1,6 +1,7 @@
 #include "CaptureSource.h"
 
 #include <QMetaObject>
+#include <atomic>
 #include <QMutex>
 #include <QMutexLocker>
 
@@ -32,6 +33,8 @@ public:
         m_policy = policy;
     }
 
+    void videoConsumed() { m_videoPending.store(false); }
+
     /// Thread-safe: call from any thread to unblock gdigrab / dshow I/O.
     void requestStop()
     {
@@ -45,7 +48,8 @@ public Q_SLOTS:
     {
         {
             QMutexLocker locker(&m_mutex);
-            m_stop = false;
+            if (m_stop)
+                return;
             qCInfo(lcMedia) << "CaptureWorker open" << (m_isVideo ? "video" : "audio")
                             << m_spec.format << m_spec.location << m_spec.displayName;
             if (!m_source.open(m_spec)) {
@@ -112,7 +116,10 @@ private:
                 continue;
             FrameRef frame = makeFrame();
             while (m_decoder.receive(frame.get()) == MediaResult::Ok) {
-                Q_EMIT frameReady(cloneFrame(frame.get()));
+                // Never allow an expensive preview or a blocked UI to queue
+                // seconds of capture frames. Audio still needs every sample.
+                if (!m_isVideo || !m_videoPending.exchange(true))
+                    Q_EMIT frameReady(frame);
                 frame = makeFrame();
             }
         }
@@ -127,7 +134,8 @@ private:
     QMutex      m_mutex;
     int         m_stream = -1;
     bool        m_isVideo = true;
-    bool        m_stop = true;
+    bool        m_stop = false;
+    std::atomic_bool m_videoPending{false};
 };
 
 CaptureSource::CaptureSource(QObject *parent)
@@ -266,13 +274,8 @@ void CaptureSource::joinThread(QThread *&thread, CaptureWorker *&worker, const c
         worker->requestStop();
 
     thread->quit();
-    for (int i = 0; i < 80 && thread->isRunning(); ++i) {
-        if (worker)
-            worker->requestStop();
-        if (thread->wait(100))
-            break;
-    }
-    if (thread->isRunning()) {
+    // finished deletes the worker on its thread. Never use it after quit().
+    if (!thread->wait(8000)) {
         qCWarning(lcMedia) << label << "capture thread still running; terminating";
         thread->terminate();
         thread->wait(2000);
@@ -314,7 +317,11 @@ void CaptureSource::startVideo()
     m_videoWorker->moveToThread(m_videoThread);
     connect(m_videoThread, &QThread::started, m_videoWorker, &CaptureWorker::start);
     connect(m_videoThread, &QThread::finished, m_videoWorker, &QObject::deleteLater);
-    connect(m_videoWorker, &CaptureWorker::frameReady, this, [this](const FrameRef &frame) {
+    const QPointer<CaptureWorker> source(m_videoWorker);
+    connect(m_videoWorker, &CaptureWorker::frameReady, this, [this, source](const FrameRef &frame) {
+        if (!source || source != m_videoWorker)
+            return; // Discard queued frames from a stopped camera or screen.
+        source->videoConsumed();
         Q_EMIT videoFrame(frame);
         if (!m_preview || !frame)
             return;
@@ -332,7 +339,9 @@ void CaptureSource::startVideo()
         if ((previewFrames++ % 60) == 0)
             qCInfo(lcMedia) << "local preview frames" << previewFrames << vf.size();
     });
-    connect(m_videoWorker, &CaptureWorker::failed, this, [this](const QString &message) {
+    connect(m_videoWorker, &CaptureWorker::failed, this, [this, source](const QString &message) {
+        if (!source || source != m_videoWorker)
+            return;
         qCWarning(lcMedia) << "video capture failed:" << message;
         Q_EMIT errorOccurred(message);
     });
@@ -351,8 +360,15 @@ void CaptureSource::startAudio()
     m_audioWorker->moveToThread(m_audioThread);
     connect(m_audioThread, &QThread::started, m_audioWorker, &CaptureWorker::start);
     connect(m_audioThread, &QThread::finished, m_audioWorker, &QObject::deleteLater);
-    connect(m_audioWorker, &CaptureWorker::frameReady, this, &CaptureSource::audioFrame);
-    connect(m_audioWorker, &CaptureWorker::failed, this, &CaptureSource::errorOccurred);
+    const QPointer<CaptureWorker> source(m_audioWorker);
+    connect(m_audioWorker, &CaptureWorker::frameReady, this, [this, source](const FrameRef &frame) {
+        if (source && source == m_audioWorker)
+            Q_EMIT audioFrame(frame);
+    });
+    connect(m_audioWorker, &CaptureWorker::failed, this, [this, source](const QString &message) {
+        if (source && source == m_audioWorker)
+            Q_EMIT errorOccurred(message);
+    });
     m_audioThread->start();
 }
 

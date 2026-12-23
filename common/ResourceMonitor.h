@@ -22,9 +22,14 @@ public:
     explicit ResourceMonitor(QObject *parent = nullptr);
     ~ResourceMonitor() override;
 
+    // Call once before the first QQuickWindow is constructed.
+    static void configureGraphics();
+    static QString rendererName();
     void start(int intervalMs = 1000);
     void stop();
 
+    int availableMiB() const { return m_availableMiB; }
+    bool hasCpuSample() const { return m_cpuLoad >= 0; }
     double   cpuLoad() const;       // 0.0 .. 1.0
     bool     gpuAvailable() const;
     Pressure pressure() const;
@@ -38,7 +43,8 @@ private:
     double readCpuLoad();
 
     QTimer  *m_timer = nullptr;
-    double   m_cpuLoad = 0.0;
+    double   m_cpuLoad = -1.0;
+    int      m_availableMiB = -1;
     bool     m_gpuAvailable = false;
     Pressure m_pressure = Pressure::Low;
     quint64  m_prevIdle = 0;

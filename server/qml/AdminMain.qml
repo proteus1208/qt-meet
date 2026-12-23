@@ -4,6 +4,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtMeet.Server
 import "theme"
+import "components"
 
 ApplicationWindow {
     id: window
@@ -18,7 +19,17 @@ ApplicationWindow {
     readonly property Theme theme: Theme {}
     property int currentPage: 0 // 0 Service, 1 Library, 2 Channels, 3 Users, 4 Settings
 
-    Component.onCompleted: Shell.attachWindow(window)
+    font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
+    font.pixelSize: 14
+    palette.window: theme.bg
+    palette.windowText: theme.text
+    palette.text: theme.text
+    palette.base: theme.surfaceAlt
+    palette.button: theme.surfaceAlt
+    palette.buttonText: theme.text
+    palette.highlight: theme.primary
+    palette.highlightedText: "white"
+    palette.placeholderText: theme.textDim
 
     FolderDialog {
         id: folderDialog
@@ -67,44 +78,13 @@ ApplicationWindow {
                 anchors.margins: 16
                 spacing: 8
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-                    Rectangle {
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 36
-                        radius: 9
-                        color: window.theme.accent
-                        Column {
-                            anchors.centerIn: parent
-                            spacing: 3
-                            Repeater {
-                                model: 3
-                                Rectangle {
-                                    width: 14
-                                    height: 2
-                                    radius: 1
-                                    color: "white"
-                                }
-                            }
-                        }
-                    }
-                    ColumnLayout {
-                        spacing: 0
-                        Label {
-                            text: qsTr("QtMeet")
-                            color: window.theme.text
-                            font.pixelSize: 16
-                            font.bold: true
-                        }
-                        Label {
-                            text: qsTr("Server admin")
-                            color: window.theme.textDim
-                            font.pixelSize: 11
-                        }
-                    }
+                Brand { Layout.margins: 9 }
+                Label {
+                    Layout.leftMargin: 10
+                    Layout.bottomMargin: 16
+                    text: qsTr("Server administration")
+                    color: window.theme.textMuted
                 }
-
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 28
@@ -136,51 +116,20 @@ ApplicationWindow {
                 Item { Layout.preferredHeight: 8 }
 
                 Repeater {
-                    model: [
-                        { title: qsTr("Service"), hint: qsTr("Start / stop") },
-                        { title: qsTr("Library"), hint: qsTr("Hosted folder") },
-                        { title: qsTr("Channels"), hint: qsTr("Live IPTV") },
-                        { title: qsTr("Users"), hint: qsTr("Online clients") },
-                        { title: qsTr("Settings"), hint: qsTr("Delivery & bitrate") }
-                    ]
-                    delegate: Rectangle {
-                        required property var modelData
+                    model: [qsTr("Service"), qsTr("Library"), qsTr("Channels"), qsTr("Users"), qsTr("Settings")]
+                    ActionButton {
+                        required property string modelData
                         required property int index
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 52
-                        radius: window.theme.radiusSm
-                        color: window.currentPage === index ? window.theme.surfaceHover : "transparent"
-                        border.color: window.currentPage === index ? window.theme.border : "transparent"
-                        border.width: 1
-
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 0
-                            Label {
-                                text: modelData.title
-                                color: window.theme.text
-                                font.pixelSize: 13
-                                font.bold: window.currentPage === index
-                            }
-                            Label {
-                                text: modelData.hint
-                                color: window.theme.textDim
-                                font.pixelSize: 10
-                            }
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                window.currentPage = index
-                                if (index === 2) {
-                                    Admin.refreshSources()
-                                    Admin.refreshChannels()
-                                }
-                            }
+                        Layout.preferredHeight: 46
+                        alignLeft: true
+                        kind: window.currentPage === index ? "selected" : "quiet"
+                        text: modelData
+                        glyph: ["server", "folder", "live", "people", "settings"][index]
+                        onClicked: {
+                            window.currentPage = index
+                            if (index === 2)
+                                Admin.refreshChannels()
                         }
                     }
                 }
@@ -213,7 +162,7 @@ ApplicationWindow {
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 56
+                Layout.preferredHeight: 78
                 color: window.theme.bg
                 Label {
                     anchors.left: parent.left
@@ -223,11 +172,11 @@ ApplicationWindow {
                             qsTr("Service"),
                             qsTr("Library"),
                             qsTr("Live channels"),
-                            qsTr("Online users"),
+                            qsTr("Users"),
                             qsTr("Settings")
                           ][window.currentPage]
                     color: window.theme.text
-                    font.pixelSize: 20
+                    font.pixelSize: 26
                     font.bold: true
                 }
                 Rectangle {
@@ -245,124 +194,99 @@ ApplicationWindow {
                 Layout.margins: 24
                 currentIndex: window.currentPage
 
-                // 0 — Service
+                // Service
                 ColumnLayout {
-                    spacing: 16
-
-                    Label {
+                    spacing: 22
+                    Item {
                         Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: qsTr("Start or stop the control service. Clients connect here for chat, calls, meetings, and live channels.")
-                        color: window.theme.textMuted
-                        font.pixelSize: 13
+                        Layout.preferredHeight: Math.min(266, window.height * 0.30)
+                        clip: true
+                        Image {
+                            anchors.fill: parent
+                            source: "theme/Dusk.svg"
+                            fillMode: Image.PreserveAspectCrop
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: "#f0111226" }
+                                GradientStop { position: 1; color: "transparent" }
+                            }
+                        }
+                        Column {
+                            x: 30
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 14
+                            Label {
+                                text: Admin.running ? qsTr("Server is running") : qsTr("Server is stopped")
+                                font.pixelSize: 28
+                                font.weight: Font.DemiBold
+                            }
+                            Label {
+                                text: Admin.running ? Admin.listenInfo : qsTr("Start the server to let people sign in.")
+                                color: "white"
+                            }
+                            ActionButton {
+                                objectName: "toggleService"
+                                glyph: Admin.running ? "stop" : "play"
+                                text: Admin.running ? qsTr("Stop server") : qsTr("Start server")
+                                kind: Admin.running ? "danger" : "primary"
+                                onClicked: Admin.running ? Admin.stop() : Admin.start()
+                            }
+                        }
                     }
-
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 52
-                            radius: window.theme.radiusSm
-                            color: Admin.running ? window.theme.surfaceHover : window.theme.success
-                            opacity: Admin.running ? 0.5 : 1
-                            Label {
-                                anchors.centerIn: parent
-                                text: qsTr("Start")
-                                color: "white"
-                                font.pixelSize: 15
-                                font.bold: true
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                enabled: !Admin.running
-                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: {
-                                    if (Admin.hostedFolder.length === 0) {
-                                        toast.show(qsTr("Choose a hosted folder on the Library page first."), true)
-                                        window.currentPage = 1
-                                        return
+                        spacing: 16
+                        Repeater {
+                            model: [qsTr("Connections"), qsTr("Channels"), qsTr("Registered users")]
+                            Rectangle {
+                                required property string modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 114
+                                radius: window.theme.radius
+                                color: window.theme.surface
+                                Column {
+                                    x: 20
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 9
+                                    Label { text: modelData; color: window.theme.textMuted }
+                                    Label {
+                                        text: Admin.running ? [Admin.connectionCount, Admin.channels.length,
+                                                               Admin.onlineUsers.length][index] : "-"
+                                        font.pixelSize: 29
+                                        font.weight: Font.DemiBold
                                     }
-                                    Admin.start()
+                                }
+                                Glyph {
+                                    x: parent.width - 46
+                                    y: 23
+                                    name: ["server", "live", "people"][index]
+                                    color: window.theme.accent
                                 }
                             }
                         }
-                        Rectangle {
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 6
+                        spacing: 16
+                        Glyph { name: "folder"; color: window.theme.textMuted; size: 24 }
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 52
-                            radius: window.theme.radiusSm
-                            color: Admin.running ? "#B91C1C" : window.theme.stop
-                            opacity: Admin.running ? 1 : 0.5
+                            Label { text: qsTr("Shared library"); font.weight: Font.DemiBold }
                             Label {
-                                anchors.centerIn: parent
-                                text: qsTr("Stop")
-                                color: "white"
-                                font.pixelSize: 15
-                                font.bold: true
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                enabled: Admin.running
-                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: Admin.stop()
+                                Layout.fillWidth: true
+                                text: Admin.hostedFolder || qsTr("Optional. Choose a folder to share files.")
+                                textFormat: Text.PlainText
+                                elide: Text.ElideMiddle
+                                color: window.theme.textMuted
                             }
                         }
+                        ActionButton { text: qsTr("Choose folder"); onClicked: folderDialog.open() }
                     }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 100
-                        radius: window.theme.radius
-                        color: window.theme.surface
-                        border.color: window.theme.border
-                        border.width: 1
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 20
-                            spacing: 16
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Label {
-                                    text: qsTr("Active connections")
-                                    color: window.theme.textMuted
-                                    font.pixelSize: 12
-                                }
-                                Label {
-                                    text: String(Admin.connectionCount)
-                                    color: window.theme.text
-                                    font.pixelSize: 36
-                                    font.bold: true
-                                }
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Label {
-                                    text: qsTr("Listen")
-                                    color: window.theme.textMuted
-                                    font.pixelSize: 12
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    text: Admin.listenInfo
-                                    color: window.theme.text
-                                    font.pixelSize: 13
-                                }
-                            }
-                        }
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: qsTr("Tip: open Channels to publish camera/screen feeds, Settings to pick Direct vs Multicast, Library to set the file folder.")
-                        color: window.theme.textDim
-                        font.pixelSize: 12
-                    }
-
                     Item { Layout.fillHeight: true }
                 }
 
@@ -424,23 +348,11 @@ ApplicationWindow {
                                     }
                                 }
 
-                                Rectangle {
-                                    Layout.preferredWidth: 120
-                                    Layout.preferredHeight: 40
-                                    radius: window.theme.radiusSm
-                                    color: window.theme.accent
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: qsTr("Browse…")
-                                        color: "white"
-                                        font.bold: true
-                                        font.pixelSize: 13
-                                    }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: folderDialog.open()
-                                    }
+                                ActionButton {
+                                    text: qsTr("Browse")
+                                    kind: "primary"
+                                    glyph: "folder"
+                                    onClicked: folderDialog.open()
                                 }
                             }
                         }
@@ -463,16 +375,16 @@ ApplicationWindow {
                             color: window.theme.textMuted
                             font.pixelSize: 13
                         }
-                        Button {
+                        ActionButton {
                             text: qsTr("Refresh")
                             enabled: Admin.running
-                            onClicked: {
-                                Admin.refreshSources()
-                                Admin.refreshChannels()
-                            }
+                            onClicked: Admin.refreshChannels()
                         }
-                        Button {
-                            text: qsTr("+ Add channel")
+                        ActionButton {
+                            objectName: "addChannel"
+                            text: qsTr("Add channel")
+                            kind: "primary"
+                            glyph: "plus"
                             enabled: Admin.running
                             onClicked: channelEditor.openCreate()
                         }
@@ -580,7 +492,7 @@ ApplicationWindow {
 
                                 RowLayout {
                                     spacing: 8
-                                    Button {
+                                    ActionButton {
                                         text: chDelegate.modelData.running ? qsTr("Stop") : qsTr("Start")
                                         enabled: Admin.running
                                         onClicked: {
@@ -590,13 +502,13 @@ ApplicationWindow {
                                                 Admin.startChannel(chDelegate.modelData.id)
                                         }
                                     }
-                                    Button {
+                                    ActionButton {
                                         text: qsTr("Edit")
                                         enabled: Admin.running
                                         onClicked: channelEditor.openEdit(chDelegate.modelData)
                                     }
                                     Item { Layout.fillWidth: true }
-                                    Button {
+                                    ActionButton {
                                         text: qsTr("Remove")
                                         enabled: Admin.running
                                         onClicked: Admin.removeChannel(chDelegate.modelData.id)
@@ -629,8 +541,9 @@ ApplicationWindow {
                         font.pixelSize: 13
                     }
 
-                    TextField {
+                    Field {
                         id: userSearch
+                        glyph: "search"
                         Layout.fillWidth: true
                         placeholderText: qsTr("Search by name or username…")
                         color: window.theme.text
@@ -657,7 +570,7 @@ ApplicationWindow {
                             readonly property string displayName: String(modelData.name || "")
                             readonly property string userName: String(modelData.username || "")
                             readonly property bool isOnline: !!modelData.online
-                            readonly property var palette: ["#3B82F6", "#14B8A6", "#8B5CF6", "#F59E0B", "#EF4444"]
+                            readonly property var avatarColors: ["#3B82F6", "#14B8A6", "#8B5CF6", "#F59E0B", "#EF4444"]
                             width: ListView.view.width
                             height: window.userMatches(modelData, userSearch.text) ? 56 : 0
                             visible: height > 0
@@ -674,7 +587,7 @@ ApplicationWindow {
                                     Layout.preferredWidth: 36
                                     Layout.preferredHeight: 36
                                     radius: 18
-                                    color: userDelegate.palette[userDelegate.index % userDelegate.palette.length]
+                                    color: userDelegate.avatarColors[userDelegate.index % userDelegate.avatarColors.length]
                                     Text {
                                         anchors.centerIn: parent
                                         text: window.userInitials(userDelegate.displayName)
@@ -731,149 +644,154 @@ ApplicationWindow {
                 }
 
                 // 4 — Settings
-                ColumnLayout {
-                    spacing: 18
+                ScrollView {
+                    id: settingsView
+                    clip: true
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ColumnLayout {
+                        width: settingsView.availableWidth
+                        spacing: 18
 
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: qsTr("Delivery and default bitrates. Saved automatically and sent to clients on login.")
-                        color: window.theme.textMuted
-                        font.pixelSize: 13
-                    }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: qsTr("Delivery and default bitrates. Saved automatically and sent to clients on login.")
+                            color: window.theme.textMuted
+                            font.pixelSize: 13
+                        }
 
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: settingsCol.implicitHeight + 36
-                        radius: window.theme.radius
-                        color: window.theme.surface
-                        border.color: window.theme.border
-                        border.width: 1
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: settingsCol.implicitHeight + 36
+                            radius: window.theme.radius
+                            color: window.theme.surface
+                            border.color: window.theme.border
+                            border.width: 1
 
-                        ColumnLayout {
-                            id: settingsCol
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 18
-                            spacing: 14
+                            ColumnLayout {
+                                id: settingsCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 18
+                                spacing: 14
 
-                            Label {
-                                text: qsTr("Delivery mode")
-                                color: window.theme.text
-                                font.pixelSize: 14
-                                font.bold: true
-                            }
-                            ComboBox {
-                                Layout.fillWidth: true
-                                model: Admin.transportModeLabels
-                                currentIndex: Admin.transportMode
-                                onActivated: Admin.transportMode = index
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                wrapMode: Text.Wrap
-                                text: Admin.transportMode === 1
-                                      ? qsTr("Multicast: one shared encode for channels, best with many viewers.")
-                                      : qsTr("Direct: unicast SFU relay to each viewer and call participant.")
-                                color: window.theme.textMuted
-                                font.pixelSize: 12
-                            }
+                                Label {
+                                    text: qsTr("Delivery mode")
+                                    color: window.theme.text
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                }
+                                ComboBox {
+                                    Layout.fillWidth: true
+                                    model: Admin.transportModeLabels
+                                    currentIndex: Admin.transportMode
+                                    onActivated: index => Admin.transportMode = index
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: Admin.transportMode === 1
+                                          ? qsTr("Multicast: one shared encode for channels, best with many viewers.")
+                                          : qsTr("Direct: unicast SFU relay to each viewer and call participant.")
+                                    color: window.theme.textMuted
+                                    font.pixelSize: 12
+                                }
 
-                            Label {
-                                Layout.topMargin: 8
-                                text: qsTr("Default channel bitrate")
-                                color: window.theme.text
-                                font.pixelSize: 14
-                                font.bold: true
-                            }
-                            Label {
-                                text: qsTr("%1 kbps").arg(Admin.defaultChannelBitrateKbps)
-                                color: window.theme.textMuted
-                                font.pixelSize: 12
-                            }
-                            Slider {
-                                Layout.fillWidth: true
-                                from: 200
-                                to: 4000
-                                stepSize: 50
-                                value: Admin.defaultChannelBitrateKbps
-                                onMoved: Admin.defaultChannelBitrateKbps = Math.round(value)
-                            }
+                                Label {
+                                    Layout.topMargin: 8
+                                    text: qsTr("Default channel bitrate")
+                                    color: window.theme.text
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                }
+                                Label {
+                                    text: qsTr("%1 kbps").arg(Admin.defaultChannelBitrateKbps)
+                                    color: window.theme.textMuted
+                                    font.pixelSize: 12
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    from: 200
+                                    to: 4000
+                                    stepSize: 50
+                                    value: Admin.defaultChannelBitrateKbps
+                                    onMoved: Admin.defaultChannelBitrateKbps = Math.round(value)
+                                }
 
-                            Label {
-                                Layout.topMargin: 8
-                                text: qsTr("1:1 call bitrate")
-                                color: window.theme.text
-                                font.pixelSize: 14
-                                font.bold: true
-                            }
-                            Label {
-                                text: qsTr("%1 kbps").arg(Admin.defaultCallBitrateKbps)
-                                color: window.theme.textMuted
-                                font.pixelSize: 12
-                            }
-                            Slider {
-                                Layout.fillWidth: true
-                                from: 200
-                                to: 4000
-                                stepSize: 50
-                                value: Admin.defaultCallBitrateKbps
-                                onMoved: Admin.defaultCallBitrateKbps = Math.round(value)
-                            }
+                                Label {
+                                    Layout.topMargin: 8
+                                    text: qsTr("1:1 call bitrate")
+                                    color: window.theme.text
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                }
+                                Label {
+                                    text: qsTr("%1 kbps").arg(Admin.defaultCallBitrateKbps)
+                                    color: window.theme.textMuted
+                                    font.pixelSize: 12
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    from: 200
+                                    to: 4000
+                                    stepSize: 50
+                                    value: Admin.defaultCallBitrateKbps
+                                    onMoved: Admin.defaultCallBitrateKbps = Math.round(value)
+                                }
 
-                            Label {
-                                Layout.topMargin: 8
-                                text: qsTr("Meeting bitrate")
-                                color: window.theme.text
-                                font.pixelSize: 14
-                                font.bold: true
-                            }
-                            Label {
-                                text: qsTr("%1 kbps").arg(Admin.defaultMeetingBitrateKbps)
-                                color: window.theme.textMuted
-                                font.pixelSize: 12
-                            }
-                            Slider {
-                                Layout.fillWidth: true
-                                from: 200
-                                to: 4000
-                                stepSize: 50
-                                value: Admin.defaultMeetingBitrateKbps
-                                onMoved: Admin.defaultMeetingBitrateKbps = Math.round(value)
-                            }
+                                Label {
+                                    Layout.topMargin: 8
+                                    text: qsTr("Meeting bitrate")
+                                    color: window.theme.text
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                }
+                                Label {
+                                    text: qsTr("%1 kbps").arg(Admin.defaultMeetingBitrateKbps)
+                                    color: window.theme.textMuted
+                                    font.pixelSize: 12
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    from: 200
+                                    to: 4000
+                                    stepSize: 50
+                                    value: Admin.defaultMeetingBitrateKbps
+                                    onMoved: Admin.defaultMeetingBitrateKbps = Math.round(value)
+                                }
 
-                            Label {
-                                Layout.topMargin: 8
-                                text: qsTr("Show window hotkey")
-                                color: window.theme.text
-                                font.pixelSize: 14
-                                font.bold: true
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                wrapMode: Text.Wrap
-                                text: qsTr("Global shortcut to bring the server window back from the tray.")
-                                color: window.theme.textMuted
-                                font.pixelSize: 12
-                            }
-                            TextField {
-                                Layout.fillWidth: true
-                                text: Shell.showHotkey
-                                placeholderText: qsTr("e.g. Ctrl+Shift+S")
-                                color: window.theme.text
-                                onEditingFinished: Shell.showHotkey = text.trim()
-                                background: Rectangle {
-                                    radius: window.theme.radiusSm
-                                    color: window.theme.surfaceAlt
-                                    border.color: window.theme.border
-                                    border.width: 1
+                                Label {
+                                    Layout.topMargin: 8
+                                    text: qsTr("Show window hotkey")
+                                    color: window.theme.text
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("Global shortcut to bring the server window back from the tray.")
+                                    color: window.theme.textMuted
+                                    font.pixelSize: 12
+                                }
+                                Field {
+                                    Layout.fillWidth: true
+                                    text: Shell.showHotkey
+                                    placeholderText: qsTr("e.g. Ctrl+Shift+S")
+                                    color: window.theme.text
+                                    onEditingFinished: Shell.showHotkey = text.trim()
+                                    background: Rectangle {
+                                        radius: window.theme.radiusSm
+                                        color: window.theme.surfaceAlt
+                                        border.color: window.theme.border
+                                        border.width: 1
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Item { Layout.fillHeight: true }
+                    }
                 }
             }
         }
@@ -881,6 +799,7 @@ ApplicationWindow {
 
     Dialog {
         id: channelEditor
+        objectName: "channelEditor"
         property string editId: ""
         property bool isEdit: editId.length > 0
 
@@ -939,19 +858,24 @@ ApplicationWindow {
                 close()
         }
 
-        ColumnLayout {
-            width: channelEditor.availableWidth
+        contentItem: ColumnLayout {
             spacing: 12
 
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: qsTr("Video only, audio only, or both. System output is in the audio list.")
+                text: Admin.audioSourceLabels.length < 2 && Admin.videoSourceLabels.length < 2
+                    ? qsTr("No capture sources found. Connect a device and refresh the list.")
+                    : Admin.audioSourceLabels.length < 2
+                    ? qsTr("No audio inputs found. You can create a video-only channel.")
+                    : Admin.videoSourceLabels.length < 2
+                    ? qsTr("No video inputs found. You can create an audio-only channel.")
+                    : qsTr("Choose a video source, an audio source, or both.")
                 color: window.theme.textMuted
                 font.pixelSize: 12
             }
 
-            TextField {
+            Field {
                 id: nameField
                 Layout.fillWidth: true
                 placeholderText: qsTr("Channel name")
@@ -971,6 +895,7 @@ ApplicationWindow {
             }
             ComboBox {
                 id: videoBox
+                enabled: count > 1
                 Layout.fillWidth: true
                 model: Admin.videoSourceLabels
             }
@@ -982,6 +907,7 @@ ApplicationWindow {
             }
             ComboBox {
                 id: audioBox
+                enabled: count > 1
                 Layout.fillWidth: true
                 model: Admin.audioSourceLabels
             }
@@ -1003,21 +929,19 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Button {
+                ActionButton {
+                    objectName: "refreshDevices"
                     text: qsTr("Refresh devices")
                     onClicked: {
-                        const vLoc = videoBox.currentIndex > 0
-                                     ? (Admin.videoSourceLabels[videoBox.currentIndex] || "")
-                                     : ""
                         Admin.refreshSources()
                     }
                 }
                 Item { Layout.fillWidth: true }
-                Button {
+                ActionButton {
                     text: qsTr("Cancel")
                     onClicked: channelEditor.close()
                 }
-                Button {
+                ActionButton {
                     text: channelEditor.isEdit ? qsTr("Save") : qsTr("Create")
                     enabled: nameField.text.trim().length > 0
                              && (videoBox.currentIndex > 0 || audioBox.currentIndex > 0)

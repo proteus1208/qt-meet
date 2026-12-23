@@ -116,6 +116,8 @@ void ChatService::onSend(const RequestContext &context, const proto::Envelope &e
 
     proto::Envelope evt = EnvelopeFactory::event();
     *evt.mutable_chat_evt() = toEvt(record, file);
+    evt.mutable_chat_evt()->set_from_display_name(m_sessions->displayName(context.user).toStdString());
+    evt.mutable_chat_evt()->set_to_user_id(req.to_user_id());
 
     const QList<UserId> memberIds = m_storage->members(conversation).result();
     m_sessions->broadcast(memberIds, evt);

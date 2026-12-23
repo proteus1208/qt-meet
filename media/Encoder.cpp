@@ -1,4 +1,5 @@
 #include "Encoder.h"
+#include "Resampler.h"
 
 #include "HwDetector.h"
 #include "common/Logger.h"
@@ -6,6 +7,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
+#include <libavutil/audio_fifo.h>
 }
 
 namespace qm {
@@ -21,26 +23,41 @@ bool Encoder::open(const EncoderConfig &config)
 {
     close();
     m_config = config;
-    if (config.type == MediaType::Video)
+    if (config.type == MediaType::Video) {
+        if (config.videoCodec == VideoCodec::H264 && config.hwPolicy != HwPolicy::SoftwareOnly) {
+            for (const auto &name : HwDetector::encoderOrder()) {
+                if (openVideo(name))
+                    return true;
+            }
+            return false;
+        }
         return openVideo(HwDetector::bestEncoder(config.videoCodec, config.hwPolicy));
+    }
     if (config.type == MediaType::Audio)
         return openAudio();
     return false;
 }
 
+bool Encoder::openNamed(const EncoderConfig &config, const QString &name)
+{
+    close();
+    m_config = config;
+    return config.type == MediaType::Video && openVideo(name);
+}
+
+int Encoder::pixelFormat() const
+{
+    return m_context ? m_context->pix_fmt : AV_PIX_FMT_NONE;
+}
+
 bool Encoder::openVideo(const QString &encoderName)
 {
-    const AVCodec *codec = avcodec_find_encoder_by_name(encoderName.toUtf8().constData());
-    if (!codec) {
-        const QString fallback = HwDetector::softwareEncoder(m_config.videoCodec);
-        codec = avcodec_find_encoder_by_name(fallback.toUtf8().constData());
-        if (!codec)
-            codec = avcodec_find_encoder(AV_CODEC_ID_H264);
-    }
-    if (!codec) {
-        qCWarning(lcMedia) << "No H.264 encoder available";
+    // Media Foundation exposes hardware and software through one FFmpeg codec.
+    const bool forceGpu = encoderName == QLatin1String("h264_mf_hw");
+    const auto name = forceGpu ? QByteArray("h264_mf") : encoderName.toUtf8();
+    const AVCodec *codec = avcodec_find_encoder_by_name(name.constData());
+    if (!codec)
         return false;
-    }
 
     m_context = avcodec_alloc_context3(codec);
     if (!m_context)
@@ -53,26 +70,36 @@ bool Encoder::openVideo(const QString &encoderName)
     m_context->gop_size = m_config.gopFrames;
     m_context->max_b_frames = 0;
     m_context->bit_rate = m_config.bitrate;
-    m_context->pix_fmt = AV_PIX_FMT_YUV420P;
+    m_context->pix_fmt = forceGpu ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+    if (forceGpu && av_opt_set_int(m_context->priv_data, "hw_encoding", 1, 0) < 0) {
+        close();
+        return false;
+    }
     if (m_config.lowLatency) {
-        av_opt_set(m_context->priv_data, "tune", "zerolatency", 0);
-        av_opt_set(m_context->priv_data, "preset", "veryfast", 0);
+        m_context->flags |= AV_CODEC_FLAG_LOW_DELAY;
+        if (qstrcmp(codec->name, "h264_mf") == 0) {
+            av_opt_set(m_context->priv_data, "scenario", "video_conference", 0);
+            av_opt_set(m_context->priv_data, "rate_control", "cbr", 0);
+        } else if (m_context->priv_data) {
+            av_opt_set(m_context->priv_data, "tune", "zerolatency", 0);
+            av_opt_set(m_context->priv_data, "preset", "veryfast", 0);
+        }
     }
 
     if (avcodec_open2(m_context, codec, nullptr) < 0) {
         close();
         return false;
     }
-    m_encoderName = QString::fromUtf8(codec->name);
+    m_encoderName = encoderName;
     qCInfo(lcMedia) << "Encoder opened" << m_encoderName;
     return true;
 }
 
 bool Encoder::openAudio()
 {
-    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_OPUS);
+    const AVCodec *codec = avcodec_find_encoder_by_name("libopus");
     if (!codec)
-        codec = avcodec_find_encoder_by_name("libopus");
+        codec = avcodec_find_encoder(AV_CODEC_ID_OPUS);
     if (!codec) {
         qCWarning(lcMedia) << "No Opus encoder available";
         return false;
@@ -108,17 +135,69 @@ bool Encoder::openAudio()
         m_context->sample_fmt = codec->sample_fmts[0];
 #endif
     m_context->time_base = {1, m_config.sampleRate};
+    if (codec->capabilities & AV_CODEC_CAP_EXPERIMENTAL) {
+        m_context->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
+        // FFmpeg's native Opus encoder otherwise buffers up to 360 ms.
+        av_opt_set_double(m_context->priv_data, "opus_delay", 20.0, 0);
+    }
 
     if (avcodec_open2(m_context, codec, nullptr) < 0) {
         close();
         return false;
     }
     m_encoderName = QString::fromUtf8(codec->name);
+    m_resampler = std::make_unique<Resampler>();
+    m_resampler->configure(m_config.sampleRate, m_config.channels, m_context->sample_fmt);
+    m_fifo = av_audio_fifo_alloc(m_context->sample_fmt, m_config.channels, qMax(1, frameSize()));
+    if (!m_fifo || !frameSize()) {
+        close();
+        return false;
+    }
     return true;
+}
+
+QList<PacketRef> Encoder::encodeAudio(const AVFrame *samples)
+{
+    // Device callbacks rarely deliver exactly one Opus frame. Retain the tail
+    // between callbacks and timestamp chunks in the encoder's sample clock.
+    QList<PacketRef> packets;
+    auto converted = makeFrame();
+    if (!m_fifo || !converted || !m_resampler->convert(samples, converted.get()))
+        return packets;
+    if (av_audio_fifo_write(m_fifo, reinterpret_cast<void **>(converted->extended_data),
+                            converted->nb_samples) != converted->nb_samples)
+        return packets;
+
+    const int count = frameSize();
+    while (av_audio_fifo_size(m_fifo) >= count) {
+        auto frame = makeFrame();
+        if (!frame)
+            break;
+        frame->format = m_context->sample_fmt;
+        frame->sample_rate = m_context->sample_rate;
+        frame->nb_samples = count;
+        av_channel_layout_default(&frame->ch_layout, m_config.channels);
+        if (av_frame_get_buffer(frame.get(), 0) < 0
+            || av_audio_fifo_read(m_fifo, reinterpret_cast<void **>(frame->extended_data), count) != count)
+            break;
+        frame->pts = m_samples;
+        m_samples += count;
+        if (send(frame.get()) != MediaResult::Ok)
+            continue;
+        for (auto packet = makePacket(); packet && receive(packet.get()) == MediaResult::Ok;
+             packet = makePacket())
+            packets.append(packet);
+    }
+    return packets;
 }
 
 void Encoder::close()
 {
+    if (m_fifo)
+        av_audio_fifo_free(m_fifo);
+    m_fifo = nullptr;
+    m_samples = 0;
+    m_resampler.reset();
     if (m_context) {
         avcodec_free_context(&m_context);
         m_context = nullptr;
@@ -197,7 +276,8 @@ bool Encoder::isOpen() const
 
 bool Encoder::isHardware() const
 {
-    return m_encoderName.contains(QStringLiteral("nvenc"))
+    return m_encoderName == QLatin1String("h264_mf_hw")
+           || m_encoderName.contains(QStringLiteral("nvenc"))
            || m_encoderName.contains(QStringLiteral("qsv"))
            || m_encoderName.contains(QStringLiteral("amf"))
            || m_encoderName.contains(QStringLiteral("vaapi"));

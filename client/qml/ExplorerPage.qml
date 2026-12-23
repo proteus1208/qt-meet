@@ -1,176 +1,72 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import QtMeet
+import "components"
 
-Page {
+SectionPage {
     id: page
-    title: qsTr("Server files")
-
-    Component.onCompleted: {
-        if (Session.loggedIn)
-            Explorer.refresh()
-    }
-
-    FileDialog {
-        id: localFileDialog
+    title: qsTr("Files")
+    subtitle: Explorer.busy ? qsTr("Loading…") : qsTr("Server library   %1").arg(Explorer.currentPath)
+    symbol: "folder"
+    emptyTitle: Explorer.busy ? qsTr("Loading files…") : qsTr("No files here")
+    emptyBody: Explorer.canGoUp ? qsTr("Go up to browse the parent folder.")
+                               : qsTr("Shared files appear here when the server hosts a folder.")
+    model: Explorer.files
+    property FileDialog picker: FileDialog {
+        id: localFile
         title: qsTr("Open local media")
-        fileMode: FileDialog.OpenFile
-        nameFilters: [
-            qsTr("Media (*.mp4 *.mkv *.webm *.mov *.avi *.mp3 *.wav *.flac *.m4a)"),
-            qsTr("All files (*)")
-        ]
-        onAccepted: {
-            page.StackView.view.push(Qt.resolvedUrl("PlayerPage.qml"))
-            Explorer.openMedia(selectedFile)
-        }
+        nameFilters: [qsTr("Media (*.mp4 *.mkv *.webm *.mov *.avi *.mp3 *.wav *.flac *.m4a)"), qsTr("All files (*)")]
+        onAccepted: Explorer.openMedia(selectedFile)
     }
-
-    function formatBytes(n) {
-        const v = Number(n)
-        if (!isFinite(v) || v <= 0)
-            return ""
-        if (v < 1024)
-            return v + " B"
-        if (v < 1024 * 1024)
-            return (v / 1024).toFixed(1) + " KB"
-        return (v / (1024 * 1024)).toFixed(1) + " MB"
-    }
-
-    header: ToolBar {
-        RowLayout {
-            anchors.fill: parent
-            ToolButton {
-                text: qsTr("Back")
-                onClicked: page.StackView.view.pop()
-            }
-            ToolButton {
-                text: qsTr("Up")
-                enabled: Explorer.canGoUp && !Explorer.busy
-                onClicked: Explorer.goUp()
-            }
-            Label {
+    actions: [
+        ActionButton { text: qsTr("Up"); glyph: "back"; enabled: Explorer.canGoUp && !Explorer.busy; onClicked: Explorer.goUp() },
+        ActionButton { glyph: "refresh"; hint: qsTr("Refresh"); enabled: !Explorer.busy; onClicked: Explorer.refresh() },
+        ActionButton { text: qsTr("Open local media"); glyph: "play"; kind: "primary"; onClicked: localFile.open() }
+    ]
+    delegate: ItemDelegate {
+        id: row
+        required property var model
+        required property int index
+        width: ListView.view.width
+        height: 73
+        padding: 16
+        enabled: !Explorer.busy
+        background: Rectangle { color: row.hovered || row.visualFocus ? page.theme.surfaceAlt : page.theme.surface; radius: 12 }
+        contentItem: RowLayout {
+            spacing: 15
+            Glyph { name: row.model.isDir ? "folder" : row.model.isPlayable ? "video" : "file"; color: page.theme.accent; size: 24 }
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: Explorer.currentPath
-                elide: Text.ElideMiddle
-            }
-            BusyIndicator {
-                running: Explorer.busy
-                visible: running
-                Layout.preferredWidth: 24
-                Layout.preferredHeight: 24
-            }
-            ToolButton {
-                text: qsTr("Refresh")
-                enabled: !Explorer.busy
-                onClicked: Explorer.refresh()
-            }
-            ToolButton {
-                text: qsTr("Local…")
-                onClicked: localFileDialog.open()
-            }
-        }
-    }
-
-    ListView {
-        id: fileList
-        anchors.fill: parent
-        clip: true
-        model: Explorer.files
-
-        delegate: ItemDelegate {
-            id: row
-            required property var model
-            required property int index
-            width: ListView.view.width
-            height: 56
-
-            contentItem: RowLayout {
-                spacing: 12
                 Label {
-                    text: model.isDir ? "📁" : (model.isPlayable ? "🎬" : "📄")
-                    font.pixelSize: 18
-                }
-                ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 2
-                    Label {
-                        Layout.fillWidth: true
-                        text: model.name
-                        elide: Text.ElideMiddle
-                        font.bold: model.isDir
-                    }
-                    Label {
-                        visible: !model.isDir
-                        text: (model.mime || "") + (model.size > 0 ? "  ·  " + page.formatBytes(model.size) : "")
-                        opacity: 0.65
-                        font.pixelSize: 11
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
+                    text: row.model.name
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    font.weight: Font.DemiBold
                 }
-                Button {
-                    visible: !model.isDir
-                    text: qsTr("Download")
-                    flat: true
-                    onClicked: Explorer.downloadEntry(index)
-                }
-                Button {
-                    visible: model.isPlayable
-                    text: qsTr("Play")
-                    flat: true
-                    onClicked: {
-                        page.StackView.view.push(Qt.resolvedUrl("PlayerPage.qml"))
-                        Explorer.openEntry(index)
-                    }
+                Label {
+                    visible: !row.model.isDir
+                    text: page.theme.formatBytes(row.model.size) + "   " + row.model.mime
+                    color: page.theme.textMuted
+                    font.pixelSize: 12
                 }
             }
-
-            onClicked: {
-                if (model.isDir)
-                    Explorer.openEntry(index)
+            ActionButton {
+                visible: !row.model.isDir
+                text: qsTr("Download")
+                glyph: "download"
+                kind: "quiet"
+                onClicked: Explorer.downloadEntry(row.index)
+            }
+            ActionButton {
+                visible: row.model.isDir || row.model.isPlayable
+                text: row.model.isDir ? qsTr("Open") : qsTr("Play")
+                glyph: row.model.isDir ? "arrow" : "play"
+                onClicked: Explorer.openEntry(row.index)
             }
         }
-
-        Label {
-            anchors.centerIn: parent
-            visible: fileList.count === 0 && !Explorer.busy
-            width: parent.width * 0.8
-            wrapMode: Text.WordWrap
-            horizontalAlignment: Text.AlignHCenter
-            text: qsTr("No files here.\nOn the server admin window, choose a Hosted folder and Start.")
-            opacity: 0.6
-        }
-    }
-
-    Connections {
-        target: Explorer
-        function onErrorOccurred(message) {
-            errorPopup.text = message
-            errorPopup.open()
-        }
-        function onDownloadStarted(name) {
-            errorPopup.text = qsTr("Downloading “%1”…").arg(name)
-            errorPopup.open()
-        }
-        function onDownloadFinished(localPath) {
-            errorPopup.text = qsTr("Saved to\n%1").arg(localPath)
-            errorPopup.open()
-        }
-    }
-
-    Dialog {
-        id: errorPopup
-        property alias text: errorLabel.text
-        anchors.centerIn: parent
-        title: qsTr("Files")
-        standardButtons: Dialog.Ok
-        width: Math.min(360, page.width - 40)
-        contentItem: Label {
-            id: errorLabel
-            wrapMode: Text.Wrap
-            width: errorPopup.availableWidth
-        }
+        onClicked: Explorer.openEntry(index)
     }
 }

@@ -50,6 +50,9 @@ public:
     bool                hasMoreMessages() const;
     bool                canSend() const;
 
+    Q_INVOKABLE void clearFinished();
+    Q_INVOKABLE void cancelTransfer(const QString &id);
+    Q_INVOKABLE QString nameForUser(qint64 id) const;
     Q_INVOKABLE void searchUsers(const QString &query);
     Q_INVOKABLE void openConversationWith(qint64 userId, const QString &displayName);
     /// Group / meeting chat by conversation id (peer may be 0).
@@ -60,12 +63,17 @@ public:
     Q_INVOKABLE void downloadAttachment(const QString &fileId, const QString &name);
 
 Q_SIGNALS:
+    void errorOccurred(const QString &reason);
+    void historyReady();
+    void downloaded(const QString &path);
     void activeConversationChanged();
     void activePeerPresenceChanged();
     void hasMoreMessagesChanged();
     void incomingMessage(const QString &fromName, const QString &text);
 
 private:
+    void openHistory(ConversationId conversation, const QString &title);
+    void requestHistory(MessageId before);
     void onEvent(const proto::Envelope &envelope);
     void onChatEvent(const proto::ChatEvt &message);
     void onPresence(const proto::PresenceEvt &presence);
@@ -83,6 +91,10 @@ private:
     proto::Presence    m_activePeerPresence = proto::PRESENCE_OFFLINE;
     ConversationId     m_activeConversation = 0;
 
+    QHash<UserId, QString> m_names;
+    QHash<UserId, proto::Presence> m_presence;
+    QHash<ConversationId, QString> m_meetings;
+    quint64 m_historyRequest = 0;
     QTimer            *m_searchDebounce = nullptr;
     QString            m_searchQuery;
     quint64            m_latestSearchSeq = 0;

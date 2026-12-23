@@ -3,17 +3,16 @@
 #include <cstring>
 
 #include <QByteArray>
-#include <QCoreApplication>
-#include <QDir>
-#include <QMutex>
-#include <QMutexLocker>
-#include <QStringList>
+#include <mutex>
 
 #if defined(Q_OS_WIN)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  include <dshow.h>
+#  include <wrl/client.h>
+#  include <QScopeGuard>
 #endif
 
 extern "C" {
@@ -30,30 +29,7 @@ namespace qm {
 
 namespace {
 
-QMutex g_ffmpegInitMutex;
-bool g_ffmpegInitialized = false;
-
 #if defined(Q_OS_WIN)
-void forceLoadAvdeviceDll()
-{
-    // Ensure avdevice-*.dll from the exe folder is loaded (same place as ffmpeg.exe's DLLs).
-    const QString dir = QCoreApplication::applicationDirPath();
-    const QStringList names = QDir(dir).entryList({QStringLiteral("avdevice-*.dll")}, QDir::Files);
-    for (const QString &name : names) {
-        const QString path = QDir(dir).absoluteFilePath(name);
-        HMODULE mod = LoadLibraryW(reinterpret_cast<LPCWSTR>(path.utf16()));
-        if (mod) {
-            using RegisterFn = void (*)();
-            if (auto fn = reinterpret_cast<RegisterFn>(GetProcAddress(mod, "avdevice_register_all"))) {
-                fn();
-                qCInfo(lcMedia) << "Called avdevice_register_all via" << name;
-            }
-        } else {
-            qCWarning(lcMedia) << "LoadLibrary failed for" << path << "err" << GetLastError();
-        }
-    }
-}
-
 const AVInputFormat *findDemuxer(const char *name)
 {
     if (const AVInputFormat *fmt = av_find_input_format(name))
@@ -67,47 +43,17 @@ const AVInputFormat *findDemuxer(const char *name)
     return nullptr;
 }
 
-bool demuxerListed(const char *name)
-{
-    return findDemuxer(name) != nullptr;
-}
 #endif
 
 void ensureFfmpeg()
 {
-    QMutexLocker locker(&g_ffmpegInitMutex);
-    if (g_ffmpegInitialized)
-        return;
-    avformat_network_init();
-#if LIBAVDEVICE_VERSION_INT < AV_VERSION_INT(59, 0, 100)
-    avdevice_register_all();
-#endif
-#if defined(Q_OS_WIN)
-    forceLoadAvdeviceDll();
-    // Touch avdevice so the import lib is definitely loaded before probing.
-    (void)avdevice_version();
-
-    const bool hasGdigrab = demuxerListed("gdigrab");
-    const bool hasDdagrab = demuxerListed("ddagrab");
-    const bool hasDshow = demuxerListed("dshow");
-    QStringList sample;
-    void *opaque = nullptr;
-    const AVInputFormat *fmt = nullptr;
-    while ((fmt = av_demuxer_iterate(&opaque)) && sample.size() < 12) {
-        if (fmt->name)
-            sample << QString::fromLatin1(fmt->name);
-    }
-    qCInfo(lcMedia) << "FFmpeg devices: gdigrab" << hasGdigrab << "ddagrab" << hasDdagrab
-                     << "dshow" << hasDshow
-                     << "avformat" << avformat_version()
-                     << "avdevice" << avdevice_version()
-                     << "demuxers" << sample.join(QLatin1Char(','));
-    if (!hasGdigrab && !hasDdagrab)
-        qCWarning(lcMedia) << "No screen-grab demuxer — put FFMPEG_DIR\\bin\\av*.dll next to"
-                              << QCoreApplication::applicationFilePath()
-                              << "(same folder as the .exe, not the parent folder)";
-#endif
-    g_ffmpegInitialized = true;
+    static std::once_flag init;
+    std::call_once(init, [] {
+        avformat_network_init();
+        // Register the linked libavdevice once. Loading every matching DLL in
+        // the executable folder can register devices against the wrong ABI.
+        avdevice_register_all();
+    });
 }
 
 SourceKind kindFromUrl(const QString &location)
@@ -350,62 +296,84 @@ int MediaSource::interruptCallback(void *opaque)
 namespace {
 
 #if defined(Q_OS_WIN)
-bool dshowLooksLikeAudio(const QString &name, const QString &desc)
-{
-    const QString hay = (name + QLatin1Char(' ') + desc).toLower();
-    return hay.contains(QStringLiteral("microphone")) || hay.contains(QStringLiteral("mic "))
-           || hay.contains(QStringLiteral("headset")) || hay.contains(QStringLiteral("line in"))
-           || hay.contains(QStringLiteral("stereo mix")) || hay.contains(QStringLiteral("wave "))
-           || hay.startsWith(QStringLiteral("audio="));
-}
-#endif
-
 QList<SourceSpec> listDshowDevices(SourceKind kind)
 {
+    using Microsoft::WRL::ComPtr;
     QList<SourceSpec> out;
-#if defined(Q_OS_WIN)
-    const AVInputFormat *fmt = av_find_input_format("dshow");
-    if (!fmt)
+    if (!av_find_input_format("dshow"))
         return out;
 
-    AVDeviceInfoList *list = nullptr;
-    if (avdevice_list_input_sources(fmt, nullptr, nullptr, &list) < 0 || !list)
+    // FFmpeg scans both categories on every query and logs an error for an
+    // empty category. DirectShow distinguishes "no devices" from real errors.
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) {
+        qCWarning(lcMedia) << "COM initialization for capture devices failed" << Qt::hex << init;
         return out;
+    }
+    const auto releaseCom = qScopeGuard([init] {
+        if (SUCCEEDED(init))
+            CoUninitialize();
+    });
 
-    for (int i = 0; i < list->nb_devices; ++i) {
-        const AVDeviceInfo *dev = list->devices[i];
-        if (!dev || !dev->device_name)
-            continue;
-        const QString raw = QString::fromUtf8(dev->device_name);
-        const QString desc = QString::fromUtf8(dev->device_description ? dev->device_description
-                                                                        : dev->device_name);
-        const bool audioish = dshowLooksLikeAudio(raw, desc);
-        if (kind == SourceKind::Camera && audioish)
-            continue;
-        if (kind == SourceKind::Microphone && !audioish)
-            continue;
+    ComPtr<ICreateDevEnum> devices;
+    HRESULT hr = CoCreateInstance(CLSID_SystemDeviceEnum, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_ICreateDevEnum, reinterpret_cast<void **>(devices.GetAddressOf()));
+    if (FAILED(hr)) {
+        qCWarning(lcMedia) << "DirectShow device enumerator unavailable" << Qt::hex << hr;
+        return out;
+    }
 
+    const bool audio = kind == SourceKind::Microphone;
+    const auto &category = audio ? CLSID_AudioInputDeviceCategory : CLSID_VideoInputDeviceCategory;
+    ComPtr<IEnumMoniker> entries;
+    hr = devices->CreateClassEnumerator(category, entries.GetAddressOf(), 0);
+    if (hr == S_FALSE)
+        return out;
+    if (FAILED(hr) || !entries) {
+        qCWarning(lcMedia) << "Cannot list DirectShow inputs" << (audio ? "audio" : "video")
+                           << Qt::hex << hr;
+        return out;
+    }
+
+    ComPtr<IBindCtx> context;
+    CreateBindCtx(0, context.GetAddressOf());
+    ComPtr<IMoniker> item;
+    while ((hr = entries->Next(1, item.ReleaseAndGetAddressOf(), nullptr)) == S_OK) {
+        QString label;
+        ComPtr<IPropertyBag> bag;
+        if (SUCCEEDED(item->BindToStorage(context.Get(), nullptr, IID_IPropertyBag,
+                                         reinterpret_cast<void **>(bag.GetAddressOf())))) {
+            VARIANT value;
+            VariantInit(&value);
+            if (SUCCEEDED(bag->Read(L"FriendlyName", &value, nullptr)) && value.vt == VT_BSTR)
+                label = QString::fromWCharArray(value.bstrVal);
+            VariantClear(&value);
+        }
+
+        // FFmpeg's alternative device names use underscores in place of
+        // colons. These IDs distinguish devices with identical friendly names.
+        QString id;
+        LPOLESTR moniker = nullptr;
+        if (context && SUCCEEDED(item->GetDisplayName(context.Get(), nullptr, &moniker))) {
+            id = QString::fromWCharArray(moniker).replace(':', '_');
+            CoTaskMemFree(moniker);
+        }
+        if (id.isEmpty())
+            id = label;
+        if (id.isEmpty())
+            continue;
         SourceSpec spec;
         spec.kind = kind;
         spec.format = QStringLiteral("dshow");
-        if (kind == SourceKind::Microphone) {
-            spec.location = raw.startsWith(QStringLiteral("audio="))
-                                ? raw
-                                : (QStringLiteral("audio=") + raw);
-        } else {
-            spec.location = raw.startsWith(QStringLiteral("video="))
-                                ? raw
-                                : (QStringLiteral("video=") + raw);
-        }
-        spec.displayName = desc;
+        spec.location = (audio ? QStringLiteral("audio=") : QStringLiteral("video=")) + id;
+        spec.displayName = label.isEmpty() ? id : label;
         out.append(spec);
     }
-    avdevice_free_list_devices(&list);
-#else
-    Q_UNUSED(kind)
-#endif
+    if (FAILED(hr))
+        qCWarning(lcMedia) << "DirectShow enumeration interrupted" << Qt::hex << hr;
     return out;
 }
+#endif
 
 } // namespace
 
@@ -551,8 +519,7 @@ SourceSpec MediaSource::defaultScreen()
         screen.format = QStringLiteral("ddagrab");
         screen.location = QStringLiteral("0");
     } else {
-        screen.format = QStringLiteral("gdigrab");
-        screen.location = QStringLiteral("desktop");
+        return {};
     }
     screen.options.insert(QStringLiteral("framerate"), QStringLiteral("15"));
 #elif defined(Q_OS_LINUX)
@@ -566,8 +533,9 @@ SourceSpec MediaSource::defaultScreen()
     return screen;
 }
 
-QList<SourceSpec> MediaSource::enumerateSystemAudio()
+QList<SourceSpec> MediaSource::enumerateSystemAudio(const QList<SourceSpec> &inputs)
 {
+    Q_UNUSED(inputs)
     ensureFfmpeg();
     QList<SourceSpec> out;
 #if defined(Q_OS_LINUX)
@@ -615,8 +583,7 @@ QList<SourceSpec> MediaSource::enumerateSystemAudio()
     }
 
     // Classic loopback / virtual-cable dshow devices (Stereo Mix, VB-Cable, etc.).
-    const QList<SourceSpec> mics = enumerateMicrophones();
-    for (const SourceSpec &mic : mics) {
+    for (const SourceSpec &mic : inputs) {
         const QString hay = (mic.displayName + QLatin1Char(' ') + mic.location).toLower();
         if (hay.contains(QStringLiteral("stereo mix")) || hay.contains(QStringLiteral("wave out"))
             || hay.contains(QStringLiteral("what u hear")) || hay.contains(QStringLiteral("loopback"))
@@ -628,31 +595,16 @@ QList<SourceSpec> MediaSource::enumerateSystemAudio()
         }
     }
 
-    // Always expose at least one system-audio choice so the mic menu matches Meet-style UX.
-    if (out.isEmpty()) {
-        SourceSpec fallback;
-        fallback.kind = SourceKind::Microphone;
-        if (findDemuxer("wasapi")) {
-            fallback.format = QStringLiteral("wasapi");
-            fallback.location = QStringLiteral("default");
-            fallback.options.insert(QStringLiteral("loopback"), QStringLiteral("1"));
-        } else {
-            fallback.format = QStringLiteral("dshow");
-            fallback.location = QStringLiteral("audio=Stereo Mix");
-        }
-        fallback.displayName = QStringLiteral("System — Speakers (loopback)");
-        out.append(fallback);
-    }
 #endif
     return out;
 }
 
 SourceSpec MediaSource::defaultSystemAudio()
 {
-    const QList<SourceSpec> list = enumerateSystemAudio();
+    const QList<SourceSpec> list = enumerateSystemAudio(enumerateMicrophones());
     if (!list.isEmpty())
         return list.first();
-    return defaultMicrophone();
+    return {};
 }
 
 } // namespace qm

@@ -8,6 +8,8 @@ Rectangle {
 
     property string displayName
     property bool audioOn: true
+    property bool videoOn: true
+    property double seed: 0
     property bool speaking: false
     property bool isLocal: false
     property bool screenShare: false
@@ -31,26 +33,19 @@ Rectangle {
 
     VideoOutput {
         id: output
+        visible: tile.videoOn && sourceRect.width > 0
         anchors.fill: parent
         anchors.margins: 1
         // Keep correct frame ratio (letterbox/pillarbox); do not crop ultrawide screens.
         fillMode: VideoOutput.PreserveAspectFit
     }
 
-    Rectangle {
-        anchors.fill: parent
-        visible: !output.videoSink || output.sourceRect.width === 0
-        color: theme.surface
-        opacity: 0.35
-    }
-
-    Label {
+    Avatar {
+        visible: !output.visible
         anchors.centerIn: parent
-        visible: output.sourceRect.width === 0
-        text: tile.displayName.length ? tile.displayName.charAt(0).toUpperCase() : "?"
-        color: theme.textMuted
-        font.pixelSize: Math.max(28, Math.min(tile.width, tile.height) * 0.22)
-        font.bold: true
+        size: Math.min(120, Math.round(Math.min(tile.width, tile.height) * 0.41))
+        name: tile.displayName
+        seed: tile.seed % 10000
     }
 
     Rectangle {
@@ -76,6 +71,9 @@ Rectangle {
                     return qsTr("%1 · screen").arg(tile.displayName)
                 return tile.displayName
             }
+            width: Math.min(implicitWidth, Math.max(0, tile.width - 78))
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
             color: theme.text
             font.pixelSize: 13
             font.bold: true

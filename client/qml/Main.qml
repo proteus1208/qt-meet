@@ -5,21 +5,35 @@ import "theme"
 
 ApplicationWindow {
     id: window
-    width: 1280
+    width: 1240
     height: 800
-    minimumWidth: 960
-    minimumHeight: 640
+    minimumWidth: 900
+    minimumHeight: 620
     visible: true
     title: qsTr("QtMeet")
     color: theme.bg
-
     readonly property Theme theme: Theme {}
+    font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
+    font.pixelSize: 14
+    palette.window: theme.bg
+    palette.windowText: theme.text
+    palette.text: theme.text
+    palette.base: theme.surface
+    palette.button: theme.surfaceAlt
+    palette.buttonText: theme.text
+    palette.highlight: theme.primary
+    palette.highlightedText: "white"
+    palette.placeholderText: theme.textDim
 
-    Component.onCompleted: Shell.attachWindow(window)
-
-    StackView {
-        id: stack
+    Loader {
         anchors.fill: parent
-        initialItem: LoginPage {}
+        sourceComponent: Session.loggedIn ? workspace : login
+    }
+    Component { id: login; LoginPage {} }
+    Component {
+        id: workspace
+        StackView {
+            initialItem: HomePage {}
+        }
     }
 }

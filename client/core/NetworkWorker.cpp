@@ -42,8 +42,12 @@ void NetworkWorker::connectTo(const QString &host, quint16 port)
 
 void NetworkWorker::disconnectHost()
 {
-    if (m_socket)
+    if (m_socket) {
+        m_socket->disconnect(this);
         m_socket->disconnectFromHost();
+        m_socket->deleteLater();
+        m_socket = nullptr;
+    }
 }
 
 void NetworkWorker::sendFrame(const QByteArray &frame)

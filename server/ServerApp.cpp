@@ -91,9 +91,8 @@ bool ServerApp::start()
             QStringLiteral(
                 "HTTP media server did not start on port %1. "
                 "Video/audio playback and attachment downloads will fail. "
-                "Install the Qt HTTP Server module and rebuild, or free the port.")
+                "Check the bind address and whether another program is using this port.")
                 .arg(m_settings.httpPort);
-        qCWarning(lcApp) << msg;
         Q_EMIT errorOccurred(msg);
     }
 
@@ -277,6 +276,10 @@ void ServerApp::buildComponents()
     m_folders->setRoot(m_settings.hostedFolder);
 
     RtcConfig rtc;
+    const auto &bind = m_settings.bindAddress;
+    if (!bind.isNull() && bind != QHostAddress::Any && bind != QHostAddress::AnyIPv4
+        && bind != QHostAddress::AnyIPv6)
+        rtc.bindAddress = bind.toString();
     rtc.portRangeBegin = m_settings.rtcPortMin;
     rtc.portRangeEnd = m_settings.rtcPortMax;
     m_sfu = std::make_unique<Sfu>(rtc);

@@ -1,6 +1,8 @@
 #include "FileTransfer.h"
 
 #include <QCryptographicHash>
+#include <QtConcurrentRun>
+#include <atomic>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -10,6 +12,8 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QStandardPaths>
+#include <QTemporaryFile>
+#include <QPointer>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -41,8 +45,11 @@ struct FileTransfer::Transfer
     ConversationId conversation = 0;
     UserId toUser = 0;
     bool upload = true;
-    bool cancelled = false;
+    std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
+    ~Transfer() { cancelled->store(true); }
     std::unique_ptr<QFile> file;
+    std::unique_ptr<QTemporaryFile> download;
+    QPointer<QNetworkReply> reply;
 };
 
 FileTransfer::FileTransfer(NetworkClient *network, TransferModel *model, QObject *parent)
@@ -61,6 +68,12 @@ FileTransfer::~FileTransfer()
 
 void FileTransfer::setHttpAccess(const QString &baseUrl, const QString &token)
 {
+    if (token != m_token) {
+        const auto ids = m_transfers.keys();
+        for (const QString &id : ids)
+            cancel(id);
+        m_model->removeFinished();
+    }
     m_baseUrl = baseUrl;
     m_token = token;
 }
@@ -89,19 +102,45 @@ QString FileTransfer::upload(const QString &localPath, ConversationId conversati
         return {};
     }
 
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    if (!hash.addData(transfer->file.get())) {
-        delete transfer;
-        Q_EMIT failed({}, QStringLiteral("Cannot hash file"));
-        return {};
-    }
-    transfer->sha256 = QString::fromLatin1(hash.result().toHex());
-    transfer->file->seek(0);
+    const auto id = transfer->transferId;
+    const auto path = transfer->localPath;
+    const auto cancelled = transfer->cancelled;
+    m_transfers.insert(id, transfer);
+    m_model->add(id, transfer->name, transfer->size, true);
+    m_model->setState(id, TransferModel::State::Queued);
 
-    m_transfers.insert(transfer->transferId, transfer);
-    m_model->add(transfer->transferId, transfer->name, transfer->size, true);
-    startUpload(transfer);
-    return transfer->transferId;
+    // Hash away from the GUI thread so audio and quality reports keep
+    // flowing while a large attachment is being prepared.
+    auto *watcher = new QFutureWatcher<QByteArray>(this);
+    connect(watcher, &QFutureWatcher<QByteArray>::finished, this, [this, id, watcher] {
+        watcher->deleteLater();
+        auto *active = m_transfers.value(id);
+        if (!active)
+            return;
+        const auto digest = watcher->result();
+        if (digest.isEmpty() || quint64(active->file->size()) != active->size) {
+            fail(active, tr("Could not read the file or it changed during preparation."));
+            return;
+        }
+        active->sha256 = QString::fromLatin1(digest);
+        startUpload(active);
+    });
+    watcher->setFuture(QtConcurrent::run([path, cancelled]() -> QByteArray {
+        QFile source(path);
+        if (!source.open(QIODevice::ReadOnly))
+            return {};
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        while (!source.atEnd()) {
+            if (cancelled->load())
+                return {};
+            const QByteArray data = source.read(kChunkSize);
+            if (data.isEmpty())
+                return {};
+            hash.addData(data);
+        }
+        return hash.result().toHex();
+    }));
+    return id;
 }
 
 QString FileTransfer::download(const QString &fileId, const QString &name, const QString &destinationDir)
@@ -140,22 +179,44 @@ QString FileTransfer::downloadUrl(const QUrl &url, const QString &name, const QS
             fileName = QStringLiteral("download.bin");
     }
 
+    // Only publish a complete file, under a single name inside the selected folder.
+    fileName = fileName.replace(QLatin1Char('\\'), QLatin1Char('/')).section(QLatin1Char('/'), -1);
+    fileName.replace(QLatin1Char(':'), QLatin1Char('_'));
+    if (fileName.isEmpty() || fileName == "." || fileName == "..")
+        fileName = QStringLiteral("download.bin");
+    auto temp = std::make_unique<QTemporaryFile>(QDir(dir).filePath(".qtmeet-XXXXXX"));
+    if (!temp->open()) {
+        Q_EMIT failed({}, tr("Cannot write to the Downloads folder."));
+        return {};
+    }
     auto *transfer = new Transfer;
+    transfer->download = std::move(temp);
     transfer->transferId = Ids::uuid();
     transfer->name = fileName;
-    transfer->localPath = QDir(dir).filePath(transfer->name);
+    transfer->localPath = QDir(dir).filePath(fileName);
     transfer->upload = false;
     m_transfers.insert(transfer->transferId, transfer);
     m_model->add(transfer->transferId, transfer->name, 0, false);
 
     QNetworkRequest request(url);
     QNetworkReply *reply = m_http->get(request);
+    transfer->reply = reply;
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply, id = transfer->transferId] {
+        auto *t = m_transfers.value(id);
+        if (!t)
+            return;
+        const auto chunk = reply->readAll();
+        if (t->download->write(chunk) != chunk.size()) {
+            fail(t, tr("Cannot save the download."));
+            reply->abort();
+        }
+    });
     connect(reply, &QNetworkReply::downloadProgress, this,
             [this, id = transfer->transferId](qint64 received, qint64 total) {
                 if (auto *t = m_transfers.value(id)) {
                     t->done = quint64(received);
                     t->size = total > 0 ? quint64(total) : t->size;
-                    m_model->updateProgress(id, t->done);
+                    m_model->updateProgress(id, t->done, t->size);
                     Q_EMIT progress(id, t->done, t->size);
                 }
             });
@@ -168,16 +229,28 @@ QString FileTransfer::downloadUrl(const QUrl &url, const QString &name, const QS
             fail(transfer, reply->errorString());
             return;
         }
-        QFile out(transfer->localPath);
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)
-            || out.write(reply->readAll()) < 0) {
-            fail(transfer, QStringLiteral("Cannot write download"));
+        const auto length = reply->header(QNetworkRequest::ContentLengthHeader);
+        if (length.isValid() && reply->rawHeader("Content-Encoding").isEmpty()
+            && transfer->download->size() != length.toLongLong()) {
+            fail(transfer, tr("The download was interrupted."));
             return;
         }
-        out.close();
+        const QFileInfo target(transfer->localPath);
+        const QString suffix = target.suffix().isEmpty() ? QString() : "." + target.suffix();
+        for (int n = 1; QFileInfo::exists(transfer->localPath); ++n) {
+            transfer->localPath = target.dir().filePath(target.completeBaseName()
+                + QStringLiteral(" (%1)").arg(n) + suffix);
+        }
+        const quint64 bytes = quint64(transfer->download->size());
+        if (!transfer->download->flush() || !transfer->download->rename(transfer->localPath)) {
+            fail(transfer, tr("Cannot save the download."));
+            return;
+        }
+        transfer->download->setAutoRemove(false);
+        m_transfers.remove(id);
+        m_model->updateProgress(id, bytes, bytes);
         m_model->setState(id, TransferModel::State::Finished, transfer->localPath);
         Q_EMIT downloaded(id, transfer->localPath);
-        m_transfers.remove(id);
         delete transfer;
     });
 
@@ -189,7 +262,8 @@ void FileTransfer::cancel(const QString &transferId)
     Transfer *transfer = m_transfers.take(transferId);
     if (!transfer)
         return;
-    transfer->cancelled = true;
+    if (transfer->reply)
+        transfer->reply->abort();
     m_model->setState(transferId, TransferModel::State::Cancelled);
     delete transfer;
 }
@@ -200,9 +274,23 @@ void FileTransfer::fail(Transfer *transfer, const QString &reason)
         return;
     const QString id = transfer->transferId;
     qCWarning(lcNet) << "Transfer" << id << "failed:" << reason;
+    m_transfers.remove(id);
     m_model->setState(id, TransferModel::State::Failed);
     Q_EMIT failed(id, reason);
+    delete transfer;
+}
+
+void FileTransfer::finishUpload(Transfer *transfer)
+{
+    const QString id = transfer->transferId;
     m_transfers.remove(id);
+    m_model->setState(id, TransferModel::State::Finished);
+    proto::ChatAttachment attachment;
+    attachment.set_file_id(transfer->fileId.toStdString());
+    attachment.set_name(transfer->name.toStdString());
+    attachment.set_size(transfer->size);
+    attachment.set_mime(transfer->mime.toStdString());
+    Q_EMIT uploaded(id, attachment, transfer->conversation, transfer->toUser);
     delete transfer;
 }
 
@@ -223,7 +311,7 @@ void FileTransfer::startUpload(Transfer *transfer)
             [this, watcher, id = transfer->transferId] {
                 watcher->deleteLater();
                 Transfer *transfer = m_transfers.value(id);
-                if (!transfer || transfer->cancelled)
+                if (!transfer)
                     return;
                 proto::Envelope reply;
                 try {
@@ -238,17 +326,7 @@ void FileTransfer::startUpload(Transfer *transfer)
                 }
                 if (reply.has_file_done() && reply.file_done().ok()) {
                     transfer->fileId = QString::fromStdString(reply.file_done().file_id());
-                    transfer->done = transfer->size;
-                    m_model->updateProgress(id, transfer->done);
-                    m_model->setState(id, TransferModel::State::Finished);
-                    proto::ChatAttachment att;
-                    att.set_file_id(transfer->fileId.toStdString());
-                    att.set_name(transfer->name.toStdString());
-                    att.set_size(transfer->size);
-                    att.set_mime(transfer->mime.toStdString());
-                    Q_EMIT uploaded(id, att);
-                    m_transfers.remove(id);
-                    delete transfer;
+                    finishUpload(transfer);
                     return;
                 }
                 if (!reply.has_file_accept()) {
@@ -269,14 +347,14 @@ void FileTransfer::startUpload(Transfer *transfer)
                     // Dedup: FileDone arrives as a separate event.
                     return;
                 }
-                sendNextChunks(transfer);
+                sendNextChunks(m_transfers.value(id));
             });
     watcher->setFuture(m_network->request(env, 30000));
 }
 
 void FileTransfer::sendNextChunks(Transfer *transfer)
 {
-    if (!transfer || transfer->cancelled || transfer->done >= transfer->size)
+    if (!transfer || transfer->done >= transfer->size)
         return;
 
     const quint64 remaining = transfer->size - transfer->done;
@@ -298,7 +376,7 @@ void FileTransfer::sendNextChunks(Transfer *transfer)
     connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, id] {
         watcher->deleteLater();
         Transfer *transfer = m_transfers.value(id);
-        if (!transfer || transfer->cancelled)
+        if (!transfer)
             return;
         proto::Envelope reply;
         try {
@@ -315,7 +393,7 @@ void FileTransfer::sendNextChunks(Transfer *transfer)
             transfer->done = reply.file_ack().received();
             m_model->updateProgress(id, transfer->done);
             Q_EMIT progress(id, transfer->done, transfer->size);
-            sendNextChunks(transfer);
+            sendNextChunks(m_transfers.value(id));
             return;
         }
         if (reply.has_file_done()) {
@@ -324,17 +402,7 @@ void FileTransfer::sendNextChunks(Transfer *transfer)
                 return;
             }
             transfer->fileId = QString::fromStdString(reply.file_done().file_id());
-            transfer->done = transfer->size;
-            m_model->updateProgress(id, transfer->done);
-            m_model->setState(id, TransferModel::State::Finished);
-            proto::ChatAttachment att;
-            att.set_file_id(transfer->fileId.toStdString());
-            att.set_name(transfer->name.toStdString());
-            att.set_size(transfer->size);
-            att.set_mime(transfer->mime.toStdString());
-            Q_EMIT uploaded(id, att);
-            m_transfers.remove(id);
-            delete transfer;
+            finishUpload(transfer);
             return;
         }
         fail(transfer, QStringLiteral("Unexpected chunk reply"));
@@ -358,17 +426,7 @@ void FileTransfer::onEvent(const proto::Envelope &envelope)
     }
 
     transfer->fileId = QString::fromStdString(envelope.file_done().file_id());
-    transfer->done = transfer->size;
-    m_model->updateProgress(id, transfer->done);
-    m_model->setState(id, TransferModel::State::Finished);
-    proto::ChatAttachment att;
-    att.set_file_id(transfer->fileId.toStdString());
-    att.set_name(transfer->name.toStdString());
-    att.set_size(transfer->size);
-    att.set_mime(transfer->mime.toStdString());
-    Q_EMIT uploaded(id, att);
-    m_transfers.remove(id);
-    delete transfer;
+    finishUpload(transfer);
 }
 
 } // namespace qm

@@ -25,6 +25,8 @@ public:
     qint64 bufferedUs() const;
     qint64 freeBytes() const;
 
+    int sampleRate() const { return m_sampleRate; }
+    int channels() const { return m_channels; }
     void  setVolume(qreal volume);
     qreal volume() const;
     void  suspend();

@@ -42,6 +42,7 @@ void ClientApp::registerQml()
 
 void ClientApp::start()
 {
+    m_monitor->start();
     m_network->start();
 }
 

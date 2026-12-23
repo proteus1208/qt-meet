@@ -149,6 +149,17 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
     me->set_display_name(user->displayName.toStdString());
     me->set_presence(proto::PRESENCE_ONLINE);
 
+    for (const auto &row : m_storage->recentChats(user->id).result()) {
+        auto *chat = res->add_recent_chats();
+        chat->mutable_peer()->set_id(row.peer);
+        chat->mutable_peer()->set_display_name(row.name.toStdString());
+        chat->mutable_peer()->set_presence(m_sessions->isOnline(row.peer)
+            ? proto::PRESENCE_ONLINE : proto::PRESENCE_OFFLINE);
+        auto *last = chat->mutable_last_message();
+        last->set_conversation_id(row.conversation);
+        last->set_text(row.preview.toStdString());
+        last->set_timestamp_ms(row.timestampMs);
+    }
     m_sessions->sendToConn(context.conn, reply);
 
     proto::Envelope evt = EnvelopeFactory::event();

@@ -19,9 +19,6 @@ Resampler::~Resampler()
 
 void Resampler::configure(int dstSampleRate, int dstChannels, int dstSampleFormat)
 {
-    m_dstRate = dstSampleRate;
-    m_dstChannels = dstChannels;
-    m_dstFormat = dstSampleFormat;
     reset();
     m_dstRate = dstSampleRate;
     m_dstChannels = dstChannels;
@@ -32,8 +29,13 @@ bool Resampler::ensureContext(const AVFrame *src)
 {
     if (!src || m_dstFormat < 0)
         return false;
-    if (m_context)
+    if (m_context && m_srcRate == src->sample_rate && m_srcFormat == src->format
+        && m_srcChannels == src->ch_layout.nb_channels)
         return true;
+    reset();
+    m_srcRate = src->sample_rate;
+    m_srcChannels = src->ch_layout.nb_channels;
+    m_srcFormat = src->format;
 
 #if LIBAVUTIL_VERSION_MAJOR >= 57
     AVChannelLayout outLayout;

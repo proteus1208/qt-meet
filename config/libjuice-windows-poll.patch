@@ -1,0 +1,18 @@
+diff --git a/src/conn_poll.c b/src/conn_poll.c
+index a8462c0..d2bebdd 100644
+--- a/src/conn_poll.c
++++ b/src/conn_poll.c
+@@ -298,2 +298,8 @@ int conn_poll_run(conn_registry_t *registry) {
+ 
++#ifdef _WIN32
++		// Some Windows network stacks drop the loopback wakeup. Recheck the
++		// ICE timers instead of sleeping for the entire idle timeout.
++		if (timediff > 100)
++			timediff = 100;
++#endif
+ 		JLOG_VERBOSE("Entering poll on %d sockets for %d ms", count, (int)timediff);
+@@ -381,3 +387,3 @@ int conn_poll_interrupt(juice_agent_t *agent) {
+ #ifdef _WIN32
+-	if (udp_sendto_self(registry_impl->interrupt_sock, &dummy, 0) < 0) {
++	if (udp_sendto_self(registry_impl->interrupt_sock, &dummy, sizeof(dummy)) < 0) {
+ 		if (sockerrno != SEAGAIN && sockerrno != SEWOULDBLOCK) {

@@ -152,6 +152,7 @@ void HttpMediaServer::onNewConnection()
         if (!socket)
             continue;
         socket->setParent(this);
+        socket->setReadBufferSize(kHeaderLimit + 4);
         connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
             handleClient(socket);
         });
@@ -183,14 +184,15 @@ void HttpMediaServer::handleClient(QTcpSocket *socket)
     }
 
     if (req.path == QLatin1String("/hosted")) {
-        serveHosted(socket, req.query.queryItemValue(QStringLiteral("path")), req);
+        serveHosted(socket, req.query.queryItemValue(QStringLiteral("path"), QUrl::FullyDecoded), req);
     } else if (req.path.startsWith(QLatin1String("/files/"))) {
         const QString fileId = req.path.mid(QStringLiteral("/files/").size());
         serveBlob(socket, QUrl::fromPercentEncoding(fileId.toUtf8()), req);
     } else {
         writeStatus(socket, 404, statusReason(404));
     }
-    socket->disconnectFromHost();
+    if (!socket->property("qm_streaming").toBool())
+        socket->disconnectFromHost();
 }
 
 bool HttpMediaServer::readRequest(QTcpSocket *socket, HttpRequest *out)
@@ -378,13 +380,13 @@ void HttpMediaServer::serveBlob(QTcpSocket *socket, const QString &fileId, const
 void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolutePath,
                                      const HttpRequest &request)
 {
-    QFile file(absolutePath);
-    if (!file.open(QIODevice::ReadOnly)) {
+    auto *file = new QFile(absolutePath, socket);
+    if (!file->open(QIODevice::ReadOnly)) {
         writeStatus(socket, 404, statusReason(404));
         return;
     }
 
-    const qint64 size = file.size();
+    const qint64 size = file->size();
     const QByteArray mime = QMimeDatabase().mimeTypeForFile(absolutePath).name().toUtf8();
     if (size <= 0) {
         writeResponse(socket, 200, statusReason(200), mime, QByteArray());
@@ -395,6 +397,12 @@ void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolute
     qint64 to = size - 1;
     const QByteArray rangeHeader = request.headers.value(QByteArrayLiteral("range"));
     const bool partial = parseRange(rangeHeader, size, from, to);
+    if (!partial) {
+        from = 0;
+        to = size - 1;
+    } else {
+        to = qMin(to, size - 1);
+    }
 
     if (partial && (from < 0 || to < from || to >= size)) {
         QList<QPair<QByteArray, QByteArray>> headers;
@@ -405,15 +413,12 @@ void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolute
         return;
     }
 
-    if (!file.seek(from)) {
+    if (!file->seek(from)) {
         writeStatus(socket, 500, statusReason(500));
         return;
     }
 
     const qint64 length = to - from + 1;
-    const QByteArray data = (request.method == QLatin1String("HEAD"))
-                                ? QByteArray()
-                                : file.read(length);
 
     QList<QPair<QByteArray, QByteArray>> headers;
     headers.append({QByteArrayLiteral("Accept-Ranges"), QByteArrayLiteral("bytes")});
@@ -436,7 +441,7 @@ void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolute
     msg += mime.isEmpty() ? QByteArrayLiteral("application/octet-stream") : mime;
     msg += "\r\n";
     msg += "Content-Length: ";
-    msg += QByteArray::number(request.method == QLatin1String("HEAD") ? length : data.size());
+    msg += QByteArray::number(length);
     msg += "\r\n";
     for (const auto &h : headers) {
         msg += h.first;
@@ -446,9 +451,27 @@ void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolute
     }
     msg += "\r\n";
     socket->write(msg);
-    if (!data.isEmpty())
-        socket->write(data);
-    socket->flush();
+    if (request.method == QLatin1String("HEAD"))
+        return;
+
+    // A slow reader should only queue a bounded amount of data. Yield to
+    // signaling, RTP and other clients as the TCP socket drains.
+    socket->setProperty("qm_streaming", true);
+    const auto pump = [socket, file, to] {
+        if (socket->state() != QAbstractSocket::ConnectedState)
+            return;
+        while (file->pos() <= to && socket->bytesToWrite() < 256 * 1024) {
+            const QByteArray chunk = file->read(qMin<qint64>(64 * 1024, to - file->pos() + 1));
+            if (chunk.isEmpty() || socket->write(chunk) != chunk.size()) {
+                socket->abort();
+                return;
+            }
+        }
+        if (file->pos() > to)
+            socket->disconnectFromHost();
+    };
+    connect(socket, &QTcpSocket::bytesWritten, socket, pump);
+    pump();
 }
 
 bool HttpMediaServer::parseRange(const QByteArray &header, qint64 size, qint64 &from, qint64 &to)

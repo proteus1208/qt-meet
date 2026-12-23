@@ -22,12 +22,16 @@ HEADERS += \
     Muxer.h \
     PacketSink.h \
     Resampler.h \
+    VideoBudget.h \
+    VideoReceiver.h \
+    VideoSender.h \
     Scaler.h
 
 SOURCES += \
     AudioOutput.cpp \
     BandwidthProfile.cpp \
     CaptureSource.cpp \
+    CodecProbe.cpp \
     Decoder.cpp \
     Encoder.cpp \
     FrameConverter.cpp \
@@ -38,4 +42,6 @@ SOURCES += \
     MediaTypes.cpp \
     Muxer.cpp \
     Resampler.cpp \
+    VideoReceiver.cpp \
+    VideoSender.cpp \
     Scaler.cpp

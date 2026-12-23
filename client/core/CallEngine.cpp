@@ -17,10 +17,11 @@
 #include "media/CaptureSource.h"
 #include "media/Decoder.h"
 #include "media/Encoder.h"
-#include "media/FrameConverter.h"
+#include "media/VideoReceiver.h"
+#include "media/HwDetector.h"
 #include "media/MediaSource.h"
 #include "media/Resampler.h"
-#include "media/Scaler.h"
+#include "media/VideoSender.h"
 #include "rtc/AudioProcessor.h"
 #include "rtc/JitterBuffer.h"
 #include "rtc/RtcPeer.h"
@@ -41,10 +42,14 @@ namespace qm {
 struct CallEngine::RemoteStream
 {
     UserId                           user = 0;
+    quint32                          ssrc = 0;
     proto::MediaKind                 kind = proto::MEDIA_AUDIO;
     std::unique_ptr<JitterBuffer>    jitter;
     std::unique_ptr<RtpDepacketizer> depacketizer;
     std::unique_ptr<Decoder>         decoder;
+    Resampler                        resampler;
+    QByteArray                       pcm;
+    std::unique_ptr<VideoReceiver>   video;
 };
 
 CallEngine::CallEngine(NetworkClient *network, ResourceMonitor *monitor, const RtcConfig &config,
@@ -54,12 +59,17 @@ CallEngine::CallEngine(NetworkClient *network, ResourceMonitor *monitor, const R
     , m_monitor(monitor)
     , m_config(config)
 {
+    m_reception.setAutomatic(false);
+    m_qualityTimer.setInterval(1000);
+    m_qualityTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_qualityTimer, &QTimer::timeout, this, &CallEngine::updateQuality);
+    m_mixTimer.setInterval(10);
+    m_mixTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_mixTimer, &QTimer::timeout, this, &CallEngine::mixAndPlayAudio);
     m_camera = MediaSource::defaultCamera();
     m_microphone = MediaSource::defaultMicrophone();
     m_screen = MediaSource::defaultScreen();
     m_profile = BandwidthProfile::fromTier(1);
-    m_scaler = std::make_unique<Scaler>();
-    m_audioResampler = std::make_unique<Resampler>();
 }
 
 CallEngine::~CallEngine()
@@ -84,14 +94,24 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
 
     if (m_camera.location.isEmpty())
         m_camera = MediaSource::defaultCamera();
-    if (m_microphone.location.isEmpty())
+    if (m_microphone.location.isEmpty() && m_microphone.displayName.isEmpty())
         m_microphone = MediaSource::defaultMicrophone();
     if (m_screen.location.isEmpty())
         m_screen = MediaSource::defaultScreen();
 
     const int kbps = m_targetVideoBitrate > 0 ? m_targetVideoBitrate / 1000
                                              : m_config.videoBitrateMax / 1000;
-    m_profile = BandwidthProfile::fromVideoBitrateKbps(kbps);
+    m_bitrate.reset(kbps);
+    m_reception.reset(kbps);
+    m_audioTimestamp = 0;
+    m_receivedSize = {};
+    if (m_wantVideo) {
+        const auto perf = HwDetector::performance();
+        VideoBudget initial;
+        initial.seed(perf.encodeUs.value(perf.encoders.value(0)));
+        m_bitrate.setDeviceLimit(initial.limitKbps());
+    }
+    m_profile = BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps());
 
     m_peer = std::make_unique<RtcPeer>(m_config, RtcPeer::Role::Client, sessionId, this);
     connect(m_peer.get(), &RtcPeer::localSignal, this, &CallEngine::onLocalSignal);
@@ -106,11 +126,13 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
         if (!openAudioEncoder(m_profile))
             qCWarning(lcRtc) << "Opus encoder unavailable";
     }
-    if (m_wantVideo) {
+    // Reserve video during negotiation even for audio calls. Camera capture stays
+    // off until requested, and screen sharing can start without a second offer.
+    if (audio || m_wantVideo) {
         m_videoTrack = m_peer->addTrack(RtcPeer::TrackKind::Video, QStringLiteral("video"), 0,
                                         RtcPeer::Direction::SendRecv);
-        if (!openVideoEncoder(m_profile))
-            qCWarning(lcRtc) << "H.264 encoder unavailable";
+        if (m_wantVideo && !openVideoEncoder(m_profile))
+            Q_EMIT errorOccurred(tr("H.264 encoding is unavailable. Only the local preview will show video."));
         if (wantScreenShare)
             m_cameraEnabled = true;
     }
@@ -128,10 +150,10 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
         connect(m_capture.get(), &CaptureSource::audioFrame, this, &CallEngine::onCapturedAudio);
         connect(m_capture.get(), &CaptureSource::errorOccurred, this, &CallEngine::errorOccurred);
 
-        if (!cam.location.isEmpty() || !mic.location.isEmpty()) {
-            m_capture->open(cam, mic);
-            m_capture->start();
-        }
+        // Start the session even without local devices. No worker opens for
+        // an empty or disabled source, but a later screen share can start one.
+        m_capture->open(cam, mic);
+        m_capture->start();
     }
 
     m_audioOutput = std::make_unique<AudioOutput>(this);
@@ -145,12 +167,12 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
             }
         }
     }
-    m_audioOutput->open(m_profile.audioSampleRate, m_profile.audioChannels, outDev);
+    if (m_audioOutput->open(m_profile.audioSampleRate, m_profile.audioChannels, outDev))
+        m_mixTimer.start();
     applySpeakerMute();
 
-    m_videoPaceTimer.start();
-    m_nextVideoSendMs = 0;
-    m_videoPts = 0;
+    m_reportClock.start();
+    m_qualityTimer.start();
 
     qCInfo(lcRtc) << "CallEngine session" << sessionId << "audio" << audio << "video" << video
                    << "profile" << m_profile.width << "x" << m_profile.height << "@" << m_profile.fps
@@ -161,6 +183,8 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
 
 void CallEngine::stopSession()
 {
+    m_qualityTimer.stop();
+    m_mixTimer.stop();
     if (m_capture) {
         m_capture->stop();
         m_capture.reset();
@@ -173,16 +197,12 @@ void CallEngine::stopSession()
     m_audioEncoder.reset();
     m_audioProcessor.reset();
     m_audioOutput.reset();
-    if (m_scaler)
-        m_scaler->reset();
-    if (m_audioResampler)
-        m_audioResampler->reset();
     qDeleteAll(m_remoteByTrack);
     m_remoteByTrack.clear();
+    m_remoteSinks.clear();
     m_ssrcToUser.clear();
     m_audioTrack = m_videoTrack = m_videoLowTrack = -1;
     m_wantAudio = m_wantVideo = false;
-    m_nextVideoSendMs = 0;
     m_sessionId.clear();
     if (m_screenSharing) {
         m_screenSharing = false;
@@ -197,8 +217,13 @@ bool CallEngine::isActive() const
 
 void CallEngine::applySignal(const proto::RtcSignal &signal)
 {
-    if (m_peer)
-        m_peer->applyRemoteSignal(signal);
+    if (!m_peer || QString::fromStdString(signal.session_id()) != m_sessionId)
+        return;
+    if (signal.has_reception()) {
+        m_bitrate.observe(signal.reception());
+        return;
+    }
+    m_peer->applyRemoteSignal(signal);
 }
 
 void CallEngine::setRemoteTracks(UserId publisher, const QList<proto::TrackInfo> &tracks)
@@ -211,10 +236,12 @@ void CallEngine::setRemoteTracks(UserId publisher, const QList<proto::TrackInfo>
 
 void CallEngine::setTargetVideoBitrate(int bitsPerSecond)
 {
-    m_targetVideoBitrate = bitsPerSecond > 0 ? qBound(150'000, bitsPerSecond, 8'000'000) : 0;
+    m_targetVideoBitrate = bitsPerSecond > 0 ? qBound(200'000, bitsPerSecond, 8'000'000) : 0;
     const int kbps = (m_targetVideoBitrate > 0 ? m_targetVideoBitrate : m_config.videoBitrateMax)
                      / 1000;
-    applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(kbps), false);
+    m_bitrate.setCeiling(kbps);
+    applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps()));
+    Q_EMIT qualityChanged();
 }
 
 int CallEngine::targetVideoBitrate() const
@@ -227,102 +254,100 @@ BandwidthProfile CallEngine::bandwidthProfile() const
     return m_profile;
 }
 
-void CallEngine::applyBandwidthProfile(const BandwidthProfile &profile, bool forceReopen)
+int CallEngine::cpuPercent() const
 {
-    const bool geometryChanged = !m_profile.sameGeometry(profile);
-    const bool audioChanged = m_profile.audioBitrate != profile.audioBitrate
-                              || m_profile.audioSampleRate != profile.audioSampleRate
-                              || m_profile.audioChannels != profile.audioChannels;
+    return m_monitor && m_monitor->hasCpuSample() ? qRound(m_monitor->cpuLoad() * 100) : -1;
+}
+
+int CallEngine::encodeUs() const
+{
+    return m_videoEncoder ? m_videoEncoder->averageUs() : 0;
+}
+
+int CallEngine::decodeUs() const
+{
+    int worst = 0;
+    for (auto *s : m_remoteByTrack)
+        if (s->video)
+            worst = qMax(worst, s->video->budget().averageUs());
+    return worst;
+}
+
+QString CallEngine::encoderName() const
+{
+    return m_videoEncoder ? m_videoEncoder->encoderName() : m_wantVideo ? tr("Unavailable") : QString{};
+}
+
+QString CallEngine::decoderName() const
+{
+    QStringList names;
+    for (auto *s : m_remoteByTrack) {
+        if (!s->video)
+            continue;
+        const auto name = s->video->decoderName();
+        if (name.isEmpty())
+            continue;
+        if (!names.contains(name))
+            names.append(name);
+    }
+    return names.join(" + ");
+}
+
+bool CallEngine::deviceLimited() const
+{
+    for (auto *s : m_remoteByTrack) {
+        if (s->video && s->video->budget().averageUs()
+            && s->video->budget().limitKbps() < VideoBudget::Unlimited)
+            return true;
+    }
+    return m_bitrate.deviceLimited();
+}
+
+void CallEngine::setAutomaticQuality(bool enabled)
+{
+    m_bitrate.setAutomatic(enabled);
+    applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps()));
+    Q_EMIT qualityChanged();
+}
+
+void CallEngine::applyBandwidthProfile(const BandwidthProfile &profile)
+{
+    if (profile.videoBitrate == m_profile.videoBitrate)
+        return;
+    // Some FFmpeg encoders only read bit_rate on open. Swap a working encoder
+    // at a key frame even for changes inside one resolution tier.
+    if (m_wantVideo && !openVideoEncoder(profile)) {
+        Q_EMIT errorOccurred(tr("Could not change video quality. Keeping the previous settings."));
+        return;
+    }
+    if (m_wantAudio && profile.audioBitrate != m_profile.audioBitrate)
+        openAudioEncoder(profile);
     m_profile = profile;
-
-    if (m_capture)
-        m_capture->setOutputSize(m_profile.width, m_profile.height, m_profile.fps);
-
-    if (m_wantVideo && m_videoEncoder) {
-        if (forceReopen || geometryChanged) {
-            openVideoEncoder(m_profile);
-            m_nextVideoSendMs = 0;
-            if (m_videoPaceTimer.isValid())
-                m_videoPaceTimer.restart();
-        } else {
-            m_videoEncoder->setBitrate(m_profile.videoBitrate);
-        }
-    }
-
-    if (m_wantAudio && m_audioEncoder) {
-        if (forceReopen || audioChanged)
-            openAudioEncoder(m_profile);
-        else
-            m_audioEncoder->setBitrate(m_profile.audioBitrate);
-    }
-
-    if (m_peer && m_videoTrack >= 0)
-        m_peer->setBitrateHint(m_videoTrack, m_profile.videoBitrate);
-
-    qCInfo(lcRtc) << "Bandwidth profile" << m_profile.tier << m_profile.width << "x"
-                   << m_profile.height << "@" << m_profile.fps << "v" << m_profile.videoBitrate
-                   << "a" << m_profile.audioBitrate;
+    qCInfo(lcRtc) << "Video target" << profile.videoBitrate << profile.width << profile.height << profile.fps;
 }
 
 bool CallEngine::openVideoEncoder(const BandwidthProfile &profile)
 {
-    m_videoEncoder = std::make_unique<Encoder>();
-    if (!m_videoEncoder->open(profile.videoConfig())) {
-        m_videoEncoder.reset();
+    if (m_videoEncoder)
+        return m_videoEncoder->configure(profile);
+    auto sender = std::make_unique<VideoSender>();
+    if (!sender->configure(profile))
         return false;
-    }
-    if (!m_scaler)
-        m_scaler = std::make_unique<Scaler>();
-    m_scaler->configure(profile.width, profile.height, AV_PIX_FMT_YUV420P);
+    connect(sender.get(), &VideoSender::encoded, this, [this](const QByteArray &bytes, quint32 timestamp) {
+        if (m_peer && m_videoTrack >= 0 && (m_cameraEnabled || m_screenSharing))
+            m_peer->sendFrame(m_videoTrack, bytes, timestamp);
+    });
+    m_videoEncoder = std::move(sender);
     return true;
 }
 
 bool CallEngine::openAudioEncoder(const BandwidthProfile &profile)
 {
-    m_audioEncoder = std::make_unique<Encoder>();
-    if (!m_audioEncoder->open(profile.audioConfig())) {
-        m_audioEncoder.reset();
+    auto encoder = std::make_unique<Encoder>();
+    if (!encoder->open(profile.audioConfig()))
         return false;
-    }
-    if (!m_audioResampler)
-        m_audioResampler = std::make_unique<Resampler>();
-    m_audioResampler->configure(profile.audioSampleRate, profile.audioChannels,
-                                AV_SAMPLE_FMT_FLTP);
+    m_audioEncoder = std::move(encoder);
     return true;
-}
-
-bool CallEngine::shouldSendVideoFrame()
-{
-    const int fps = qMax(1, m_profile.fps);
-    const qint64 intervalMs = qMax<qint64>(1, 1000 / fps);
-    if (!m_videoPaceTimer.isValid()) {
-        m_videoPaceTimer.start();
-        m_nextVideoSendMs = intervalMs;
-        return true;
-    }
-    const qint64 now = m_videoPaceTimer.elapsed();
-    if (now < m_nextVideoSendMs)
-        return false;
-    // Catch up smoothly without bursting many frames after a stall.
-    m_nextVideoSendMs = now + intervalMs;
-    return true;
-}
-
-FrameRef CallEngine::scaleVideoFrame(const FrameRef &frame)
-{
-    if (!frame || !m_scaler)
-        return frame;
-    if (frame->width == m_profile.width && frame->height == m_profile.height
-        && frame->format == AV_PIX_FMT_YUV420P)
-        return frame;
-
-    FrameRef scaled = makeFrame();
-    if (!scaled)
-        return {};
-    if (!m_scaler->convert(frame.get(), scaled.get()))
-        return {};
-    scaled->pts = frame->pts;
-    return scaled;
 }
 
 void CallEngine::setMicEnabled(bool enabled)
@@ -334,8 +359,12 @@ void CallEngine::setMicEnabled(bool enabled)
 
 void CallEngine::setCameraEnabled(bool enabled)
 {
+    if (m_cameraEnabled != enabled && m_videoEncoder && !m_screenSharing)
+        m_videoEncoder->discardPending();
     m_cameraEnabled = enabled;
-    if (m_capture)
+    if (enabled && isActive() && !m_videoEncoder)
+        ensureVideoPipeline();
+    if (m_capture && !m_screenSharing)
         m_capture->setVideoEnabled(enabled);
 }
 
@@ -389,6 +418,8 @@ void CallEngine::setCamera(const SourceSpec &camera)
         setScreenSharing(true);
         return;
     }
+    if (m_videoEncoder)
+        m_videoEncoder->discardPending();
     m_camera = camera;
     if (m_screenSharing) {
         if (!isActive()) {
@@ -405,8 +436,6 @@ void CallEngine::setCamera(const SourceSpec &camera)
 
 void CallEngine::setMicrophone(const SourceSpec &microphone)
 {
-    if (microphone.location.isEmpty() && microphone.format.isEmpty())
-        return;
     m_microphone = microphone;
     if (m_capture)
         m_capture->reopenAudio(m_microphone);
@@ -430,7 +459,13 @@ void CallEngine::setSpeakerId(const QString &deviceId)
             }
         }
     }
-    m_audioOutput->open(48000, 1, outDev);
+    m_mixTimer.stop();
+    if (m_audioOutput->open(48000, 1, outDev))
+        m_mixTimer.start();
+    for (auto *stream : std::as_const(m_remoteByTrack)) {
+        stream->pcm.clear();
+        stream->resampler.configure(m_audioOutput->sampleRate(), m_audioOutput->channels(), AV_SAMPLE_FMT_S16);
+    }
     applySpeakerMute();
 }
 
@@ -443,6 +478,8 @@ void CallEngine::setScreenSharing(bool enabled)
 
     if (m_screenSharing == enabled)
         return;
+    if (m_videoEncoder)
+        m_videoEncoder->discardPending();
 
     // Outside an active call: still show local screen preview (e.g. while ringing).
     if (!isActive()) {
@@ -497,7 +534,6 @@ void CallEngine::setScreenSharing(bool enabled)
             Q_EMIT errorOccurred(QStringLiteral("Cannot start video track for screen share"));
             return;
         }
-        m_cameraEnabled = true;
         if (m_capture) {
             if (m_localPreview)
                 m_capture->setPreviewSink(m_localPreview);
@@ -524,8 +560,10 @@ void CallEngine::setScreenSharing(bool enabled)
                 m_capture->setPreviewSink(m_localPreview);
             if (m_cameraEnabled && !m_camera.location.isEmpty())
                 m_capture->reopenVideo(m_camera, true);
-            else
+            else {
                 m_capture->setVideoEnabled(false);
+                m_capture->reopenVideo(m_camera);
+            }
         }
         qCInfo(lcRtc) << "Screen sharing stopped";
     }
@@ -599,7 +637,7 @@ bool CallEngine::ensureVideoPipeline()
             qCWarning(lcRtc) << "Video track unavailable (build with DATACHANNEL_DIR for WebRTC send)";
     }
     if (!m_videoEncoder && !openVideoEncoder(m_profile))
-        qCWarning(lcRtc) << "H.264 encoder unavailable — local screen preview still works";
+        Q_EMIT errorOccurred(tr("H.264 encoding is unavailable. Only the local preview will show video."));
 
     if (!m_capture) {
         m_capture = std::make_unique<CaptureSource>(this);
@@ -630,10 +668,8 @@ void CallEngine::applyPcmGain(AVFrame *frame, qreal gain)
     const bool planar = av_sample_fmt_is_planar(AVSampleFormat(frame->format));
     const int planes = planar ? channels : 1;
     if (gain <= 0.001) {
-        for (int p = 0; p < planes; ++p) {
-            if (frame->data[p] && frame->linesize[p] > 0)
-                memset(frame->data[p], 0, size_t(frame->linesize[p]));
-        }
+        av_samples_set_silence(frame->extended_data, 0, frame->nb_samples, channels,
+                               AVSampleFormat(frame->format));
         return;
     }
     if (frame->format != AV_SAMPLE_FMT_S16 && frame->format != AV_SAMPLE_FMT_S16P)
@@ -652,26 +688,9 @@ void CallEngine::applyPcmGain(AVFrame *frame, qreal gain)
 
 void CallEngine::onCapturedVideo(const FrameRef &frame)
 {
-    if (!m_cameraEnabled || !m_videoEncoder || !m_peer || m_videoTrack < 0 || !frame)
+    if ((!m_cameraEnabled && !m_screenSharing) || !m_videoEncoder || !m_peer || m_videoTrack < 0 || !frame)
         return;
-    if (!shouldSendVideoFrame())
-        return;
-
-    FrameRef sendFrame = scaleVideoFrame(frame);
-    if (!sendFrame)
-        return;
-
-    if (sendFrame->pts == AV_NOPTS_VALUE)
-        sendFrame->pts = m_videoPts;
-    m_videoPts = sendFrame->pts + 1;
-
-    if (m_videoEncoder->send(sendFrame.get()) != MediaResult::Ok)
-        return;
-    PacketRef packet = makePacket();
-    while (m_videoEncoder->receive(packet.get()) == MediaResult::Ok) {
-        const QByteArray annexb(reinterpret_cast<const char *>(packet->data), int(packet->size));
-        m_peer->sendFrame(m_videoTrack, annexb, quint32(packet->pts));
-    }
+    m_videoEncoder->submit(frame);
 }
 
 void CallEngine::onCapturedAudio(const FrameRef &frame)
@@ -680,93 +699,83 @@ void CallEngine::onCapturedAudio(const FrameRef &frame)
         return;
     applyPcmGain(frame.get(), m_micVolume);
 
-    FrameRef sendFrame = frame;
-    const int srcRate = frame->sample_rate > 0 ? frame->sample_rate : m_profile.audioSampleRate;
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-    const int srcCh = frame->ch_layout.nb_channels > 0 ? frame->ch_layout.nb_channels
-                                                      : m_profile.audioChannels;
-#else
-    const int srcCh = frame->channels > 0 ? frame->channels : m_profile.audioChannels;
-#endif
-    if (srcRate != m_profile.audioSampleRate || srcCh != m_profile.audioChannels
-        || frame->format != AV_SAMPLE_FMT_FLTP) {
-        if (!m_audioResampler)
-            m_audioResampler = std::make_unique<Resampler>();
-        m_audioResampler->configure(m_profile.audioSampleRate, m_profile.audioChannels,
-                                    AV_SAMPLE_FMT_FLTP);
-        FrameRef converted = makeFrame();
-        if (!converted || !m_audioResampler->convert(frame.get(), converted.get()))
-            return;
-        converted->pts = frame->pts;
-        sendFrame = converted;
-    }
-
-    if (m_audioEncoder->send(sendFrame.get()) != MediaResult::Ok)
-        return;
-    PacketRef packet = makePacket();
-    while (m_audioEncoder->receive(packet.get()) == MediaResult::Ok) {
+    for (const auto &packet : m_audioEncoder->encodeAudio(frame.get())) {
         const QByteArray opus(reinterpret_cast<const char *>(packet->data), int(packet->size));
-        m_peer->sendFrame(m_audioTrack, opus, quint32(packet->pts));
+        m_peer->sendFrame(m_audioTrack, opus, m_audioTimestamp);
+        m_audioTimestamp += quint32(packet->duration > 0 ? packet->duration : m_audioEncoder->frameSize());
     }
 }
 
-void CallEngine::onRemoteRtp(int trackId, const QByteArray &packet)
+void CallEngine::onRemoteRtp(int trackId, const QByteArray &packet, qint64 arrivalUs)
 {
     RtpInfo info;
-    UserId publisher = 0;
-    if (RtpUtil::parse(packet, info)) {
-        publisher = m_ssrcToUser.value(info.ssrc, 0);
-        if (info.payloadType == 111 || info.payloadType == 96) {
-            // 96 often used for dynamic video too; prefer kind from mapped track later.
-        }
-    }
-
+    if (!m_peer || !RtpUtil::parse(packet, info) || info.isRtcp)
+        return;
+    const bool audio = info.payloadType == RtpPacketizer::OpusPayloadType;
+    if (!audio && info.payloadType != RtpPacketizer::H264PayloadType)
+        return;
+    const UserId publisher = m_ssrcToUser.value(info.ssrc, 0);
     RemoteStream *stream = m_remoteByTrack.value(trackId);
     if (!stream) {
         stream = new RemoteStream;
         stream->user = publisher;
-        stream->jitter = std::make_unique<JitterBuffer>(90000);
-        stream->depacketizer = std::make_unique<RtpDepacketizer>(RtpCodec::H264);
-        stream->decoder = std::make_unique<Decoder>();
-        stream->decoder->open(VideoCodec::H264, HwPolicy::Auto);
+        stream->kind = audio ? proto::MEDIA_AUDIO : proto::MEDIA_VIDEO;
+        const auto codec = audio ? RtpCodec::Opus : RtpCodec::H264;
+        stream->jitter = std::make_unique<JitterBuffer>(RtpPacketizer::clockRate(codec));
+        stream->depacketizer = std::make_unique<RtpDepacketizer>(codec);
+        if (audio) {
+            stream->decoder = std::make_unique<Decoder>();
+            stream->decoder->open(AudioCodec::Opus, m_profile.audioSampleRate, m_profile.audioChannels);
+            stream->resampler.configure(m_audioOutput->sampleRate(), m_audioOutput->channels(), AV_SAMPLE_FMT_S16);
+        } else {
+            stream->video = std::make_unique<VideoReceiver>();
+            connect(stream->video.get(), &VideoReceiver::errorOccurred, this, &CallEngine::errorOccurred);
+            connect(stream->video.get(), &VideoReceiver::frameReady, this,
+                    [this, stream](const QVideoFrame &frame) {
+                m_receivedSize = frame.size();
+                QVideoSink *sink = m_remoteSinks.value(stream->user);
+                if (!sink && !stream->user && m_remoteSinks.size() == 1)
+                    sink = m_remoteSinks.begin().value();
+                if (sink)
+                    sink->setVideoFrame(frame);
+                Q_EMIT remoteVideoActive(stream->user, true);
+            });
+        }
         m_remoteByTrack.insert(trackId, stream);
     } else if (stream->user == 0 && publisher != 0) {
         stream->user = publisher;
     }
 
-    stream->jitter->push(packet, 0);
+    stream->ssrc = info.ssrc;
+    stream->jitter->push(packet, arrivalUs);
     QByteArray ordered;
-    while (stream->jitter->pop(ordered, 0)) {
+    while (stream->jitter->pop(ordered, arrivalUs)) {
         stream->depacketizer->push(ordered);
         RtpDepacketizer::Frame frame;
         while (stream->depacketizer->takeFrame(frame)) {
-            PacketRef pkt = makePacket();
-            if (!pkt)
+            if (stream->video) {
+                stream->video->submit(frame.data, frame.timestamp, frame.keyFrame);
                 continue;
-            av_new_packet(pkt.get(), frame.data.size());
+            }
+            auto pkt = makePacket();
+            if (!pkt || av_new_packet(pkt.get(), int(frame.data.size())) < 0)
+                continue;
             memcpy(pkt->data, frame.data.constData(), size_t(frame.data.size()));
             if (stream->decoder->send(pkt.get()) != MediaResult::Ok)
                 continue;
-            FrameRef decoded = makeFrame();
+            auto decoded = makeFrame();
             while (stream->decoder->receive(decoded.get()) == MediaResult::Ok) {
-                QVideoSink *sink = nullptr;
-                if (stream->user != 0 && m_remoteSinks.contains(stream->user))
-                    sink = m_remoteSinks.value(stream->user);
-                else if (!m_remoteSinks.isEmpty())
-                    sink = m_remoteSinks.begin().value();
-                if (sink) {
-                    FrameConverter converter;
-                    const QVideoFrame vf = converter.toVideoFrame(decoded.get());
-                    if (vf.isValid())
-                        sink->setVideoFrame(vf);
+                QByteArray samples;
+                if (m_speakerEnabled && m_mixTimer.isActive() && stream->resampler.convert(decoded.get(), samples)) {
+                    stream->pcm.append(samples);
+                    // Bound latency after a slow render or device stall to 150 ms.
+                    const int limit = m_audioOutput->sampleRate() * m_audioOutput->channels() * 2 * 150 / 1000;
+                    if (stream->pcm.size() > limit)
+                        stream->pcm.remove(0, stream->pcm.size() - limit);
                 }
-                Q_EMIT remoteVideoActive(stream->user, true);
             }
         }
     }
-
-    if (stream->jitter->takeKeyFrameRequest() && m_peer)
-        m_peer->requestKeyFrame(trackId);
 }
 
 void CallEngine::onLocalSignal(const proto::RtcSignal &signal)
@@ -780,12 +789,77 @@ void CallEngine::onLocalSignal(const proto::RtcSignal &signal)
     m_network->post(env);
 }
 
-void CallEngine::adaptToLoad()
+void CallEngine::updateQuality()
 {
+    if (!m_peer)
+        return;
+    const auto elapsed = qMax<qint64>(1, m_reportClock.restart());
+    const bool highLoad = m_monitor && m_monitor->pressure() == ResourceMonitor::Pressure::High;
+    if (m_videoEncoder)
+        m_bitrate.setDeviceLimit(m_videoEncoder->updateLimit(highLoad));
+    for (auto *stream : std::as_const(m_remoteByTrack)) {
+        const auto sample = stream->jitter->takeInterval();
+        if (stream->video)
+            stream->video->updateLimit(highLoad);
+        if (!sample.received && !sample.lost)
+            continue;
+        proto::RtcSignal signal;
+        signal.set_session_id(m_sessionId.toStdString());
+        auto *r = signal.mutable_reception();
+        r->set_ssrc(stream->ssrc);
+        r->set_kind(stream->kind);
+        r->set_received(quint32(sample.received));
+        r->set_lost(quint32(sample.lost));
+        r->set_jitter_ms(sample.jitterMs);
+        r->set_delay_growth_ms(sample.delayGrowthMs);
+        r->set_received_kbps(quint32(sample.bytes * 8 / elapsed));
+        if (stream->video) {
+            const bool requestKey = stream->video->takeKeyFrameRequest();
+            r->set_key_frame(stream->jitter->takeKeyFrameRequest() || requestKey);
+            const int limit = stream->video->budget().limitKbps();
+            if (limit < VideoBudget::Unlimited)
+                r->set_decode_limit_kbps(limit);
+        }
+        m_reception.observe(*r);
+        onLocalSignal(signal);
+    }
+    m_reception.tick();
+    m_bitrate.tick(m_videoEncoder && (m_cameraEnabled || m_screenSharing));
+    if (m_bitrate.targetKbps() * 1000 != m_profile.videoBitrate)
+        applyBandwidthProfile(BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps()));
+    if (m_videoEncoder && m_bitrate.last().keyFrame)
+        m_videoEncoder->requestKeyFrame();
+    Q_EMIT qualityChanged();
 }
 
 void CallEngine::mixAndPlayAudio()
 {
+    if (!m_audioOutput || !m_speakerEnabled)
+        return;
+    const int channels = m_audioOutput->channels();
+    const int available = int(m_audioOutput->freeBytes() / (2 * channels));
+    const int count = qMin(available, m_audioOutput->sampleRate() / 100) * channels;
+    if (!count)
+        return;
+    QVector<int> mix(count, 0);
+    int used = 0;
+    for (auto *stream : std::as_const(m_remoteByTrack)) {
+        const int n = qMin(count, int(stream->pcm.size() / 2));
+        if (!n)
+            continue;
+        const auto *samples = reinterpret_cast<const qint16 *>(stream->pcm.constData());
+        for (int i = 0; i < n; ++i)
+            mix[i] += samples[i];
+        stream->pcm.remove(0, n * 2);
+        used = qMax(used, n);
+    }
+    if (!used)
+        return;
+    QByteArray pcm(used * 2, Qt::Uninitialized);
+    auto *out = reinterpret_cast<qint16 *>(pcm.data());
+    for (int i = 0; i < used; ++i)
+        out[i] = qint16(qBound(-32768, mix[i], 32767));
+    m_audioOutput->write(pcm);
 }
 
 } // namespace qm

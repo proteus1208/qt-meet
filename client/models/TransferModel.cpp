@@ -70,16 +70,18 @@ void TransferModel::add(const QString &transferId, const QString &name, quint64 
     endInsertRows();
 }
 
-void TransferModel::updateProgress(const QString &transferId, quint64 done)
+void TransferModel::updateProgress(const QString &transferId, quint64 done, quint64 total)
 {
     const int row = indexOf(transferId);
     if (row < 0)
         return;
     m_items[row].done = done;
+    if (total)
+        m_items[row].total = total;
     if (m_items[row].state == State::Queued)
         m_items[row].state = State::Running;
     const QModelIndex idx = index(row);
-    Q_EMIT dataChanged(idx, idx, {DoneRole, ProgressRole, StateRole});
+    Q_EMIT dataChanged(idx, idx, {DoneRole, TotalRole, ProgressRole, StateRole});
 }
 
 void TransferModel::setState(const QString &transferId, State state, const QString &localPath)

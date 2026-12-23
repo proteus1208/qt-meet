@@ -1,0 +1,62 @@
+import QtQuick
+import QtQuick.Shapes
+
+Item {
+    id: root
+    property string name
+    property color color: "white"
+    property int size: 20
+    implicitWidth: size
+    implicitHeight: size
+    Shape {
+        width: 24
+        height: 24
+        transformOrigin: Item.TopLeft
+        scale: root.size / 24
+        ShapePath {
+            strokeColor: root.color
+            strokeWidth: 1.85
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
+            fillColor: "transparent"
+            PathSvg {
+                path: ({
+                    music: "M9 18V5L20 3V16M9 9L20 7M9 18A3.5 3 0 1 1 2 18A3.5 3 0 1 1 9 18M20 16A3.5 3 0 1 1 13 16A3.5 3 0 1 1 20 16",
+                    muted: "M3 9H7L13 4V20L7 15H3ZM17 10L22 15M22 10L17 15",
+                    signal: "M3 19V16M9 19V12M15 19V8M21 19V4",
+                    chat: "M20 15Q20 18 17 18H9L4 22V18Q2 17 2 15V6Q2 3 5 3H17Q20 3 20 6ZM7 9H15M7 13H12",
+                    people: "M13 8A4 4 0 1 1 5 8A4 4 0 1 1 13 8M2 21V19Q2 15 9 15T16 19V21M16 4Q22 8 16 12M18 15Q22 16 22 20",
+                    video: "M2 7Q2 5 4 5H14Q16 5 16 7V17Q16 19 14 19H4Q2 19 2 17ZM16 10L22 6V18L16 14",
+                    folder: "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z",
+                    live: "M14 12A2 2 0 1 1 10 12A2 2 0 1 1 14 12M7.8 7.8Q3.8 12 7.8 16.2M16.2 7.8Q20.2 12 16.2 16.2M5 5Q-1 12 5 19M19 5Q25 12 19 19",
+                    transfer: "M6 3V20M2 7L6 3L10 7M18 4V21M14 17L18 21L22 17",
+                    exit: "M10 4H5Q3 4 3 6V18Q3 20 5 20H10M10 12H22M17 7L22 12L17 17",
+                    settings: "M3 6H7M11 6H21M3 18H13M17 18H21M11 6A2 2 0 1 1 7 6A2 2 0 1 1 11 6M17 18A2 2 0 1 1 13 18A2 2 0 1 1 17 18",
+                    server: "M3 4H21V10H3ZM3 14H21V20H3ZM7 7H8M7 17H8",
+                    user: "M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21V19Q4 15 12 15T20 19V21",
+                    lock: "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 15V17",
+                    eye: "M2 12Q12 -2 22 12Q12 26 2 12ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12",
+                    arrow: "M4 12H20M14 6L20 12L14 18",
+                    back: "M20 12H4M10 6L4 12L10 18",
+                    plus: "M5 12H19M12 5V19",
+                    close: "M6 6L18 18M6 18L18 6",
+                    search: "M18 10.5A7.5 7.5 0 1 1 3 10.5A7.5 7.5 0 1 1 18 10.5M16 16L21 21",
+                    phone: "M4 3H8L10 8L7 10Q9 15 14 17L16 14L21 16V20Q21 22 17 21Q5 18 3 7Q2 3 4 3Z",
+                    send: "M3 11L21 3L15 21L11 14ZM11 14L21 3",
+                    clip: "M20 11L11 20A5.7 5.7 0 0 1 3 12L13 2A4 4 0 0 1 19 8L9 18A2.1 2.1 0 0 1 6 15L15 6",
+                    download: "M12 3V16M7 11L12 16L17 11M3 16V20H21V16",
+                    refresh: "M20 10A8.2 8.2 0 1 0 19 17M20 4V10H14",
+                    file: "M5 2H14L20 8V22H5ZM14 2V8H20M9 13H16M9 17H14",
+                    play: "M6 3L21 12L6 21Z",
+                    pause: "M8 5V19M16 5V19",
+                    stop: "M5 5H19V19H5Z",
+                    mic: "M9 5A3 3 0 0 1 15 5V11A3 3 0 0 1 9 11ZM5 10V11A7 7 0 0 0 19 11V10M12 18V22",
+                    speaker: "M3 9H7L13 4V20L7 15H3ZM16 9Q19 12 16 15M19 6Q25 12 19 18",
+                    screen: "M3 4H21V17H3ZM8 21H16M12 17V21M12 14V7M9 10L12 7L15 10",
+                    copy: "M9 9H21V21H9ZM5 16H3V3H16V5",
+                    check: "M4 12L9 17L20 6"
+                })[root.name] || ""
+            }
+        }
+    }
+}

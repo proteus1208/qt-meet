@@ -3,6 +3,7 @@
 #include <QFutureWatcher>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include "common/EnvelopeFactory.h"
 #include "common/Logger.h"
@@ -40,13 +41,16 @@ ExplorerController::ExplorerController(NetworkClient *network, SessionController
     connect(m_session, &SessionController::sessionChanged, this, [this] {
         if (!m_session->loggedIn()) {
             m_latestListSeq = 0;
+            m_pendingDownloads.clear();
+            m_busy = false;
+            Q_EMIT busyChanged();
             m_files->clear();
             m_currentPath.clear();
             clearMedia();
             Q_EMIT currentPathChanged();
             return;
         }
-        openPath(QStringLiteral("/"));
+
     });
 }
 
@@ -91,8 +95,7 @@ void ExplorerController::openPath(const QString &path)
     while (normalized.size() > 1 && normalized.endsWith(QLatin1Char('/')))
         normalized.chop(1);
 
-    m_currentPath = normalized;
-    Q_EMIT currentPathChanged();
+    // Commit navigation only when the matching listing arrives.
     requestListing(normalized);
 }
 
@@ -222,7 +225,9 @@ void ExplorerController::openMedia(const QUrl &url)
     }
     m_mediaUrl = url;
     Q_EMIT mediaUrlChanged();
-    Q_EMIT playRequested(url.fileName().isEmpty() ? url.toString() : url.fileName());
+    const QString path = url.isLocalFile() ? url.fileName()
+        : QUrlQuery(url).queryItemValue(QStringLiteral("path"), QUrl::FullyDecoded);
+    Q_EMIT playRequested(path.section(QLatin1Char('/'), -1));
 }
 
 void ExplorerController::clearMedia()

@@ -20,6 +20,7 @@ public:
 
     bool open(const AVCodecParameters *parameters, HwPolicy policy = HwPolicy::Auto);
     bool open(VideoCodec codec, HwPolicy policy = HwPolicy::Auto);   // raw RTP streams, no container
+    bool openH264(HwDevice device);
     bool open(AudioCodec codec, int sampleRate, int channels);
     void close();
 
@@ -33,6 +34,7 @@ public:
     MediaType type() const;
 
 private:
+    bool openStream(const AVCodecParameters *parameters, HwPolicy policy, bool live, HwDevice preferred = HwDevice::None);
     bool setupHardware(HwDevice device);
     static enum AVPixelFormat getHwFormat(AVCodecContext *ctx, const enum AVPixelFormat *pix_fmts);
 
