@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtMeet.Server
+import QtMeet
 import "theme"
 import "components"
 
@@ -31,6 +32,56 @@ ApplicationWindow {
     palette.highlightedText: "white"
     palette.placeholderText: theme.textDim
 
+    Dialog {
+        id: resetDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 404
+        padding: 24
+        property var userId
+        property string account
+        onClosed: { password.clear(); confirmPassword.clear() }
+        onOpened: password.forceActiveFocus()
+        background: Rectangle { radius: 16; color: window.theme.surface; border.color: window.theme.border }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Label { text: qsTr("Reset password"); font.pixelSize: 22; font.bold: true }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("This will sign @%1 out on all devices.").arg(resetDialog.account)
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: window.theme.textMuted
+            }
+            Field {
+                id: password
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: qsTr("New password")
+            }
+            Field {
+                id: confirmPassword
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: qsTr("Confirm new password")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                ActionButton { kind: "quiet"; text: qsTr("Cancel"); onClicked: resetDialog.close() }
+                ActionButton {
+                    kind: "primary"
+                    text: qsTr("Reset password")
+                    enabled: password.text.length > 0 && password.text === confirmPassword.text && Admin.running
+                    onClicked: {
+                        if (Admin.resetPassword(resetDialog.userId, password.text)) {
+                            resetDialog.close()
+                            toast.show(qsTr("Password updated."), false)
+                        }
+                    }
+                }
+            }
+        }
+    }
     FolderDialog {
         id: folderDialog
         title: qsTr("Select folder to host")
@@ -533,12 +584,21 @@ ApplicationWindow {
                 ColumnLayout {
                     spacing: 12
 
-                    Label {
+                    RowLayout {
                         Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: qsTr("Registered accounts. Online users are highlighted.")
-                        color: window.theme.textMuted
-                        font.pixelSize: 13
+                        Label {
+                            Layout.fillWidth: true
+                            text: Admin.autoAccept ? qsTr("New users can sign in immediately.")
+                                                   : qsTr("New accounts need your approval before sign-in.")
+                            wrapMode: Text.Wrap
+                            color: window.theme.textMuted
+                        }
+                        Switch {
+                            objectName: "autoAccept"
+                            text: qsTr("Auto-accept new users")
+                            checked: Admin.autoAccept
+                            onToggled: Admin.autoAccept = checked
+                        }
                     }
 
                     Field {
@@ -600,12 +660,18 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     spacing: 2
                                     Label {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
                                         text: userDelegate.displayName
                                         color: window.theme.text
                                         font.pixelSize: 14
                                         font.bold: true
                                     }
                                     Label {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
                                         text: userDelegate.userName.length
                                               ? ("@" + userDelegate.userName)
                                               : qsTr("Registered user")
@@ -614,6 +680,7 @@ ApplicationWindow {
                                     }
                                 }
                                 Rectangle {
+                                    visible: !!userDelegate.modelData.approved
                                     Layout.preferredHeight: 22
                                     Layout.preferredWidth: statusLabel.implicitWidth + 16
                                     radius: 11
@@ -627,6 +694,22 @@ ApplicationWindow {
                                         color: userDelegate.isOnline ? window.theme.success : window.theme.textDim
                                         font.pixelSize: 10
                                         font.bold: true
+                                    }
+                                }
+                                ActionButton {
+                                    visible: !userDelegate.modelData.approved
+                                    kind: "primary"
+                                    implicitHeight: 34
+                                    text: qsTr("Approve")
+                                    onClicked: Admin.approveUser(userDelegate.modelData.id)
+                                }
+                                ActionButton {
+                                    text: qsTr("Reset password")
+                                    implicitHeight: 34
+                                    onClicked: {
+                                        resetDialog.userId = userDelegate.modelData.id
+                                        resetDialog.account = userDelegate.userName
+                                        resetDialog.open()
                                     }
                                 }
                             }
@@ -651,6 +734,7 @@ ApplicationWindow {
                     ColumnLayout {
                         width: settingsView.availableWidth
                         spacing: 18
+                        Switch { text: qsTr("Dark theme"); checked: Shell.darkMode; onToggled: Shell.darkMode = checked }
 
                         Label {
                             Layout.fillWidth: true

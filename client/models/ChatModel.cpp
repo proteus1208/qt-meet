@@ -34,6 +34,8 @@ QVariant ChatModel::data(const QModelIndex &index, int role) const
         return qint64(message.timestamp_ms());
     case PendingRole:
         return item.pending;
+    case MimeRole:
+        return QString::fromStdString(message.attachment().mime());
     case FileIdRole:
         return message.has_attachment() ? QString::fromStdString(message.attachment().file_id())
                                         : QString();
@@ -56,6 +58,7 @@ QHash<int, QByteArray> ChatModel::roleNames() const
         {TextRole, "text"},
         {TimestampRole, "timestamp"},
         {PendingRole, "pending"},
+        {MimeRole, "mime"},
         {FileIdRole, "fileId"},
         {FileNameRole, "fileName"},
         {FileSizeRole, "fileSize"},

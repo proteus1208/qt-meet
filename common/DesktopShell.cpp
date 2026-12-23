@@ -10,6 +10,7 @@
 #include <QEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QSettings>
 #include <QSystemTrayIcon>
 #include <QWindow>
 
@@ -42,10 +43,39 @@ DesktopShell::DesktopShell(const QString &appTitle, QObject *parent)
     : QObject(parent)
     , m_title(appTitle)
 {
+    QSettings settings;
+    m_dark = settings.value("ui/dark", true).toBool();
+    m_notify = settings.value("ui/notifications", true).toBool();
     setupTray();
     m_filter = new HotkeyFilter(this);
     qApp->installNativeEventFilter(m_filter);
     registerHotkey();
+}
+
+void DesktopShell::setDarkMode(bool value)
+{
+    if (m_dark == value) return;
+    m_dark = value;
+    QSettings().setValue("ui/dark", value);
+    Q_EMIT preferencesChanged();
+}
+
+void DesktopShell::setNotificationsEnabled(bool value)
+{
+    if (m_notify == value) return;
+    m_notify = value;
+    QSettings().setValue("ui/notifications", value);
+    Q_EMIT preferencesChanged();
+}
+
+void DesktopShell::notifyMessage(const QString &title, const QString &text)
+{
+    if (!m_notify) return;
+    if (m_tray && QSystemTrayIcon::supportsMessages())
+        m_tray->showMessage(title.simplified().left(64), text.simplified().left(160),
+                            QSystemTrayIcon::Information, 5000);
+    else if (m_window)
+        m_window->alert(5000);
 }
 
 DesktopShell::~DesktopShell()
@@ -110,6 +140,7 @@ void DesktopShell::showWindow()
 {
     if (!m_window)
         return;
+    if (m_window->visibility() == QWindow::Minimized) m_window->showNormal();
     m_window->show();
     m_window->raise();
     m_window->requestActivate();
@@ -153,6 +184,7 @@ void DesktopShell::setupTray()
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
             showWindow();
     });
+    connect(m_tray, &QSystemTrayIcon::messageClicked, this, &DesktopShell::showWindow);
     m_tray->show();
 }
 

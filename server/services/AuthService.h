@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QReadWriteLock>
 #include <QString>
 
 #include "common/AppConfig.h"
@@ -24,6 +25,7 @@ public:
     bool requiresAuth() const override { return false; }
     void handle(const RequestContext &context, const proto::Envelope &envelope) override;
 
+    bool resetPassword(quint64 user, const QString &password);
     void setSettings(const ServerSettings &settings);
 
     static QByteArray hashPassword(const QString &password, const QByteArray &salt);
@@ -36,6 +38,7 @@ private:
     StorageManager  *m_storage = nullptr;
     SessionRegistry *m_sessions = nullptr;
     HttpMediaServer *m_http = nullptr;
+    QReadWriteLock m_authLock;
     ServerSettings   m_settings;
 };
 

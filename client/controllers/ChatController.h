@@ -2,6 +2,7 @@
 
 #include <QAbstractItemModel>
 #include <QObject>
+#include <QPointer>
 #include <QUrl>
 
 #include "common/Ids.h"
@@ -32,6 +33,8 @@ class ChatController : public QObject
     Q_PROPERTY(QString activePeerName READ activePeerName NOTIFY activeConversationChanged)
     Q_PROPERTY(int activePeerPresence READ activePeerPresence NOTIFY activePeerPresenceChanged)
     Q_PROPERTY(bool hasMoreMessages READ hasMoreMessages NOTIFY hasMoreMessagesChanged)
+    Q_PROPERTY(int activeUnread READ activeUnread NOTIFY unreadChanged)
+    Q_PROPERTY(QObject *visibleThread READ visibleThread WRITE setVisibleThread NOTIFY visibleThreadChanged)
     Q_PROPERTY(bool canSend READ canSend NOTIFY activeConversationChanged)
 
 public:
@@ -50,6 +53,14 @@ public:
     bool                hasMoreMessages() const;
     bool                canSend() const;
 
+    int activeUnread() const;
+    QObject *visibleThread() const { return m_thread; }
+    void setVisibleThread(QObject *thread);
+    Q_INVOKABLE QUrl pasteImage();
+    Q_INVOKABLE void discardDraft(const QUrl &url);
+    Q_INVOKABLE QUrl attachmentUrl(const QString &id) const;
+    Q_INVOKABLE QUrl preview(const QString &id);
+    Q_INVOKABLE QVariantList shared(const QString &kind, int limit) const;
     Q_INVOKABLE void clearFinished();
     Q_INVOKABLE void cancelTransfer(const QString &id);
     Q_INVOKABLE QString nameForUser(qint64 id) const;
@@ -65,6 +76,10 @@ public:
 Q_SIGNALS:
     void errorOccurred(const QString &reason);
     void historyReady();
+    void previewReady(const QString &key, const QUrl &url);
+    void sharedChanged();
+    void visibleThreadChanged();
+    void unreadChanged();
     void downloaded(const QString &path);
     void activeConversationChanged();
     void activePeerPresenceChanged();
@@ -86,6 +101,7 @@ private:
     ConversationModel *m_conversations = nullptr;
     ChatModel         *m_messages = nullptr;
     TransferModel     *m_transfers = nullptr;
+    QPointer<QObject> m_thread;
     UserId             m_activePeer = 0;
     QString            m_activePeerName;
     proto::Presence    m_activePeerPresence = proto::PRESENCE_OFFLINE;

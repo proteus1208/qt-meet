@@ -48,13 +48,14 @@ SourceSpec sourceFromVariant(const QVariantMap &map)
     return spec;
 }
 
-QVariantMap userRow(UserId id, const QString &name, const QString &username, bool online)
+QVariantMap userRow(UserId id, const QString &name, const QString &username, bool online, bool approved = true)
 {
     QVariantMap row;
     row.insert(QStringLiteral("id"), qint64(id));
     row.insert(QStringLiteral("name"), name);
     row.insert(QStringLiteral("username"), username);
     row.insert(QStringLiteral("online"), online);
+    row.insert(QStringLiteral("approved"), approved);
     return row;
 }
 
@@ -430,6 +431,35 @@ bool AdminController::setChannelBitrate(const QString &channelId, int bitrateKbp
     return true;
 }
 
+bool AdminController::autoAccept() const { return m_server->settings().autoAccept; }
+
+void AdminController::setAutoAccept(bool enabled)
+{
+    if (enabled == autoAccept()) return;
+    m_server->setAutoAccept(enabled);
+    persistSettings();
+    Q_EMIT autoAcceptChanged();
+}
+
+bool AdminController::approveUser(quint64 user)
+{
+    if (!running() || !m_server->storage()->approveUser(user).result()) {
+        Q_EMIT errorOccurred(tr("Unable to approve this account."));
+        return false;
+    }
+    refreshStats();
+    return true;
+}
+
+bool AdminController::resetPassword(quint64 user, const QString &password)
+{
+    if (!running() || !m_server->resetPassword(user, password)) {
+        Q_EMIT errorOccurred(tr("Unable to reset the password."));
+        return false;
+    }
+    return true;
+}
+
 void AdminController::refreshStats()
 {
     QVariantList users;
@@ -438,11 +468,11 @@ void AdminController::refreshStats()
     StorageManager *storage = m_server->storage();
 
     if (storage) {
-        const QList<UserRecord> found = storage->searchUsers(QString(), 500, 0).result();
+        const QList<UserRecord> found = storage->searchUsers(QString(), -1, 0, true).result();
         QSet<UserId> seen;
         for (const UserRecord &user : found) {
             const bool online = sessions && sessions->isOnline(user.id);
-            users.append(userRow(user.id, user.displayName, user.username, online));
+            users.append(userRow(user.id, user.displayName, user.username, online, user.approved));
             seen.insert(user.id);
         }
         // Include anyone currently online who might not match the search (shouldn't happen).

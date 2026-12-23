@@ -359,7 +359,8 @@ void HttpMediaServer::serveHosted(QTcpSocket *socket, const QString &relativePat
 
 void HttpMediaServer::serveBlob(QTcpSocket *socket, const QString &fileId, const HttpRequest &request)
 {
-    if (tokenFromRequest(request) == 0) {
+    const auto user = tokenFromRequest(request);
+    if (!user) {
         writeStatus(socket, 401, statusReason(401));
         return;
     }
@@ -369,7 +370,8 @@ void HttpMediaServer::serveBlob(QTcpSocket *socket, const QString &fileId, const
     }
 
     const auto file = m_storage->fileById(fileId).result();
-    if (!file || !file->complete || file->blobPath.isEmpty()) {
+    if (!file || !file->complete || file->blobPath.isEmpty()
+        || (file->owner != user && !m_storage->canReadFile(fileId, user).result())) {
         writeStatus(socket, 404, statusReason(404));
         return;
     }

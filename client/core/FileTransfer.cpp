@@ -1,4 +1,5 @@
 #include "FileTransfer.h"
+#include "LocalStore.h"
 
 #include <QCryptographicHash>
 #include <QtConcurrentRun>
@@ -46,7 +47,12 @@ struct FileTransfer::Transfer
     UserId toUser = 0;
     bool upload = true;
     std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
-    ~Transfer() { cancelled->store(true); }
+    ~Transfer() {
+        cancelled->store(true);
+        file.reset();
+        if (store) store->discard(QUrl::fromLocalFile(localPath));
+    }
+    LocalStore *store = nullptr;
     std::unique_ptr<QFile> file;
     std::unique_ptr<QTemporaryFile> download;
     QPointer<QNetworkReply> reply;
@@ -54,6 +60,7 @@ struct FileTransfer::Transfer
 
 FileTransfer::FileTransfer(NetworkClient *network, TransferModel *model, QObject *parent)
     : QObject(parent)
+    , m_store(new LocalStore(this))
     , m_network(network)
     , m_model(model)
     , m_http(new QNetworkAccessManager(this))
@@ -81,6 +88,10 @@ void FileTransfer::setHttpAccess(const QString &baseUrl, const QString &token)
 QString FileTransfer::upload(const QString &localPath, ConversationId conversation, UserId toUser)
 {
     QFileInfo info(localPath);
+    if (info.size() == 0 && info.isFile()) {
+        Q_EMIT failed({}, tr("Empty files cannot be shared."));
+        return {};
+    }
     if (!info.exists() || !info.isFile()) {
         Q_EMIT failed({}, QStringLiteral("File not found"));
         return {};
@@ -89,6 +100,7 @@ QString FileTransfer::upload(const QString &localPath, ConversationId conversati
     auto *transfer = new Transfer;
     transfer->transferId = Ids::uuid();
     transfer->localPath = info.absoluteFilePath();
+    transfer->store = m_store;
     transfer->name = info.fileName();
     transfer->mime = QMimeDatabase().mimeTypeForFile(info).name();
     transfer->size = quint64(info.size());
@@ -150,11 +162,17 @@ QString FileTransfer::download(const QString &fileId, const QString &name, const
         return {};
     }
 
+    return downloadUrl(attachmentUrl(fileId), name.isEmpty() ? fileId : name, destinationDir);
+}
+
+QUrl FileTransfer::attachmentUrl(const QString &fileId) const
+{
+    if (fileId.isEmpty() || m_baseUrl.isEmpty() || m_token.isEmpty()) return {};
     QUrl url(m_baseUrl + QStringLiteral("/files/") + QString::fromUtf8(QUrl::toPercentEncoding(fileId)));
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("t"), m_token);
     url.setQuery(query);
-    return downloadUrl(url, name.isEmpty() ? fileId : name, destinationDir);
+    return url;
 }
 
 QString FileTransfer::downloadUrl(const QUrl &url, const QString &name, const QString &destinationDir)
@@ -257,11 +275,21 @@ QString FileTransfer::downloadUrl(const QUrl &url, const QString &name, const QS
     return transfer->transferId;
 }
 
+void FileTransfer::abortUpload(const QString &id)
+{
+    auto env = EnvelopeFactory::event();
+    auto *body = env.mutable_file_done();
+    body->set_transfer_id(id.toStdString());
+    body->set_ok(false);
+    m_network->post(env);
+}
+
 void FileTransfer::cancel(const QString &transferId)
 {
     Transfer *transfer = m_transfers.take(transferId);
     if (!transfer)
         return;
+    if (transfer->upload && !transfer->fileId.isEmpty()) abortUpload(transferId);
     if (transfer->reply)
         transfer->reply->abort();
     m_model->setState(transferId, TransferModel::State::Cancelled);
@@ -275,6 +303,7 @@ void FileTransfer::fail(Transfer *transfer, const QString &reason)
     const QString id = transfer->transferId;
     qCWarning(lcNet) << "Transfer" << id << "failed:" << reason;
     m_transfers.remove(id);
+    if (transfer->upload && !transfer->fileId.isEmpty()) abortUpload(id);
     m_model->setState(id, TransferModel::State::Failed);
     Q_EMIT failed(id, reason);
     delete transfer;
@@ -311,8 +340,13 @@ void FileTransfer::startUpload(Transfer *transfer)
             [this, watcher, id = transfer->transferId] {
                 watcher->deleteLater();
                 Transfer *transfer = m_transfers.value(id);
-                if (!transfer)
+                if (!transfer) {
+                    // The user may have cancelled while the offer was in flight.
+                    try {
+                        if (watcher->result().has_file_accept()) abortUpload(id);
+                    } catch (const std::exception &) {}
                     return;
+                }
                 proto::Envelope reply;
                 try {
                     reply = watcher->result();

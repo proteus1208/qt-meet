@@ -15,6 +15,8 @@ SessionController::SessionController(NetworkClient *network, QObject *parent)
     : QObject(parent)
     , m_network(network)
 {
+    connect(&m_retry, &RetryCountdown::changed, this, &SessionController::retryChanged);
+    connect(&m_retry, &RetryCountdown::elapsed, this, &SessionController::dial);
     connect(m_network, &NetworkClient::stateChanged, this, [this](NetworkClient::State state) {
         Q_EMIT connectedChanged();
         if (state == NetworkClient::State::Connected && m_onConnected) {
@@ -23,16 +25,20 @@ SessionController::SessionController(NetworkClient *network, QObject *parent)
         } else if (state == NetworkClient::State::Disconnected) {
             if (m_loggedIn) {
                 m_error = tr("Connection lost. Check the server and sign in again.");
+                if (m_reconnect && prepareSaved()) {
+                    m_error = tr("Connection lost.");
+                    m_retry.schedule();
+                }
                 clearSession();
                 Q_EMIT errorChanged();
             } else if (m_busy) {
-                failLogin(tr("Connection closed. Check the server address and port."));
+                failLogin(tr("Connection closed. Check the server address and port."), true);
             }
         }
     });
     connect(m_network, &NetworkClient::errorOccurred, this, [this](const QString &msg) {
         if (m_busy)
-            failLogin(msg);
+            failLogin(msg, true);
     });
 }
 
@@ -70,6 +76,7 @@ void SessionController::setServerHost(const QString &host)
 {
     if (m_serverHost == host)
         return;
+    if (m_busy || retrySeconds()) cancelLogin();
     m_serverHost = host;
     Q_EMIT serverHostChanged();
 }
@@ -83,6 +90,7 @@ void SessionController::setServerPort(int port)
 {
     if (m_serverPort == quint16(port))
         return;
+    if (m_busy || retrySeconds()) cancelLogin();
     m_serverPort = quint16(port);
     Q_EMIT serverHostChanged();
 }
@@ -137,30 +145,138 @@ int SessionController::defaultMeetingBitrateKbps() const
     return m_defaultMeetingBitrateKbps;
 }
 
+void SessionController::restoreLogin(const QString &profile)
+{
+    m_store.setProfile(profile);
+    if (!m_store.load(m_saved))
+        storageFailure(tr("Saved sign-in is unavailable. Enter your password again."));
+    m_saved.password.clear();
+    if (!m_saved.username.isEmpty()) {
+        setServerHost(m_saved.host);
+        setServerPort(m_saved.port);
+    }
+    Q_EMIT savedLoginChanged();
+}
+
+void SessionController::storageFailure(const QString &message)
+{
+    m_error = message;
+    Q_EMIT errorChanged();
+    Q_EMIT storageError(message);
+}
+
+bool SessionController::forgetLogin()
+{
+    if (retrySeconds()) cancelLogin();
+    if (!m_store.remove()) {
+        storageFailure(tr("Could not remove the saved sign-in."));
+        return false;
+    }
+    m_saved = {};
+    m_reconnect = false;
+    Q_EMIT savedLoginChanged();
+    return true;
+}
+
+bool SessionController::changeAutoLogin(bool enabled)
+{
+    if (retrySeconds()) cancelLogin();
+    if (m_saved.username.isEmpty() || enabled == m_saved.automatic) return true;
+    LoginRecord record;
+    if (!m_store.load(record) || record.username != m_saved.username || record.host != m_saved.host
+        || record.port != m_saved.port || record.certificate != m_saved.certificate) {
+        storageFailure(tr("Saved sign-in has changed. Enter your password again."));
+        return false;
+    }
+    record.automatic = enabled;
+    if (!m_store.save(record)) {
+        storageFailure(tr("Could not update automatic sign-in."));
+        return false;
+    }
+    m_saved.automatic = enabled;
+    Q_EMIT savedLoginChanged();
+    return true;
+}
+
+bool SessionController::prepareSaved()
+{
+    LoginRecord record;
+    if (!m_store.load(record) || !record.valid() || record.host != m_serverHost
+        || record.port != m_serverPort || record.username != m_saved.username
+        || record.certificate != m_saved.certificate || record.automatic != m_saved.automatic) {
+        storageFailure(tr("Saved sign-in is unavailable for this server. Enter your password again."));
+        return false;
+    }
+    m_pending = std::move(record);
+    m_registering = false;
+    m_remember = true;
+    m_usingSaved = true;
+    return true;
+}
+
+void SessionController::startAutoLogin()
+{
+    if (m_autoStarted) return;
+    m_autoStarted = true;
+    if (autoLogin() && !m_busy && !m_loggedIn && prepareSaved()) dial();
+}
+
+void SessionController::signIn(const QString &username, const QString &password,
+                               bool remember, bool automatic, bool useSaved)
+{
+    if (m_busy || m_loggedIn) return;
+    m_retry.reset();
+    m_pending = {};
+    m_registering = false;
+    m_usingSaved = false;
+    m_remember = remember && canRemember();
+    if (useSaved) {
+        if (username.trimmed() != m_saved.username || !password.isEmpty() || !m_remember) {
+            failLogin(tr("Enter your password for this account."));
+            return;
+        }
+        if (!prepareSaved()) return;
+    } else {
+        m_pending = {m_serverHost.trimmed(), m_serverPort, username.trimmed(), password, {},
+                     m_remember && automatic};
+    }
+    dial();
+}
+
 void SessionController::login(const QString &username, const QString &password)
 {
-    sendLogin(username, password, false, {});
+    signIn(username, password, false, false, false);
 }
 
 void SessionController::registerUser(const QString &username, const QString &displayName,
                                      const QString &password)
 {
-    sendLogin(username, password, true, displayName);
+    if (m_busy || m_loggedIn) return;
+    m_retry.reset();
+    m_registering = true;
+    m_registrationName = displayName;
+    m_usingSaved = m_remember = false;
+    m_pending = {m_serverHost.trimmed(), m_serverPort, username.trimmed(), password, {}, false};
+    dial();
 }
 
 void SessionController::logout()
 {
-    if (m_network && m_loggedIn) {
-        proto::Envelope env = EnvelopeFactory::request();
-        env.mutable_logout();
-        m_network->post(env);
+    if (!m_loggedIn) {
+        cancelLogin();
+        return;
     }
+    m_retry.reset();
+    proto::Envelope env = EnvelopeFactory::request();
+    env.mutable_logout();
+    m_network->post(env);
     clearSession();
     m_network->disconnectFromServer();
 }
 
 void SessionController::clearSession()
 {
+    m_reconnect = false;
     m_loggedIn = false;
     m_token.clear();
     m_httpBaseUrl.clear();
@@ -168,24 +284,52 @@ void SessionController::clearSession()
     Q_EMIT sessionChanged();
 }
 
-void SessionController::failLogin(const QString &reason)
+void SessionController::cancelLogin()
 {
+    if (m_loggedIn) return;
+    ++m_attempt;
+    m_onConnected = {};
+    m_retry.reset();
+    m_pending = {};
+    m_error.clear();
+    if (m_busy) {
+        m_busy = false;
+        m_network->disconnectFromServer();
+        Q_EMIT busyChanged();
+    }
+    Q_EMIT errorChanged();
+}
+
+void SessionController::retryNow()
+{
+    if (!retrySeconds() || m_loggedIn || m_busy) return;
+    m_retry.reset();
+    dial();
+}
+
+void SessionController::failLogin(const QString &reason, bool transient)
+{
+    ++m_attempt;
     m_onConnected = {};
     m_busy = false;
     m_error = reason;
     m_network->disconnectFromServer();
+    if (transient && !m_registering && !m_pending.password.isEmpty()) {
+        m_retry.schedule();
+    } else {
+        m_pending = {};
+        m_retry.reset();
+    }
     Q_EMIT busyChanged();
     Q_EMIT errorChanged();
     Q_EMIT loginFailed(m_error);
 }
 
-void SessionController::sendLogin(const QString &username, const QString &password, bool registerNew,
-                                  const QString &displayName)
+void SessionController::dial()
 {
-    if (m_busy || m_loggedIn)
-        return;
-    if (m_serverHost.trimmed().isEmpty() || !m_serverPort || username.trimmed().isEmpty()
-        || password.isEmpty()) {
+    if (m_busy || m_loggedIn) return;
+    if (m_pending.host.isEmpty() || !m_pending.port || m_pending.username.isEmpty()
+        || m_pending.password.isEmpty()) {
         failLogin(tr("Enter a server, port, username and password."));
         return;
     }
@@ -195,35 +339,39 @@ void SessionController::sendLogin(const QString &username, const QString &passwo
     Q_EMIT busyChanged();
     Q_EMIT errorChanged();
 
-    // Each attempt dials the requested endpoint, including after changing servers.
     const auto attempt = ++m_attempt;
-    m_onConnected = [this, attempt, username, password, registerNew, displayName] {
+    m_onConnected = [this, attempt] {
+        const auto cert = m_network->peerCertificateDigest();
+        if (cert.isEmpty() || (!m_pending.certificate.isEmpty() && m_pending.certificate != cert)) {
+            failLogin(tr("The server certificate changed. Verify the server before entering your password again."));
+            return;
+        }
+        m_pending.certificate = cert;
         proto::Envelope env = EnvelopeFactory::request();
         auto *req = env.mutable_login_req();
-        req->set_username(username.trimmed().toStdString());
-        req->set_password(password.toStdString());
-        req->set_register_new(registerNew);
-        req->set_display_name(displayName.toStdString());
+        req->set_username(m_pending.username.toStdString());
+        req->set_password(m_pending.password.toStdString());
+        req->set_register_new(m_registering);
+        if (m_registering) req->set_display_name(m_registrationName.toStdString());
         req->set_client_version("0.1.0");
 
         auto *watcher = new QFutureWatcher<proto::Envelope>(this);
         connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, attempt] {
             watcher->deleteLater();
-            if (!m_busy || attempt != m_attempt)
-                return;
+            if (!m_busy || attempt != m_attempt) return;
             try {
                 onLoginReply(watcher->result());
             } catch (const std::exception &ex) {
-                failLogin(QString::fromUtf8(ex.what()));
+                failLogin(QString::fromUtf8(ex.what()), true);
             }
         });
         watcher->setFuture(m_network->request(env, 10000));
     };
     QTimer::singleShot(10000, this, [this, attempt] {
         if (attempt == m_attempt && m_onConnected)
-            failLogin(tr("Connection timed out. Check the server address and port."));
+            failLogin(tr("Connection timed out. Check the server address and port."), true);
     });
-    m_network->connectToServer(m_serverHost.trimmed(), m_serverPort);
+    m_network->connectToServer(m_pending.host, quint16(m_pending.port));
 }
 
 void SessionController::onLoginReply(const proto::Envelope &reply)
@@ -236,7 +384,14 @@ void SessionController::onLoginReply(const proto::Envelope &reply)
     const auto &res = reply.login_res();
     if (!res.ok()) {
         switch (res.error()) {
-        case proto::ERR_UNAUTHORIZED: failLogin(tr("Incorrect username or password.")); break;
+        case proto::ERR_FORBIDDEN: failLogin(tr("Your account is awaiting administrator approval. Sign in once approved.")); break;
+        case proto::ERR_UNAUTHORIZED:
+            if (m_usingSaved) forgetLogin();
+            failLogin(tr("Incorrect username or password."));
+            break;
+        case proto::ERR_BUSY:
+            failLogin(tr("The server is busy."), true);
+            break;
         case proto::ERR_CONFLICT: failLogin(tr("That username is taken. Try another or sign in.")); break;
         case proto::ERR_INVALID: failLogin(tr("Enter a username and password.")); break;
         default: failLogin(tr("Sign-in failed. Please try again.")); break;
@@ -244,6 +399,15 @@ void SessionController::onLoginReply(const proto::Envelope &reply)
         return;
     }
 
+    m_retry.reset();
+    const bool saveFailed = m_remember && !m_usingSaved && !m_store.save(m_pending);
+    m_reconnect = m_remember && !saveFailed && m_pending.automatic;
+    if (m_remember && !saveFailed) {
+        m_saved = m_pending;
+        m_saved.password.clear();
+        Q_EMIT savedLoginChanged();
+    }
+    m_pending = {};
     m_busy = false;
     Q_EMIT busyChanged();
     m_me = res.me();
@@ -279,6 +443,7 @@ void SessionController::onLoginReply(const proto::Envelope &reply)
     m_error.clear();
     Q_EMIT errorChanged();
     Q_EMIT sessionChanged();
+    if (saveFailed) Q_EMIT storageError(tr("Signed in, but this device could not save the login."));
     qCInfo(lcApp) << "Logged in as" << displayName() << "id" << userId();
 }
 

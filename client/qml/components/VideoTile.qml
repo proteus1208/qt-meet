@@ -31,7 +31,7 @@ Rectangle {
     border.color: speaking ? theme.success : theme.border
     clip: true
 
-    VideoOutput {
+    VideoSurface {
         id: output
         visible: tile.videoOn && sourceRect.width > 0
         anchors.fill: parent
@@ -55,7 +55,7 @@ Rectangle {
         height: 36
         gradient: Gradient {
             GradientStop { position: 0.0; color: "transparent" }
-            GradientStop { position: 1.0; color: "#CC0B0E17" }
+            GradientStop { position: 1.0; color: "#f20b0e17" }
         }
     }
 
@@ -74,14 +74,14 @@ Rectangle {
             width: Math.min(implicitWidth, Math.max(0, tile.width - 78))
             elide: Text.ElideRight
             textFormat: Text.PlainText
-            color: theme.text
+            color: "white"
             font.pixelSize: 13
             font.bold: true
         }
         Label {
             visible: !tile.audioOn
             text: qsTr("muted")
-            color: theme.danger
+            color: "#ffadb6"
             font.pixelSize: 12
         }
     }

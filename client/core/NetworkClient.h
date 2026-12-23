@@ -39,6 +39,7 @@ public:
     void                     post(proto::Envelope envelope);
 
     State state() const;
+    QByteArray peerCertificateDigest() const { return m_peerCertificate; }
 
 Q_SIGNALS:
     void envelopeReceived(const qm::proto::Envelope &envelope);
@@ -53,6 +54,8 @@ private:
 
     QThread  m_thread;
     NetworkWorker *m_worker = nullptr;
+    quint64 m_generation = 0;
+    QByteArray m_peerCertificate;
     QString  m_host;
     quint16  m_port = 7400;
     QString  m_caFile;

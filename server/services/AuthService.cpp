@@ -43,6 +43,7 @@ AuthService::AuthService(StorageManager *storage, SessionRegistry *sessions,
 
 void AuthService::setSettings(const ServerSettings &settings)
 {
+    QWriteLocker lock(&m_authLock);
     m_settings = settings;
 }
 
@@ -74,8 +75,22 @@ QByteArray AuthService::newSalt()
     return salt;
 }
 
+bool AuthService::resetPassword(quint64 user, const QString &password)
+{
+    if (!user || password.isEmpty()) return false;
+    const auto salt = newSalt();
+    const auto hash = hashPassword(password, salt);
+    // Do not let a concurrent login bind using the old password after revocation.
+    QWriteLocker lock(&m_authLock);
+    if (!m_storage->updatePassword(user, salt, hash).result()) return false;
+    if (m_http) m_http->revokeUser(user);
+    m_sessions->disconnectUser(user);
+    return true;
+}
+
 void AuthService::onLogin(const RequestContext &context, const proto::Envelope &envelope)
 {
+    QReadLocker lock(&m_authLock);
     const auto &req = envelope.login_req();
     const QString username = QString::fromStdString(req.username()).trimmed();
     const QString password = QString::fromStdString(req.password());
@@ -101,6 +116,7 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
             return;
         }
         UserRecord record;
+        record.approved = m_settings.autoAccept;
         record.username = username;
         record.displayName = displayName.isEmpty() ? username : displayName;
         record.salt = newSalt();
@@ -122,6 +138,13 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
             m_sessions->sendToConn(context.conn, reply);
             return;
         }
+    }
+
+    if (!user->approved) {
+        res->set_ok(false);
+        res->set_error(proto::ERR_FORBIDDEN);
+        m_sessions->sendToConn(context.conn, reply);
+        return;
     }
 
     m_sessions->bind(context.conn, user->id, user->displayName, user->username);

@@ -58,7 +58,7 @@ int main(int argc, char *argv[])
     qm::HwDetector::startBenchmark();
     qm::ClientApp client(config.client());
     client.registerQml();
-    client.start();
+    client.start(configPath);
 
     qm::DesktopShell shell(QStringLiteral("QtMeet"));
     shell.setShowHotkey(config.client().showHotkey);

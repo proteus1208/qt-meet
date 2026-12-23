@@ -41,6 +41,8 @@ public:
     QString hostedFolder() const;
     bool    httpMediaListening() const;
 
+    void setAutoAccept(bool enabled);
+    bool resetPassword(quint64 user, const QString &password);
     void          setTransportMode(TransportMode mode);
     TransportMode transportMode() const;
     void          setDefaultChannelBitrateKbps(int kbps);

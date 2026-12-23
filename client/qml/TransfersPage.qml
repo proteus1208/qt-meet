@@ -57,6 +57,7 @@ SectionPage {
                 color: row.model.state === 3 ? page.theme.danger : row.model.state === 2 ? page.theme.success : page.theme.textMuted
                 text: [qsTr("Preparing"), row.model.isUpload ? qsTr("Uploading") : qsTr("Downloading"),
                        qsTr("Complete"), qsTr("Failed"), qsTr("Cancelled")][row.model.state]
+                      + (row.model.state === 1 && row.model.total ? "  " + Math.floor(row.model.progress * 100) + "%" : "")
             }
             ActionButton {
                 visible: row.running

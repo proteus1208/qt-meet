@@ -9,6 +9,13 @@
 #include "common/DesktopShell.h"
 #include "media/MediaSource.h"
 #include "ServerApp.h"
+#include "storage/StorageManager.h"
+#include "services/AuthService.h"
+#include "net/SessionRegistry.h"
+#include "net/NetWorker.h"
+#include "services/FileService.h"
+#include <QSqlQuery>
+#include <QSqlDatabase>
 #include "streaming/Sfu.h"
 #include "streaming/ChannelPublisher.h"
 extern "C" {
@@ -20,6 +27,59 @@ class AdminTests : public QObject {
 private Q_SLOTS:
     void initTestCase() {
         QQuickStyle::setStyle("Basic");
+    }
+
+    void existingAccounts() {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("old.sqlite");
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v1");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, display_name TEXT,"
+                           " password_hash BLOB, salt BLOB, created_ms INTEGER)"));
+            QVERIFY(q.exec("CREATE TABLE messages(file_id TEXT)"));
+            QVERIFY(q.exec("INSERT INTO users VALUES(3, 'original', 'Original', X'41', X'42', 1)"));
+            QVERIFY(q.exec("PRAGMA user_version=1"));
+        }
+        QSqlDatabase::removeDatabase("v1");
+        qm::StorageManager db(path);
+        QVERIFY(db.start().result());
+        const auto user = db.userById(3).result();
+        QVERIFY(user && user->approved);
+        QCOMPARE(user->passwordHash, QByteArray("A"));
+        db.stop();
+    }
+
+    void cancelledUploads() {
+        QTemporaryDir temp;
+        qm::StorageManager db(temp.filePath("users.sqlite"));
+        QVERIFY(db.start().result());
+        qm::SessionRegistry sessions;
+        qm::FileService files(&db, &sessions, temp.path());
+        qm::RequestContext ctx{};
+        ctx.conn = 42;
+        ctx.user = 5;
+        qm::proto::Envelope message;
+        auto *offer = message.mutable_file_offer();
+        offer->set_transfer_id("cancel-test");
+        offer->set_name("report.txt");
+        offer->set_sha256(std::string(64, 'a'));
+        offer->set_size(1024);
+        files.handle(ctx, message);
+        QDir staging(temp.filePath(".partial"));
+        QCOMPARE(staging.entryList(QDir::Files).size(), 1);
+        qm::proto::Envelope cancel;
+        cancel.mutable_file_done()->set_transfer_id("cancel-test");
+        files.handle(ctx, cancel);
+        QVERIFY(staging.entryList(QDir::Files).isEmpty());
+        files.handle(ctx, message);
+        QCOMPARE(staging.entryList(QDir::Files).size(), 1);
+        files.abortUploadsOf(ctx.conn);
+        QVERIFY(staging.entryList(QDir::Files).isEmpty());
+        QVERIFY(!db.fileBySha(QString(64, 'a')).result());
+        db.stop();
     }
 
     void service() {
@@ -40,7 +100,7 @@ private Q_SLOTS:
         QSignalSpy scans(&admin, &qm::AdminController::sourcesChanged);
         qm::DesktopShell shell("Admin test");
         qmlRegisterSingletonInstance("QtMeet.Server", 1, 0, "Admin", &admin);
-        qmlRegisterSingletonInstance("QtMeet.Server", 1, 0, "Shell", &shell);
+        qmlRegisterSingletonInstance("QtMeet", 1, 0, "Shell", &shell);
         QQmlApplicationEngine engine;
         QSignalSpy warnings(&engine, &QQmlEngine::warnings);
         engine.load(QUrl("qrc:/qml/AdminMain.qml"));
@@ -52,6 +112,44 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
         QTRY_VERIFY(admin.running());
         QVERIFY(server.httpMediaListening());
+        QVERIFY(admin.autoAccept());
+        admin.setAutoAccept(false);
+        qm::AppConfig saved;
+        saved.load(temp.filePath("server.ini"));
+        QVERIFY(!saved.server().autoAccept);
+        qm::AuthService auth(server.storage(), server.sessions(), nullptr, server.settings());
+        qm::proto::Envelope request;
+        auto *login = request.mutable_login_req();
+        login->set_register_new(true);
+        login->set_username("pending");
+        login->set_password("before");
+        qm::RequestContext ctx{};
+        ctx.conn = 888;
+        qm::NetWorker worker(QSslConfiguration::defaultConfiguration());
+        server.sessions()->registerConnection(ctx.conn, &worker);
+        auth.handle(ctx, request);
+        const auto user = server.storage()->userByName("pending").result();
+        QVERIFY(user && !user->approved);
+        QCOMPARE(server.sessions()->userOf(ctx.conn), 0ULL);
+        QVERIFY(server.storage()->searchUsers("", 10).result().isEmpty());
+        login->set_register_new(false);
+        auth.handle(ctx, request);
+        QCOMPARE(server.sessions()->userOf(ctx.conn), 0ULL);
+        QVERIFY(admin.approveUser(user->id));
+        QCOMPARE(server.storage()->searchUsers("", 10).result().size(), 1);
+        QVERIFY(!auth.resetPassword(user->id, ""));
+        QVERIFY(admin.resetPassword(user->id, "after"));
+        const auto reset = server.storage()->userById(user->id).result();
+        QVERIFY(reset && reset->approved && reset->salt != user->salt);
+        QCOMPARE(reset->passwordHash, qm::AuthService::hashPassword("after", reset->salt));
+        QVERIFY(reset->passwordHash != qm::AuthService::hashPassword("before", reset->salt));
+        auth.handle(ctx, request);
+        QCOMPARE(server.sessions()->userOf(ctx.conn), 0ULL);
+        login->set_password("after");
+        auth.handle(ctx, request);
+        QCOMPARE(server.sessions()->userOf(ctx.conn), user->id);
+        server.sessions()->unregisterConnection(ctx.conn);
+        admin.setAutoAccept(true);
         QCOMPARE(scans.size(), 0);
         for (int i = 0; i < 5; ++i) {
             window->setProperty("currentPage", i);

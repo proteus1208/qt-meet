@@ -37,6 +37,7 @@ public:
     bool          isOnline(UserId user) const;
     QList<UserId> onlineUsers() const;
 
+    void disconnectUser(UserId user);
     void sendToConn(ConnId conn, const proto::Envelope &envelope);
     void sendTo(UserId user, const proto::Envelope &envelope);
     void broadcast(const QList<UserId> &users, const proto::Envelope &envelope);

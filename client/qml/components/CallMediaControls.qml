@@ -73,6 +73,25 @@ Rectangle {
             kind: root.chatOpen ? "selected" : "secondary"
             text: qsTr("Chat")
             onClicked: root.chatRequested()
+            Rectangle {
+                objectName: "chatBadge"
+                visible: Chat.activeUnread > 0 && !root.chatOpen
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: -6
+                height: 21
+                width: Math.max(height, count.implicitWidth + 12)
+                radius: 11
+                color: "#da3657"
+                Label {
+                    id: count
+                    anchors.centerIn: parent
+                    color: "white"
+                    font.bold: true
+                    font.pixelSize: 12
+                    text: Chat.activeUnread > 99 ? "99+" : Chat.activeUnread
+                }
+            }
         }
         ActionButton {
             glyph: "exit"

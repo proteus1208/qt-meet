@@ -17,20 +17,21 @@ public:
     explicit NetworkWorker(QObject *parent = nullptr);
 
 public Q_SLOTS:
-    void connectTo(const QString &host, quint16 port);
+    void connectTo(const QString &host, quint16 port, quint64 generation);
     void disconnectHost();
     void sendFrame(const QByteArray &frame);
 
 Q_SIGNALS:
-    void encrypted();
-    void disconnected();
-    void error(const QString &message);
-    void envelope(const qm::proto::Envelope &env);
+    void encrypted(quint64 generation, const QByteArray &certificate);
+    void disconnected(quint64 generation);
+    void error(quint64 generation, const QString &message);
+    void envelope(quint64 generation, const qm::proto::Envelope &env);
 
 private:
     void onReadyRead();
 
     QSslSocket *m_socket = nullptr;
+    quint64 m_generation = 0;
     FrameCodec  m_codec;
 };
 

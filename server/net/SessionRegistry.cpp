@@ -121,6 +121,16 @@ QList<UserId> SessionRegistry::onlineUsers() const
     return m_userConns.uniqueKeys();
 }
 
+void SessionRegistry::disconnectUser(UserId user)
+{
+    QReadLocker lock(&m_lock);
+    for (auto id : m_userConns.values(user)) {
+        if (auto *worker = m_workers.value(id))
+            QMetaObject::invokeMethod(worker, [worker, id] { worker->closeConnection(id); },
+                                      Qt::QueuedConnection);
+    }
+}
+
 void SessionRegistry::sendToConn(ConnId conn, const proto::Envelope &envelope)
 {
     NetWorker *worker = nullptr;

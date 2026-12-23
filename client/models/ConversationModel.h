@@ -31,6 +31,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void upsertFromMessage(const proto::ChatEvt &message, const QString &title, UserId peer, bool unread);
+    int unread(ConversationId conversation) const;
     void markRead(ConversationId conversation);
     void clear();
 

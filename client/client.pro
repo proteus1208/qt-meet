@@ -4,7 +4,14 @@ include(../config/libs.pri)
 TEMPLATE = app
 TARGET   = QtMeetClient
 DESTDIR  = $$QM_BIN_DIR
-QT      += core gui widgets network multimedia quick qml quickcontrols2 concurrent
+QT      += core gui widgets network multimedia quick qml quickcontrols2 concurrent sql
+
+win32: LIBS += -lcrypt32
+linux:packagesExist(libsecret-1) {
+    CONFIG += link_pkgconfig
+    PKGCONFIG += libsecret-1
+    DEFINES += QM_HAVE_LIBSECRET
+}
 
 qmUseLib(qmrtc)
 qmUseLib(qmmedia)
@@ -26,6 +33,11 @@ HEADERS += \
     controllers/ExplorerController.h \
     controllers/SessionController.h \
     core/CallEngine.h \
+    core/LoginStore.h \
+    core/RetryCountdown.h \
+    core/LocalStore.h \
+    core/SoftwareVideo.h \
+    core/PdfPreview.h \
     core/FileTransfer.h \
     core/NetworkClient.h \
     core/NetworkWorker.h \
@@ -44,6 +56,10 @@ SOURCES += \
     controllers/ExplorerController.cpp \
     controllers/SessionController.cpp \
     core/CallEngine.cpp \
+    core/LoginStore.cpp \
+    core/LocalStore.cpp \
+    core/SoftwareVideo.cpp \
+    core/PdfPreview.cpp \
     core/FileTransfer.cpp \
     core/NetworkClient.cpp \
     core/NetworkWorker.cpp \

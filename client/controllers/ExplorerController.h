@@ -23,6 +23,8 @@ class ExplorerController : public QObject
     Q_PROPERTY(QString currentPath READ currentPath NOTIFY currentPathChanged)
     Q_PROPERTY(bool canGoUp READ canGoUp NOTIFY currentPathChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(QVariantList folderTree READ folderTree NOTIFY treeChanged)
+    Q_PROPERTY(QVariantMap selection READ selection NOTIFY selectionChanged)
     Q_PROPERTY(QUrl mediaUrl READ mediaUrl NOTIFY mediaUrlChanged)
 
 public:
@@ -35,15 +37,22 @@ public:
     bool                busy() const;
     QUrl                mediaUrl() const;
 
+    QVariantList folderTree() const;
+    QVariantMap selection() const { return m_selection; }
+    Q_INVOKABLE void toggleFolder(const QString &path);
+    Q_INVOKABLE void selectEntry(int row);
+    Q_INVOKABLE QVariantList bufferedRanges(QObject *player) const;
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void openPath(const QString &path);
     Q_INVOKABLE void openEntry(int row);           // folder: navigate, file: set mediaUrl
     Q_INVOKABLE void downloadEntry(int row);       // save hosted file to Downloads
     Q_INVOKABLE void goUp();
-    Q_INVOKABLE void openMedia(const QUrl &url);   // local file, http
+    Q_INVOKABLE void openMedia(const QUrl &url, const QString &title = {});   // local file, http
     Q_INVOKABLE void clearMedia();
 
 Q_SIGNALS:
+    void treeChanged();
+    void selectionChanged();
     void currentPathChanged();
     void busyChanged();
     void mediaUrlChanged();
@@ -53,7 +62,8 @@ Q_SIGNALS:
     void errorOccurred(const QString &message);
 
 private:
-    void requestListing(const QString &path);
+    void requestListing(const QString &path, bool treeOnly = false);
+    void updateTree(const proto::DirListRes &listing, bool expand);
     void onListing(const proto::DirListRes &listing);
 
     NetworkClient     *m_network = nullptr;
@@ -65,6 +75,11 @@ private:
     bool               m_busy = false;
     quint64            m_latestListSeq = 0;
     QSet<QString>      m_pendingDownloads;
+    QSet<QString> m_expanded;
+    QHash<QString,QStringList> m_folders;
+    QHash<QString,quint64> m_treeRequests;
+    QString m_previewKey;
+    QVariantMap m_selection;
 };
 
 } // namespace qm

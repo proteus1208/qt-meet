@@ -3,6 +3,10 @@
 #include <QFutureWatcher>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QImage>
+#include "core/LocalStore.h"
 #include <QUrl>
 
 #include "common/EnvelopeFactory.h"
@@ -30,6 +34,10 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
     , m_messages(messages)
     , m_transfers(transfers)
 {
+    connect(m_files->store(), &LocalStore::indexChanged, this, &ChatController::sharedChanged);
+    connect(m_files->store(), &LocalStore::previewReady, this, &ChatController::previewReady);
+    connect(this, &ChatController::activeConversationChanged, this, &ChatController::unreadChanged);
+    connect(this, &ChatController::activeConversationChanged, this, &ChatController::sharedChanged);
     m_searchDebounce = new QTimer(this);
     m_searchDebounce->setSingleShot(true);
     m_searchDebounce->setInterval(250);
@@ -51,6 +59,8 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
     });
     connect(m_session, &SessionController::sessionChanged, this, [this] {
         if (m_session->loggedIn()) {
+            m_files->store()->open(m_session->serverHost() + ":" + QString::number(m_session->serverPort()),
+                                   m_session->userId());
             m_files->setHttpAccess(m_session->httpBaseUrl(), m_session->sessionToken());
             return;
         }
@@ -63,6 +73,7 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
         m_conversations->clear();
         m_messages->clear();
         m_files->setHttpAccess({}, {});
+        m_files->store()->close();
         openConversationWith(0, {});
     });
 
@@ -134,6 +145,44 @@ bool ChatController::canSend() const
 {
     return m_session && m_session->loggedIn()
            && (m_activeConversation != 0 || m_activePeer != 0);
+}
+
+int ChatController::activeUnread() const
+{
+    return m_conversations->unread(m_activeConversation);
+}
+
+void ChatController::setVisibleThread(QObject *thread)
+{
+    if (thread == m_thread) return;
+    m_thread = thread;
+    if (m_thread) m_conversations->markRead(m_activeConversation);
+    Q_EMIT visibleThreadChanged();
+    Q_EMIT unreadChanged();
+}
+
+QUrl ChatController::pasteImage()
+{
+    if (!canSend()) return {};
+    const auto image = QGuiApplication::clipboard()->image();
+    if (image.isNull()) return {};
+    const auto url = m_files->store()->stage(image);
+    if (url.isEmpty()) Q_EMIT errorOccurred(tr("Unable to prepare the pasted image."));
+    return url;
+}
+
+void ChatController::discardDraft(const QUrl &url) { m_files->store()->discard(url); }
+
+QUrl ChatController::attachmentUrl(const QString &id) const { return m_files->attachmentUrl(id); }
+
+QUrl ChatController::preview(const QString &id)
+{
+    return m_files->store()->preview(id, attachmentUrl(id));
+}
+
+QVariantList ChatController::shared(const QString &kind, int limit) const
+{
+    return m_files->store()->shared(m_activeConversation, kind, limit);
 }
 
 void ChatController::clearFinished()
@@ -299,8 +348,12 @@ void ChatController::requestHistory(MessageId before)
             QList<proto::ChatEvt> messages;
             for (const auto &message : res.messages())
                 messages.append(message);
+            m_files->store()->index(messages);
             m_messages->prependHistory(messages, res.has_more());
-            m_conversations->markRead(m_activeConversation);
+            if (m_thread) {
+                m_conversations->markRead(m_activeConversation);
+                Q_EMIT unreadChanged();
+            }
             if (!before) {
                 Q_EMIT activeConversationChanged();
                 Q_EMIT historyReady();
@@ -352,19 +405,26 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
     const QString title = inActive ? m_activePeerName
                                    : meeting ? m_meetings.value(conv) : nameForUser(qint64(peer));
     if (inActive) {
-        if (m_activeConversation == 0 && conv != 0)
+        if (m_activeConversation == 0 && conv != 0) {
             m_activeConversation = conv;
+            Q_EMIT activeConversationChanged();
+        }
         m_messages->setContext(m_activeConversation, me);
         m_messages->appendOrConfirm(message);
-        if (conv != 0)
+        if (m_thread && conv != 0)
             m_conversations->markRead(conv);
     }
 
-    const bool unread = !fromMe && !inActive;
+    m_files->store()->index({message});
+    const bool unread = !fromMe && !(inActive && m_thread);
     m_conversations->upsertFromMessage(message, title, peer, unread);
 
-    if (!fromMe)
-        Q_EMIT incomingMessage(title, QString::fromStdString(message.text()));
+    if (inActive) Q_EMIT unreadChanged();
+    if (unread) {
+        const auto body = message.has_attachment() ? tr("Attachment · %1").arg(
+            QString::fromStdString(message.attachment().name())) : QString::fromStdString(message.text());
+        Q_EMIT incomingMessage(meeting ? title + " · " + nameForUser(from) : title, body);
+    }
 }
 
 void ChatController::onPresence(const proto::PresenceEvt &presence)

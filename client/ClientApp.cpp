@@ -10,6 +10,8 @@
 #include "controllers/SessionController.h"
 #include "core/CallEngine.h"
 #include "core/FileTransfer.h"
+#include "core/SoftwareVideo.h"
+#include "core/RetryCountdown.h"
 #include "core/NetworkClient.h"
 #include "models/ChatModel.h"
 #include "models/ConversationModel.h"
@@ -34,14 +36,17 @@ ClientApp::~ClientApp()
 
 void ClientApp::registerQml()
 {
+    qmlRegisterType<RetryCountdown>("QtMeet", 1, 0, "RetryCountdown");
+    qmlRegisterType<SoftwareVideo>("QtMeet", 1, 0, "SoftwareVideo");
     qmlRegisterSingletonInstance("QtMeet", 1, 0, "Session", m_session.get());
     qmlRegisterSingletonInstance("QtMeet", 1, 0, "Chat", m_chat.get());
     qmlRegisterSingletonInstance("QtMeet", 1, 0, "Call", m_call.get());
     qmlRegisterSingletonInstance("QtMeet", 1, 0, "Explorer", m_explorer.get());
 }
 
-void ClientApp::start()
+void ClientApp::start(const QString &profile)
 {
+    m_session->restoreLogin(profile);
     m_monitor->start();
     m_network->start();
 }

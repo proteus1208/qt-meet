@@ -23,6 +23,7 @@ public:
         TextRole,
         TimestampRole,
         PendingRole,
+        MimeRole,
         FileIdRole,
         FileNameRole,
         FileSizeRole,

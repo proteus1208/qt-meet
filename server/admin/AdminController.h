@@ -17,6 +17,7 @@ class AdminController : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QString hostedFolder READ hostedFolder NOTIFY hostedFolderChanged)
+    Q_PROPERTY(bool autoAccept READ autoAccept WRITE setAutoAccept NOTIFY autoAcceptChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QVariantList onlineUsers READ onlineUsers NOTIFY statsChanged)
     Q_PROPERTY(int connectionCount READ connectionCount NOTIFY statsChanged)
@@ -54,6 +55,10 @@ public:
     void         setDefaultMeetingBitrateKbps(int kbps);
     QStringList  transportModeLabels() const;
 
+    bool autoAccept() const;
+    void setAutoAccept(bool enabled);
+    Q_INVOKABLE bool approveUser(quint64 user);
+    Q_INVOKABLE bool resetPassword(quint64 user, const QString &password);
     Q_INVOKABLE void start();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void chooseFolder(const QUrl &folder);
@@ -74,6 +79,7 @@ public:
     Q_INVOKABLE int audioSourceIndexForLocation(const QString &location) const;
 
 Q_SIGNALS:
+    void autoAcceptChanged();
     void hostedFolderChanged();
     void runningChanged();
     void statsChanged();

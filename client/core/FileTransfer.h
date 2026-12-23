@@ -12,6 +12,7 @@ class QFile;
 
 namespace qm {
 
+class LocalStore;
 class NetworkClient;
 class TransferModel;
 
@@ -26,6 +27,8 @@ public:
     FileTransfer(NetworkClient *network, TransferModel *model, QObject *parent = nullptr);
     ~FileTransfer() override;
 
+    LocalStore *store() const { return m_store; }
+    QUrl attachmentUrl(const QString &fileId) const;
     void setHttpAccess(const QString &baseUrl, const QString &token);
 
     QString upload(const QString &localPath, ConversationId conversation, UserId toUser);
@@ -44,12 +47,14 @@ Q_SIGNALS:
 private:
     struct Transfer;
 
+    void abortUpload(const QString &id);
     void finishUpload(Transfer *transfer);
     void fail(Transfer *transfer, const QString &reason);
     void startUpload(Transfer *transfer);
     void sendNextChunks(Transfer *transfer);
     void onEvent(const proto::Envelope &envelope);
 
+    LocalStore *m_store;
     NetworkClient         *m_network = nullptr;
     TransferModel         *m_model = nullptr;
     QNetworkAccessManager *m_http = nullptr;

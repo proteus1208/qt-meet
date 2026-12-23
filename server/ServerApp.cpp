@@ -153,6 +153,17 @@ QString ServerApp::hostedFolder() const
     return m_settings.hostedFolder;
 }
 
+void ServerApp::setAutoAccept(bool enabled)
+{
+    m_settings.autoAccept = enabled;
+    if (m_auth) m_auth->setSettings(m_settings);
+}
+
+bool ServerApp::resetPassword(quint64 user, const QString &password)
+{
+    return m_auth && m_auth->resetPassword(user, password);
+}
+
 void ServerApp::setTransportMode(TransportMode mode)
 {
     if (m_settings.transportMode == mode)
@@ -306,6 +317,7 @@ void ServerApp::registerHandlers()
     m_dispatcher->registerHandler(proto::Envelope::kChatHistoryReq, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kFileOffer, m_files.get());
     m_dispatcher->registerHandler(proto::Envelope::kFileChunk, m_files.get());
+    m_dispatcher->registerHandler(proto::Envelope::kFileDone, m_files.get());
     m_dispatcher->registerHandler(proto::Envelope::kDirListReq, m_folders.get());
     m_dispatcher->registerHandler(proto::Envelope::kCallInvite, m_meetings.get());
     m_dispatcher->registerHandler(proto::Envelope::kCallAnswer, m_meetings.get());

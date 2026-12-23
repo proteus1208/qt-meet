@@ -9,6 +9,7 @@ namespace qm {
 class TransferModel : public QAbstractListModel
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap latest READ latest NOTIFY latestChanged)
 
 public:
     enum Role {
@@ -35,6 +36,9 @@ public:
     void updateProgress(const QString &transferId, quint64 done, quint64 total = 0);
     void setState(const QString &transferId, State state, const QString &localPath = {});
     void removeFinished();
+    QVariantMap latest() const;
+Q_SIGNALS:
+    void latestChanged();
 
 private:
     struct Item

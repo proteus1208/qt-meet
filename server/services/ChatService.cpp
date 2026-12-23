@@ -92,7 +92,7 @@ void ChatService::onSend(const RequestContext &context, const proto::Envelope &e
     std::optional<FileRecord> file;
     if (!fileId.isEmpty()) {
         file = m_storage->fileById(fileId).result();
-        if (!file || !file->complete) {
+        if (!file || !file->complete || file->owner != context.user) {
             m_sessions->sendToConn(context.conn,
                                    EnvelopeFactory::error(envelope, proto::ERR_NOT_FOUND,
                                                           QStringLiteral("Attachment missing")));

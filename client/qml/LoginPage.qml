@@ -11,10 +11,29 @@ Item {
     readonly property Theme theme: Theme {}
     property bool registerMode: false
     property string error: Session.errorString
+    readonly property bool savedMatch: !registerMode && !!Session.savedUsername
+                                      && Session.matchesSaved(host.text, Number(port.text), user.text)
+    readonly property bool useSaved: savedMatch && remember.checked && !password.text.length
+    readonly property bool waiting: Session.retrySeconds > 0
+    Component.onCompleted: {
+        host.text = Session.serverHost
+        port.text = String(Session.serverPort)
+        user.text = Session.savedUsername
+        remember.checked = !!Session.savedUsername
+        automatic.checked = Session.autoLogin
+    }
+    function edited() {
+        if (waiting) Session.cancelLogin()
+        error = ""
+    }
     function submit() {
         if (Session.busy)
             return
-        if (!host.text.trim() || !port.acceptableInput || !Number.isInteger(Number(port.text)) || !user.text.trim() || !password.text) {
+        if (waiting) {
+            Session.retryNow()
+            return
+        }
+        if (!host.text.trim() || !port.acceptableInput || !Number.isInteger(Number(port.text)) || !user.text.trim() || (!password.text && !useSaved)) {
             const target = !host.text.trim() ? host : !port.acceptableInput || !Number.isInteger(Number(port.text)) ? port : !user.text.trim() ? user : password
             target.forceActiveFocus()
             error = target === port ? qsTr("Enter a port from 1 to 65535.") : qsTr("Enter a server, username and password.")
@@ -26,11 +45,14 @@ Item {
         if (registerMode)
             Session.registerUser(user.text.trim(), display.text.trim(), password.text)
         else
-            Session.login(user.text.trim(), password.text)
+            Session.signIn(user.text.trim(), password.text, remember.checked, automatic.checked, useSaved)
     }
     Connections {
         target: Session
         function onErrorChanged() { page.error = Session.errorString }
+        function onSavedLoginChanged() {
+            if (!Session.savedUsername) automatic.checked = false
+        }
     }
 
     Item {
@@ -52,6 +74,7 @@ Item {
             }
         }
         Brand {
+            wordmark: "white"
             x: parent.width * 0.085
             y: parent.height * 0.067
         }
@@ -115,7 +138,7 @@ Item {
                     objectName: "host"
                     Layout.fillWidth: true
                     glyph: "server"
-                    text: Session.serverHost
+                    onTextEdited: page.edited()
                     placeholderText: qsTr("Host or IP address")
                     enabled: !Session.busy
                     onAccepted: port.forceActiveFocus()
@@ -128,7 +151,7 @@ Item {
                     id: port
                     objectName: "port"
                     Layout.preferredWidth: 86
-                    text: Session.serverPort
+                    onTextEdited: page.edited()
                     validator: IntValidator { bottom: 1; top: 65535; locale: "C" }
                     maximumLength: 5
                     enabled: !Session.busy
@@ -140,6 +163,7 @@ Item {
         Field {
             id: user
             objectName: "username"
+            onTextEdited: page.edited()
             glyph: "user"
             Layout.fillWidth: true
             placeholderText: qsTr("Enter your username")
@@ -161,15 +185,18 @@ Item {
         Field {
             id: password
             objectName: "password"
+            onTextEdited: page.edited()
             glyph: "lock"
             Layout.fillWidth: true
             echoMode: reveal.checked ? TextInput.Normal : TextInput.Password
-            placeholderText: page.registerMode ? qsTr("Choose a password") : qsTr("Enter your password")
+            placeholderText: page.useSaved ? qsTr("••••••••   Saved password")
+                             : page.registerMode ? qsTr("Choose a password") : qsTr("Enter your password")
             rightPadding: 48
             enabled: !Session.busy
             onAccepted: page.submit()
             ActionButton {
                 id: reveal
+                visible: !page.useSaved
                 anchors.right: parent.right
                 anchors.rightMargin: 5
                 anchors.verticalCenter: parent.verticalCenter
@@ -179,6 +206,46 @@ Item {
                 glyph: "eye"
                 hint: checked ? qsTr("Hide password") : qsTr("Show password")
                 onClicked: password.forceActiveFocus()
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !page.registerMode
+            spacing: 10
+            CheckBox {
+                id: remember
+                objectName: "rememberLogin"
+                enabled: Session.canRemember && !Session.busy
+                text: qsTr("Save login")
+                Accessible.description: qsTr("Remember username and password on this device")
+                ToolTip.visible: hovered
+                ToolTip.text: Session.canRemember ? qsTr("Save username and password on this device")
+                                                  : qsTr("Secure storage is unavailable")
+                onToggled: {
+                    page.edited()
+                    if (!checked) {
+                        if (Session.savedUsername && !Session.forgetLogin()) {
+                            checked = true
+                            return
+                        }
+                        automatic.checked = false
+                    }
+                }
+            }
+            Item { Layout.fillWidth: true }
+            CheckBox {
+                id: automatic
+                objectName: "autoLogin"
+                text: qsTr("Auto sign-in")
+                enabled: Session.canRemember && !Session.busy
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Sign in when QtMeet opens")
+                onToggled: {
+                    page.edited()
+                    if (checked) remember.checked = true
+                    if (page.savedMatch && !password.text && !Session.changeAutoLogin(checked))
+                        checked = Session.autoLogin
+                }
             }
         }
         Label {
@@ -191,17 +258,29 @@ Item {
             maximumLineCount: 2
             elide: Text.ElideRight
         }
-        ActionButton {
-            objectName: "submit"
+        RowLayout {
             Layout.fillWidth: true
-            Layout.topMargin: 12
-            Layout.preferredHeight: 49
-            enabled: !Session.busy
-            kind: "primary"
-            text: Session.busy ? qsTr("Connecting…") : page.registerMode ? qsTr("Create account") : qsTr("Sign in")
-            glyph: Session.busy ? "" : "arrow"
-            trailing: true
-            onClicked: page.submit()
+            Layout.topMargin: page.height < 700 ? 2 : 8
+            spacing: 10
+            ActionButton {
+                objectName: "submit"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 48
+                enabled: !Session.busy
+                kind: "primary"
+                text: Session.busy ? qsTr("Connecting…") : page.waiting ? qsTr("Retry now  ·  %1s").arg(Session.retrySeconds)
+                      : page.registerMode ? qsTr("Create account") : qsTr("Sign in")
+                glyph: Session.busy ? "" : page.waiting ? "refresh" : "arrow"
+                trailing: true
+                onClicked: page.submit()
+            }
+            ActionButton {
+                objectName: "stopRetry"
+                visible: page.waiting || (Session.busy && !page.registerMode)
+                text: qsTr("Cancel")
+                Layout.preferredHeight: 48
+                onClicked: Session.cancelLogin()
+            }
         }
         Row {
             Layout.alignment: Qt.AlignHCenter
@@ -218,7 +297,10 @@ Item {
                 text: page.registerMode ? qsTr("Sign in") : qsTr("Create account")
                 ink: page.theme.accent
                 onClicked: {
+                    Session.cancelLogin()
                     page.registerMode = !page.registerMode
+                    password.clear()
+                    user.text = page.registerMode ? "" : Session.savedUsername
                     page.error = ""
                     reveal.checked = false
                     user.forceActiveFocus()

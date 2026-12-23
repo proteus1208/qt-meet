@@ -131,6 +131,7 @@ public:
 Q_SIGNALS:
     void stateChanged();
     void joiningChanged();
+    void meetingJoinFailed(const QString &code);
     void meetingChanged();
     void channelChanged();
     void channelsChanged();

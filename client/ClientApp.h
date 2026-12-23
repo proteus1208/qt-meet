@@ -36,7 +36,7 @@ public:
     ~ClientApp() override;
 
     void registerQml();
-    void start();
+    void start(const QString &profile);
     void shutdown();
 
 private:

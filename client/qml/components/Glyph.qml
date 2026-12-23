@@ -21,6 +21,10 @@ Item {
             fillColor: "transparent"
             PathSvg {
                 path: ({
+                    panel: "M3 5Q3 3 5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19ZM14 3V21",
+                    expand: "M3 9V3H9M15 3H21V9M3 15V21H9M15 21H21V15",
+                    collapse: "M3 9H9V3M15 3V9H21M3 15H9V21M15 21V15H21",
+                    image: "M3 4H21V20H3ZM3 17L9 11L14 16L17 13L21 17M16 8A1 1 0 1 0 18 8A1 1 0 1 0 16 8",
                     music: "M9 18V5L20 3V16M9 9L20 7M9 18A3.5 3 0 1 1 2 18A3.5 3 0 1 1 9 18M20 16A3.5 3 0 1 1 13 16A3.5 3 0 1 1 20 16",
                     muted: "M3 9H7L13 4V20L7 15H3ZM17 10L22 15M22 10L17 15",
                     signal: "M3 19V16M9 19V12M15 19V8M21 19V4",

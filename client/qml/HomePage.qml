@@ -26,7 +26,8 @@ Page {
         if (index === 4)
             Call.refreshChannels()
     }
-    function notify(message, error = false) {
+    function notify(message, error = false, isMessage = false) {
+        notice.isMessage = isMessage
         notice.text = message
         notice.color = error ? theme.danger : theme.text
         hideNotice.restart()
@@ -58,15 +59,30 @@ Page {
     Connections {
         target: Chat
         function onErrorOccurred(reason) { page.notify(reason, true) }
+        function onVisibleThreadChanged() {
+            if (Chat.visibleThread && notice.isMessage) hideNotice.stop()
+        }
+        function onIncomingMessage(fromName, text) {
+            if (!Shell.notificationsEnabled) return
+            if (!page.Window.window.active || !page.Window.window.visible || page.Window.window.visibility === Window.Minimized)
+                Shell.notifyMessage(fromName, text)
+            else
+                page.notify(fromName + "   ·   " + text.slice(0, 96), false, true)
+        }
         function onDownloaded(path) { page.notify(qsTr("Saved to %1").arg(path)) }
     }
     Connections {
         target: Explorer
         function onPlayRequested(name) {
+            hideNotice.stop()
             page.StackView.view.push(Qt.resolvedUrl("PlayerPage.qml"), { mediaName: name })
         }
         function onDownloadStarted(name) { page.notify(qsTr("Downloading %1").arg(name)) }
         function onErrorOccurred(message) { page.notify(message, true) }
+    }
+    Connections {
+        target: Session
+        function onStorageError(message) { page.notify(message, true) }
     }
     Connections {
         target: Shell
@@ -79,7 +95,7 @@ Page {
         Rectangle {
             Layout.fillHeight: true
             Layout.preferredWidth: page.compact ? 84 : 210
-            color: "#141623"
+            color: page.theme.rail
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 15
@@ -115,6 +131,7 @@ Page {
                     text: page.compact ? "" : qsTr("Settings")
                     hint: page.compact ? qsTr("Settings") : ""
                     glyph: "settings"
+                    objectName: "openSettings"
                     onClicked: settings.open()
                 }
                 ActionButton {
@@ -179,11 +196,28 @@ Page {
         anchors.centerIn: parent
         width: 380
         padding: 24
-        onOpened: shortcut.text = Shell.showHotkey
+        onOpened: {
+            shortcut.text = Shell.showHotkey
+            dark.checked = Shell.darkMode
+            notifications.checked = Shell.notificationsEnabled
+        }
         background: Rectangle { color: page.theme.surface; radius: 18; border.color: page.theme.border }
         contentItem: ColumnLayout {
             spacing: 15
             Label { text: qsTr("Settings"); font.pixelSize: 23; font.weight: Font.DemiBold }
+            Switch { id: dark; objectName: "darkMode"; text: qsTr("Dark theme") }
+            Switch { id: notifications; objectName: "notifications"; text: qsTr("Message notifications") }
+            RowLayout {
+                Layout.fillWidth: true
+                Switch {
+                    objectName: "startAtLogin"
+                    enabled: false
+                    checked: false
+                    text: qsTr("Start with Windows")
+                }
+                Item { Layout.fillWidth: true }
+                Label { text: qsTr("Installer only"); color: page.theme.textDim; font.pixelSize: 12 }
+            }
             Label { text: qsTr("Show window shortcut"); color: page.theme.textMuted }
             Field { id: shortcut; Layout.fillWidth: true; placeholderText: "Ctrl+Shift+Q" }
             Label {
@@ -200,6 +234,8 @@ Page {
                     text: qsTr("Save")
                     kind: "primary"
                     onClicked: {
+                        Shell.darkMode = dark.checked
+                        Shell.notificationsEnabled = notifications.checked
                         Shell.showHotkey = shortcut.text.trim()
                         settings.close()
                     }
@@ -219,6 +255,7 @@ Page {
         border.color: "#565977"
         Label {
             id: notice
+            property bool isMessage: false
             anchors.centerIn: parent
             width: parent.width - 40
             horizontalAlignment: Text.AlignHCenter

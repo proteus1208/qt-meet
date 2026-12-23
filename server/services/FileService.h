@@ -1,7 +1,8 @@
 #pragma once
 
 #include <QCryptographicHash>
-#include <QFile>
+#include <QTemporaryFile>
+#include "storage/StorageTypes.h"
 #include <QHash>
 #include <QMutex>
 #include <QString>
@@ -15,7 +16,7 @@ namespace qm {
 class SessionRegistry;
 class StorageManager;
 
-/// Aim: chunked, resumable uploads into a content-addressed blob store (dedup by sha256).
+/// Aim: chunked uploads into a content-addressed blob store (dedup by sha256).
 /// Downloads are served by HttpMediaServer (/files/<fileId>).
 /// Handles: FileOffer, FileChunk. Replies: FileAccept, FileAck, FileDone.
 class FileService : public IHandler
@@ -33,12 +34,13 @@ public:
 private:
     struct Upload
     {
-        QString                             fileId;
+        FileRecord                          record;
+        QMutex                              lock;
         ConnId                              conn = 0;
         quint64                             size = 0;
         quint64                             received = 0;
         QString                             expectedSha;
-        std::unique_ptr<QFile>              file;
+        std::unique_ptr<QTemporaryFile>     file;
         std::unique_ptr<QCryptographicHash> hash;
     };
 

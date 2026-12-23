@@ -8,6 +8,7 @@ import "theme"
 RowLayout {
     id: root
     readonly property Theme theme: Theme {}
+    property bool showShared: width >= 990
     property bool people: false
     signal peopleRequested()
     signal meetingRequested()
@@ -153,6 +154,7 @@ RowLayout {
                                 color: root.theme.primary
                                 Label {
                                     id: badge
+                                    color: "white"
                                     anchors.centerIn: parent
                                     font.pixelSize: 11
                                     text: contact.directory ? "" : contact.model.unread
@@ -204,6 +206,7 @@ RowLayout {
     Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: root.theme.border }
     Item {
         Layout.fillWidth: true
+        Layout.minimumWidth: 310
         Layout.fillHeight: true
         Column {
             visible: !Chat.canSend
@@ -243,7 +246,7 @@ RowLayout {
             spacing: 0
             RowLayout {
                 Layout.fillWidth: true
-                Layout.margins: 21
+                Layout.margins: 16
                 spacing: 12
                 Avatar { name: Chat.activePeerName; seed: Chat.activePeerId; size: 46 }
                 ColumnLayout {
@@ -277,13 +280,26 @@ RowLayout {
                     enabled: !Call.joining
                     glyph: "video"
                     kind: "primary"
-                    text: root.width > 900 ? qsTr("Video call") : ""
+                    text: !root.showShared && root.width > 900 ? qsTr("Video call") : ""
                     hint: qsTr("Video call")
                     onClicked: Call.callUser(Chat.activePeerId, Chat.activePeerName, true)
+                }
+                ActionButton {
+                    objectName: "sharedToggle"
+                    glyph: "panel"
+                    kind: root.showShared ? "selected" : "quiet"
+                    hint: qsTr("Shared images, videos and links")
+                    onClicked: root.showShared = !root.showShared
                 }
             }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.theme.border }
             ChatThread { id: thread; Layout.fillWidth: true; Layout.fillHeight: true }
         }
+    }
+    SharedPanel {
+        visible: root.showShared && Chat.canSend
+        Layout.fillHeight: true
+        Layout.preferredWidth: root.width < 920 ? 226 : 252
+        onCloseRequested: root.showShared = false
     }
 }

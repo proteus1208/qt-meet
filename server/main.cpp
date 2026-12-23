@@ -94,7 +94,7 @@ int main(int argc, char *argv[])
 
     qm::DesktopShell shell(QStringLiteral("QtMeet Server"));
     shell.setShowHotkey(config.server().showHotkey);
-    qmlRegisterSingletonInstance("QtMeet.Server", 1, 0, "Shell", &shell);
+    qmlRegisterSingletonInstance("QtMeet", 1, 0, "Shell", &shell);
 
     if (instance) {
         QObject::connect(instance.get(), &qm::SingleInstance::activationRequested, &shell,

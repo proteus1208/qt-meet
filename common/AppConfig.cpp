@@ -69,6 +69,7 @@ bool AppConfig::load(const QString &path)
                                                                  : TransportMode::Direct;
     m_server.defaultChannelBitrateKbps =
         s.value(QStringLiteral("defaultChannelBitrateKbps"), 1200).toInt();
+    m_server.autoAccept = s.value(QStringLiteral("autoAccept"), true).toBool();
     m_server.defaultCallBitrateKbps =
         s.value(QStringLiteral("defaultCallBitrateKbps"), 1200).toInt();
     m_server.defaultMeetingBitrateKbps =
@@ -116,6 +117,7 @@ bool AppConfig::save(const QString &path) const
     s.setValue(QStringLiteral("transportMode"),
                m_server.transportMode == TransportMode::Multicast ? 1 : 0);
     s.setValue(QStringLiteral("defaultChannelBitrateKbps"), m_server.defaultChannelBitrateKbps);
+    s.setValue(QStringLiteral("autoAccept"), m_server.autoAccept);
     s.setValue(QStringLiteral("defaultCallBitrateKbps"), m_server.defaultCallBitrateKbps);
     s.setValue(QStringLiteral("defaultMeetingBitrateKbps"), m_server.defaultMeetingBitrateKbps);
     s.setValue(QStringLiteral("showHotkey"), m_server.showHotkey);

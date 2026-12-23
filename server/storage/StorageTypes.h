@@ -16,6 +16,7 @@ struct UserRecord
     QByteArray passwordHash;
     QByteArray salt;
     qint64     createdMs = 0;
+    bool       approved = true;
 };
 
 struct ConversationRecord

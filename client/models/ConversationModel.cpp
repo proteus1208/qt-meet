@@ -94,6 +94,13 @@ void ConversationModel::upsertFromMessage(const proto::ChatEvt &message, const Q
     endInsertRows();
 }
 
+int ConversationModel::unread(ConversationId conversation) const
+{
+    for (const auto &item : m_items)
+        if (item.id == conversation) return item.unread;
+    return 0;
+}
+
 void ConversationModel::markRead(ConversationId conversation)
 {
     for (int row = 0; row < m_items.size(); ++row) {

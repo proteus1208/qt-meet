@@ -697,7 +697,7 @@ void CallController::joinMeeting(const QString &code, bool audio, bool video)
 
     setJoining(true);
     auto *watcher = new QFutureWatcher<proto::Envelope>(this);
-    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, video] {
+    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, video, trimmed] {
         watcher->deleteLater();
         if (!m_joining || !m_session->loggedIn())
             return;
@@ -705,12 +705,16 @@ void CallController::joinMeeting(const QString &code, bool audio, bool video)
         try {
             const proto::Envelope reply = watcher->result();
             if (reply.has_error()) {
+                const auto error = reply.error().code();
+                if (error == proto::ERR_BUSY || error == proto::ERR_NOT_FOUND || error == proto::ERR_INTERNAL)
+                    Q_EMIT meetingJoinFailed(trimmed);
                 Q_EMIT errorOccurred(QString::fromStdString(reply.error().message()));
                 return;
             }
             if (reply.has_meeting_joined())
                 enterMeeting(reply.meeting_joined(), video);
         } catch (const std::exception &ex) {
+            Q_EMIT meetingJoinFailed(trimmed);
             Q_EMIT errorOccurred(QString::fromUtf8(ex.what()));
         }
     });

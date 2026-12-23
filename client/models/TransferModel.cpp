@@ -5,6 +5,23 @@ namespace qm {
 TransferModel::TransferModel(QObject *parent)
     : QAbstractListModel(parent)
 {
+    connect(this, &TransferModel::rowsInserted, this, &TransferModel::latestChanged);
+    connect(this, &TransferModel::rowsRemoved, this, &TransferModel::latestChanged);
+    connect(this, &TransferModel::dataChanged, this, &TransferModel::latestChanged);
+}
+
+QVariantMap TransferModel::latest() const
+{
+    if (m_items.isEmpty()) return {};
+    int row = rowCount() - 1;
+    for (int i = row; i >= 0; --i) {
+        if (m_items[i].state <= State::Running) { row = i; break; }
+    }
+    QVariantMap result;
+    const auto roles = roleNames();
+    for (auto it = roles.begin(); it != roles.end(); ++it)
+        result.insert(QString::fromLatin1(it.value()), data(index(row), it.key()));
+    return result;
 }
 
 int TransferModel::rowCount(const QModelIndex &parent) const

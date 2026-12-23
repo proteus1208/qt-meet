@@ -16,7 +16,7 @@ namespace qm {
 
 namespace {
 
-constexpr int kSchemaVersion = 1;
+constexpr int kSchemaVersion = 2;
 
 // SQLite extended result code SQLITE_CONSTRAINT_UNIQUE.
 const QString kUniqueViolation = QStringLiteral("2067");
@@ -45,10 +45,11 @@ UserRecord readUser(const QSqlQuery &q)
     user.passwordHash = q.value(3).toByteArray();
     user.salt = q.value(4).toByteArray();
     user.createdMs = q.value(5).toLongLong();
+    user.approved = q.value(6).toBool();
     return user;
 }
 
-constexpr auto kUserColumns = "id, username, display_name, password_hash, salt, created_ms";
+constexpr auto kUserColumns = "id, username, display_name, password_hash, salt, created_ms, approved";
 
 } // namespace
 
@@ -154,13 +155,14 @@ QFuture<std::optional<UserRecord>> StorageManager::createUser(const UserRecord &
 
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
         q.prepare(QStringLiteral(
-            "INSERT INTO users (username, display_name, password_hash, salt, created_ms) "
-            "VALUES (?, ?, ?, ?, ?)"));
+            "INSERT INTO users (username, display_name, password_hash, salt, created_ms, approved) "
+            "VALUES (?, ?, ?, ?, ?, ?)"));
         q.addBindValue(created.username);
         q.addBindValue(created.displayName);
         q.addBindValue(created.passwordHash);
         q.addBindValue(created.salt);
         q.addBindValue(created.createdMs);
+        q.addBindValue(int(created.approved));
         if (!q.exec()) {
             if (q.lastError().nativeErrorCode() != kUniqueViolation)
                 qCWarning(lcStorage) << "createUser failed:" << q.lastError().text();
@@ -171,9 +173,31 @@ QFuture<std::optional<UserRecord>> StorageManager::createUser(const UserRecord &
     });
 }
 
-QFuture<QList<UserRecord>> StorageManager::searchUsers(const QString &query, int limit, UserId excludeId)
+QFuture<bool> StorageManager::approveUser(UserId id)
 {
-    return post<QList<UserRecord>>([this, query, limit, excludeId] {
+    return post<bool>([this, id] {
+        QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
+        q.prepare("UPDATE users SET approved=1 WHERE id=? AND approved=0");
+        q.addBindValue(qint64(id));
+        return q.exec() && q.numRowsAffected() == 1;
+    });
+}
+
+QFuture<bool> StorageManager::updatePassword(UserId id, const QByteArray &salt, const QByteArray &hash)
+{
+    return post<bool>([this, id, salt, hash] {
+        QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
+        q.prepare("UPDATE users SET password_hash=?, salt=? WHERE id=?");
+        q.addBindValue(hash);
+        q.addBindValue(salt);
+        q.addBindValue(qint64(id));
+        return q.exec() && q.numRowsAffected() == 1;
+    });
+}
+
+QFuture<QList<UserRecord>> StorageManager::searchUsers(const QString &query, int limit, UserId excludeId, bool includePending)
+{
+    return post<QList<UserRecord>>([this, query, limit, excludeId, includePending] {
         QList<UserRecord> out;
         const QString pattern = likePattern(query);
 
@@ -181,12 +205,13 @@ QFuture<QList<UserRecord>> StorageManager::searchUsers(const QString &query, int
         q.prepare(QStringLiteral(
             R"(SELECT %1 FROM users
                WHERE (username LIKE ? ESCAPE '\' OR display_name LIKE ? ESCAPE '\')
-                 AND id <> ?
+                 AND id <> ? AND (approved = 1 OR ? = 1)
                ORDER BY display_name COLLATE NOCASE
                LIMIT ?)").arg(kUserColumns));
         q.addBindValue(pattern);
         q.addBindValue(pattern);
         q.addBindValue(qint64(excludeId));
+        q.addBindValue(int(includePending));
         q.addBindValue(limit);
         if (!q.exec()) {
             qCWarning(lcStorage) << "searchUsers failed:" << q.lastError().text();
@@ -505,6 +530,18 @@ constexpr auto kFileColumns =
 
 } // namespace
 
+QFuture<bool> StorageManager::canReadFile(const QString &fileId, UserId user)
+{
+    return post<bool>([this, fileId, user] {
+        QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
+        q.prepare("SELECT 1 FROM messages m JOIN conversation_members c "
+                  "ON c.conversation_id=m.conversation_id WHERE m.file_id=? AND c.user_id=? LIMIT 1");
+        q.addBindValue(fileId);
+        q.addBindValue(qint64(user));
+        return q.exec() && q.next();
+    });
+}
+
 QFuture<bool> StorageManager::saveFile(const FileRecord &file)
 {
     return post<bool>([this, file] {
@@ -771,14 +808,19 @@ bool StorageManager::migrate()
             active          INTEGER NOT NULL DEFAULT 1,
             created_ms      INTEGER NOT NULL))"),
 
-        QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion),
     };
+    QStringList statements;
+    if (version < 1) statements = v1;
+    if (version < 2)
+        statements << QStringLiteral("ALTER TABLE users ADD COLUMN approved INTEGER NOT NULL DEFAULT 1")
+                   << QStringLiteral("CREATE INDEX IF NOT EXISTS idx_messages_file ON messages(file_id) WHERE file_id IS NOT NULL");
+    statements << QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion);
 
     if (!db.transaction()) {
         qCCritical(lcStorage) << "Cannot begin migration:" << db.lastError().text();
         return false;
     }
-    for (const QString &statement : v1) {
+    for (const QString &statement : statements) {
         if (!q.exec(statement)) {
             qCCritical(lcStorage) << "Migration failed:" << q.lastError().text() << statement;
             db.rollback();

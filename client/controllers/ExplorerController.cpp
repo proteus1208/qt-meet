@@ -4,6 +4,9 @@
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QMediaPlayer>
+#include <QMediaTimeRange>
+#include "core/LocalStore.h"
 
 #include "common/EnvelopeFactory.h"
 #include "common/Logger.h"
@@ -24,6 +27,13 @@ ExplorerController::ExplorerController(NetworkClient *network, SessionController
     , m_files(files)
 {
     if (m_transfers) {
+        connect(m_transfers->store(), &LocalStore::previewReady, this,
+                [this](const QString &key, const QUrl &url) {
+            if (key != m_previewKey || key.isEmpty()) return;
+            m_selection["image"] = url;
+            m_selection["loading"] = false;
+            Q_EMIT selectionChanged();
+        });
         connect(m_transfers, &FileTransfer::downloaded, this,
                 [this](const QString &id, const QString &localPath) {
                     if (!m_pendingDownloads.remove(id))
@@ -45,6 +55,11 @@ ExplorerController::ExplorerController(NetworkClient *network, SessionController
             m_busy = false;
             Q_EMIT busyChanged();
             m_files->clear();
+            m_expanded.clear();
+            m_folders.clear();
+            m_treeRequests.clear();
+            selectEntry(-1);
+            Q_EMIT treeChanged();
             m_currentPath.clear();
             clearMedia();
             Q_EMIT currentPathChanged();
@@ -99,7 +114,93 @@ void ExplorerController::openPath(const QString &path)
     requestListing(normalized);
 }
 
-void ExplorerController::requestListing(const QString &path)
+QVariantList ExplorerController::folderTree() const
+{
+    QVariantList result;
+    auto visit = [&](auto &&self, const QString &path, int depth) -> void {
+        const auto name = depth ? path.section('/', -1) : tr("Library");
+        result.append(QVariantMap{{"name",name},{"path",path},{"depth",depth},
+                                  {"expanded",m_expanded.contains(path)},
+                                  {"expandable",!m_folders.contains(path) || !m_folders.value(path).isEmpty()}});
+        if (!m_expanded.contains(path)) return;
+        const auto children = m_folders.value(path);
+        for (const auto &child : children) self(self,child,depth + 1);
+    };
+    visit(visit, "/", 0);
+    return result;
+}
+
+void ExplorerController::toggleFolder(const QString &path)
+{
+    if (!m_expanded.remove(path)) {
+        m_expanded.insert(path);
+        requestListing(path, true);
+    }
+    Q_EMIT treeChanged();
+}
+
+void ExplorerController::updateTree(const proto::DirListRes &listing, bool expand)
+{
+    auto path = QString::fromStdString(listing.path());
+    if (path.isEmpty()) path = "/";
+    QStringList children;
+    for (const auto &entry : listing.entries()) {
+        if (!entry.is_dir()) continue;
+        children.append((path == "/" ? path : path + "/") + QString::fromStdString(entry.name()));
+    }
+    m_folders[path] = children;
+    if (expand) {
+        m_expanded.insert(path);
+        while (path != "/") {
+            path = path.left(qMax(qsizetype(1),path.lastIndexOf('/')));
+            m_expanded.insert(path);
+        }
+    }
+    Q_EMIT treeChanged();
+}
+
+QVariantList ExplorerController::bufferedRanges(QObject *object) const
+{
+    QVariantList result;
+    const auto *player = qobject_cast<QMediaPlayer *>(object);
+    if (!player || player->duration() <= 0) return result;
+    const auto ranges = player->bufferedTimeRange().intervals();
+    for (const auto &range : ranges) {
+        const double start = qBound(0., double(range.start()) / player->duration(), 1.);
+        const double end = qBound(start, double(range.end()) / player->duration(), 1.);
+        result.append(QVariantMap{{"start",start},{"length",end-start}});
+    }
+    return result;
+}
+
+void ExplorerController::selectEntry(int row)
+{
+    m_previewKey.clear();
+    m_selection.clear();
+    if (row >= 0 && row < m_files->rowCount() && !m_files->isDir(row)) {
+        const auto index = m_files->index(row);
+        const auto mime = index.data(RemoteFsModel::MimeRole).toString();
+        const auto url = m_files->urlOf(row);
+        const QString name = m_files->nameOf(row);
+        const bool pdf = mime == "application/pdf" || name.endsWith(".pdf", Qt::CaseInsensitive);
+        m_selection = {{"row",row}, {"name",name}, {"mime",mime}, {"bytes",index.data(RemoteFsModel::SizeRole)},
+                       {"playable",index.data(RemoteFsModel::IsPlayableRole)}, {"pdf",pdf}};
+        if (mime.startsWith("video/")) {
+            m_selection["video"] = url;
+        } else if (m_transfers && (pdf || mime.startsWith("image/")) && !url.isEmpty()
+                   && m_selection.value("bytes").toLongLong() <= 32 * 1024 * 1024) {
+            m_previewKey = "hosted:" + currentPath() + "/" + name + ":"
+                         + index.data(RemoteFsModel::ModifiedRole).toString() + ":"
+                         + m_selection.value("bytes").toString();
+            const auto local = m_transfers->store()->preview(m_previewKey, url, pdf);
+            m_selection["image"] = local;
+            m_selection["loading"] = local.isEmpty();
+        }
+    }
+    Q_EMIT selectionChanged();
+}
+
+void ExplorerController::requestListing(const QString &path, bool treeOnly)
 {
     if (!m_session->loggedIn())
         return;
@@ -109,18 +210,25 @@ void ExplorerController::requestListing(const QString &path)
     req->set_path(path.toStdString());
 
     const quint64 seq = env.seq();
-    m_latestListSeq = seq;
-    m_busy = true;
-    Q_EMIT busyChanged();
+    if (treeOnly) m_treeRequests[path] = seq;
+    else {
+        m_treeRequests.remove(path);
+        m_latestListSeq = seq;
+        m_busy = true;
+        Q_EMIT busyChanged();
+    }
 
     auto *watcher = new QFutureWatcher<proto::Envelope>(this);
-    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, seq] {
+    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, seq, path, treeOnly] {
         watcher->deleteLater();
-        if (seq == m_latestListSeq) {
+        if (treeOnly) {
+            if (m_treeRequests.value(path) != seq) return;
+            m_treeRequests.remove(path);
+        } else if (seq == m_latestListSeq) {
             m_busy = false;
             Q_EMIT busyChanged();
         }
-        if (seq != m_latestListSeq)
+        if (!treeOnly && seq != m_latestListSeq)
             return;
 
         proto::Envelope reply;
@@ -137,7 +245,8 @@ void ExplorerController::requestListing(const QString &path)
         }
         if (!reply.has_dir_list_res())
             return;
-        onListing(reply.dir_list_res());
+        updateTree(reply.dir_list_res(), !treeOnly);
+        if (!treeOnly) onListing(reply.dir_list_res());
     });
     watcher->setFuture(m_network->request(env, 15000));
 }
@@ -214,7 +323,7 @@ void ExplorerController::goUp()
     openPath(slash <= 0 ? QStringLiteral("/") : path.left(slash));
 }
 
-void ExplorerController::openMedia(const QUrl &url)
+void ExplorerController::openMedia(const QUrl &url, const QString &title)
 {
     if (url.isEmpty())
         return;
@@ -227,7 +336,7 @@ void ExplorerController::openMedia(const QUrl &url)
     Q_EMIT mediaUrlChanged();
     const QString path = url.isLocalFile() ? url.fileName()
         : QUrlQuery(url).queryItemValue(QStringLiteral("path"), QUrl::FullyDecoded);
-    Q_EMIT playRequested(path.section(QLatin1Char('/'), -1));
+    Q_EMIT playRequested(title.isEmpty() ? path.section(QLatin1Char('/'), -1) : title);
 }
 
 void ExplorerController::clearMedia()
@@ -263,6 +372,7 @@ void ExplorerController::onListing(const proto::DirListRes &listing)
         adjusted.clear_http_url_prefix();
     }
 
+    selectEntry(-1);
     m_files->setListing(adjusted, m_session->sessionToken());
     const QString listed = QString::fromStdString(adjusted.path());
     if (!listed.isEmpty() && listed != m_currentPath) {

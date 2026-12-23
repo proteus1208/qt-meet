@@ -7,6 +7,10 @@
 #include <QTcpServer>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <QClipboard>
+#include <QPdfWriter>
+#include <QPainter>
+#include "core/LocalStore.h"
 #include <QMediaPlayer>
 #include <QVideoFrame>
 #include <QNetworkAccessManager>
@@ -38,6 +42,8 @@ extern "C" {
 #include "controllers/ExplorerController.h"
 #include "controllers/SessionController.h"
 #include "core/FileTransfer.h"
+#include "core/SoftwareVideo.h"
+#include "core/RetryCountdown.h"
 #include "core/NetworkClient.h"
 #include "models/ChatModel.h"
 #include "models/ConversationModel.h"
@@ -118,6 +124,8 @@ private Q_SLOTS:
         ResourceMonitor::configureGraphics();
         HwDetector::startBenchmark();
         QVERIFY(temp.isValid());
+        qputenv("QTMEET_DATA_DIR", temp.path().toUtf8());
+
         QTcpServer control, media;
         QVERIFY(control.listen(QHostAddress::LocalHost));
         QVERIFY(media.listen(QHostAddress::LocalHost));
@@ -464,6 +472,8 @@ private Q_SLOTS:
         Client a(port), b(port);
         DesktopShell shell("QtMeet test");
         qmlRegisterSingletonInstance("QtMeet", 1, 0, "Shell", &shell);
+        qmlRegisterType<RetryCountdown>("QtMeet", 1, 0, "RetryCountdown");
+        qmlRegisterType<SoftwareVideo>("QtMeet", 1, 0, "SoftwareVideo");
         qmlRegisterSingletonInstance("QtMeet", 1, 0, "Session", &a.session);
         qmlRegisterSingletonInstance("QtMeet", 1, 0, "Chat", &a.chat);
         qmlRegisterSingletonInstance("QtMeet", 1, 0, "Call", &a.call);
@@ -529,6 +539,16 @@ private Q_SLOTS:
         a.chat.sendText("Great. I'll share my screen.\nSee you in a minute!");
         QTRY_COMPARE(b.messages.rowCount(), 3);
         snapshot("thread");
+        QVERIFY(item("messageList")->property("reuseItems").toBool());
+        const auto dark = window->color();
+        shell.setDarkMode(false);
+        QTRY_VERIFY(window->color() != dark);
+        snapshot("thread-light");
+        shell.setDarkMode(true);
+        QTRY_COMPARE(window->color(), dark);
+        shell.setNotificationsEnabled(false);
+        QVERIFY(!shell.notificationsEnabled());
+        shell.setNotificationsEnabled(true);
         auto navigate = [&](int index) {
             QVERIFY(QMetaObject::invokeMethod(item("home"), "navigate", Q_ARG(QVariant, QVariant(index))));
         };
@@ -552,6 +572,11 @@ private Q_SLOTS:
         navigate(3);
         QTRY_COMPARE(a.files.rowCount(), 1);
         snapshot("files");
+        QCOMPARE(a.explorer.folderTree().size(), 2);
+        a.explorer.toggleFolder("/");
+        QCOMPARE(a.explorer.folderTree().size(), 1);
+        a.explorer.toggleFolder("/");
+        QTRY_COMPARE(a.explorer.folderTree().size(), 2);
         a.explorer.openEntry(0);
         QTRY_COMPARE(a.explorer.currentPath(), "/album");
         QTRY_COMPARE(a.files.rowCount(), 1);
@@ -603,11 +628,78 @@ private Q_SLOTS:
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, trackCenter.toPoint());
         QTRY_VERIFY(qAbs(player->position() - 3500) < 150);
         snapshot("player");
+        QTest::mouseDClick(window, Qt::LeftButton, {}, QPoint(480,300));
+        QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+        QTest::qWait(510);
+        QCOMPARE(player->playbackState(), QMediaPlayer::PausedState);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(window->visibility() != QWindow::FullScreen);
+        QTest::mouseClick(window, Qt::LeftButton, {}, QPoint(480,300));
+        QTRY_COMPARE(player->playbackState(), QMediaPlayer::PlayingState);
         QVERIFY(QMetaObject::invokeMethod(item("closePlayer"), "click"));
         QTRY_VERIFY(a.explorer.mediaUrl().isEmpty());
         QTRY_VERIFY(!item("PlayerPage"));
+        QImage photo(420, 220, QImage::Format_RGB32);
+        photo.fill(QColor("#3990d5"));
+        {
+            QPainter p(&photo);
+            p.setPen(Qt::white);
+            p.setFont(QFont("Segoe UI", 26));
+            p.drawText(photo.rect(), Qt::AlignCenter, "Design review");
+        }
+        QVERIFY(photo.save(temp.filePath("library/photo.png")));
+        {
+            QPdfWriter pdf(temp.filePath("library/plan.pdf"));
+            QPainter p(&pdf);
+            p.drawImage(QRect(0, 0, pdf.width(), pdf.height()/3), photo);
+        }
         a.explorer.goUp();
         QTRY_COMPARE(a.explorer.currentPath(), "/");
+        QTRY_COMPARE(a.files.rowCount(), 3);
+        for (int i = 0; i < 3; ++i) {
+            if (a.files.isDir(i)) continue;
+            a.explorer.selectEntry(i);
+            QTRY_VERIFY_WITH_TIMEOUT(!a.explorer.selection().value("loading").toBool(), 8000);
+            const auto cover = a.explorer.selection().value("image").toUrl();
+            QVERIFY(cover.isLocalFile());
+            QVERIFY(!QImage(cover.toLocalFile()).isNull());
+            snapshot(a.files.nameOf(i).endsWith(".pdf") ? "pdf" : "photo");
+        }
+        const auto clip = qEnvironmentVariable("QTMEET_TEST_VIDEO");
+        if (!clip.isEmpty()) {
+            QVERIFY(QFile::copy(clip, temp.filePath("library/clip.mp4")));
+            a.explorer.refresh();
+            QTRY_COMPARE(a.files.rowCount(), 4);
+            int row = 0;
+            while (row < 4 && a.files.nameOf(row) != "clip.mp4") ++row;
+            QVERIFY(row < 4);
+            a.explorer.selectEntry(row);
+            auto *preview = qobject_cast<QMediaPlayer *>(item("previewPlayer"));
+            QVERIFY(preview);
+            QTRY_VERIFY_WITH_TIMEOUT(preview->hasVideo(), 7000);
+            QTRY_VERIFY(preview->position() > 400);
+            QVERIFY(preview->videoSink()->videoFrame().isValid());
+            snapshot("video-preview");
+            a.explorer.openEntry(row);
+            QTRY_VERIFY(item("PlayerPage"));
+            auto *movie = qobject_cast<QMediaPlayer *>(item("mediaPlayer"));
+            QVERIFY(movie);
+            QTRY_VERIFY(movie->hasVideo());
+            QTRY_VERIFY(movie->position() > 600);
+            QVERIFY(movie->videoSink()->videoFrame().isValid());
+            snapshot("movie");
+            if (qEnvironmentVariableIsSet("QTMEET_TEST_PATTERN")) {
+                const auto rendered = window->grabWindow();
+                QVERIFY(!rendered.isNull());
+                // The synthetic test video contains saturated color bars across the middle.
+                int colors = 0;
+                for (int x = 100; x < rendered.width() - 100; x += 16)
+                    if (rendered.pixelColor(x, rendered.height()/2).saturation() > 190) ++colors;
+                QVERIFY(colors > 15);
+            }
+            QVERIFY(QMetaObject::invokeMethod(item("closePlayer"), "click"));
+            QTRY_VERIFY(!item("PlayerPage"));
+        }
         navigate(0);
         QString callId;
         connect(&b.network, &NetworkClient::envelopeReceived, &b.network, [&](const proto::Envelope &env) {
@@ -764,6 +856,21 @@ private Q_SLOTS:
         QTRY_COMPARE(b.call.state(), CallController::State::InMeeting);
         QTRY_VERIFY(item("MeetingView"));
         snapshot("meeting");
+        b.chat.openConversation(b.call.meetingConversationId(), "Design review");
+        QSignalSpy incoming(&a.chat, &ChatController::incomingMessage);
+        b.chat.sendText("Check the whiteboard");
+        QTRY_COMPARE(a.chat.activeUnread(), 1);
+        QCOMPARE(incoming.size(), 1);
+        QVERIFY(item("chatBadge")->property("visible").toBool());
+        snapshot("badge");
+        QVERIFY(QMetaObject::invokeMethod(item("toggleChat"), "click"));
+        QTRY_COMPARE(a.chat.activeUnread(), 0);
+        b.chat.sendText("Second message");
+        QTRY_COMPARE(a.messages.rowCount(), 2);
+        QCOMPARE(a.chat.activeUnread(), 0);
+        QCOMPARE(incoming.size(), 1);
+        b.chat.openConversationWith(a.session.userId(), a.session.displayName());
+        QTRY_COMPARE(b.messages.rowCount(), 3);
         b.call.leaveMeeting();
         QTRY_COMPARE(a.participants.rowCount(), 1);
         a.call.leaveMeeting();
@@ -785,6 +892,47 @@ private Q_SLOTS:
         QTRY_COMPARE(saved.size(), 1);
         QVERIFY(QFileInfo::exists(temp.filePath("notes (1).txt")));
         QCOMPARE(b.transfers.index(0).data(TransferModel::TotalRole).toInt(), 13);
+        navigate(0);
+        a.chat.openConversationWith(b.session.userId(), b.session.displayName());
+        QTRY_COMPARE(a.messages.rowCount(), 4);
+        a.chat.sendText("Notes at https://example.org/design.");
+        QTRY_COMPARE(a.chat.shared("link", 20).size(), 1);
+        QCOMPARE(a.chat.shared("link", 20).first().toMap().value("value").toString(), "https://example.org/design");
+        if (QGuiApplication::platformName() == "offscreen") {
+            auto *composer = qobject_cast<QQuickItem *>(item("composer"));
+            QVERIFY(composer);
+            composer->forceActiveFocus();
+            QGuiApplication::clipboard()->setImage(photo);
+            const auto staged = a.chat.pasteImage();
+            QVERIFY(staged.isLocalFile());
+            a.chat.discardDraft(staged);
+            QVERIFY(!QFileInfo::exists(staged.toLocalFile()));
+            QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
+            snapshot("paste");
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE(b.messages.rowCount(), 6);
+            const auto imageId = b.messages.index(5).data(ChatModel::FileIdRole).toString();
+            QVERIFY(!imageId.isEmpty());
+            QTRY_COMPARE(a.chat.shared("image", 50).size(), 1);
+            QTRY_VERIFY_WITH_TIMEOUT(a.chat.preview(imageId).isLocalFile(), 6000);
+            QTRY_VERIFY_WITH_TIMEOUT(b.chat.preview(imageId).isLocalFile(), 6000);
+            QCOMPARE(QImage(b.chat.preview(imageId).toLocalFile()).size(), photo.size());
+            snapshot("images");
+        }
+        if (!clip.isEmpty()) {
+            a.chat.sendFile(QUrl::fromLocalFile(clip));
+            QTRY_COMPARE(b.chat.shared("video", 20).size(), 1);
+            const auto video = b.chat.shared("video", 20).first().toMap();
+            const auto videoId = video.value("value").toString();
+            QVERIFY(!videoId.isEmpty());
+            Client other(port);
+            other.session.registerUser("test3", "Other", "test");
+            QTRY_VERIFY(other.session.loggedIn());
+            auto *denied = http.get(QNetworkRequest(other.chat.attachmentUrl(videoId)));
+            QTRY_VERIFY(denied->isFinished());
+            QCOMPARE(denied->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 404);
+            other.session.logout();
+        }
         navigate(5);
         snapshot("transfers");
         navigate(4);

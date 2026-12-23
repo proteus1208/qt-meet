@@ -8,7 +8,8 @@ Button {
     property string glyph
     property string kind: "secondary" // primary, secondary, quiet, selected, danger
     property string hint
-    property color ink: kind === "selected" ? theme.accent
+    property color ink: kind === "primary" || kind === "danger" ? "white"
+                         : kind === "selected" ? theme.accent
                          : kind === "quiet" ? theme.textMuted : theme.text
     property int iconSize: 19
     property bool trailing: false

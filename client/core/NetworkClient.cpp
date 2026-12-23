@@ -31,16 +31,24 @@ void NetworkClient::start()
     m_worker->moveToThread(&m_thread);
     connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
 
-    connect(m_worker, &NetworkWorker::encrypted, this, [this] {
-        if (state() == State::Connecting)
-            setState(State::Connected);
+    // Ignore late socket events from a cancelled login or a previous endpoint.
+    connect(m_worker, &NetworkWorker::encrypted, this, [this](quint64 id, const QByteArray &cert) {
+        if (id != m_generation || state() != State::Connecting) return;
+        m_peerCertificate = cert;
+        setState(State::Connected);
     });
-    connect(m_worker, &NetworkWorker::disconnected, this, [this] {
+    connect(m_worker, &NetworkWorker::disconnected, this, [this](quint64 id) {
+        if (id != m_generation) return;
+        m_peerCertificate.clear();
         failPending(QStringLiteral("Connection closed"));
         setState(State::Disconnected);
     });
-    connect(m_worker, &NetworkWorker::error, this, &NetworkClient::errorOccurred);
-    connect(m_worker, &NetworkWorker::envelope, this, &NetworkClient::onWorkerFrame);
+    connect(m_worker, &NetworkWorker::error, this, [this](quint64 id, const QString &message) {
+        if (id == m_generation) Q_EMIT errorOccurred(message);
+    });
+    connect(m_worker, &NetworkWorker::envelope, this, [this](quint64 id, const proto::Envelope &env) {
+        if (id == m_generation) onWorkerFrame(env);
+    });
 
     m_thread.start();
 }
@@ -61,14 +69,18 @@ void NetworkClient::connectToServer(const QString &host, quint16 port, const QSt
     m_port = port;
     m_caFile = caFile;
     start();
+    ++m_generation;
+    m_peerCertificate.clear();
     setState(State::Connecting);
     QMetaObject::invokeMethod(m_worker, "connectTo", Qt::QueuedConnection,
                               Q_ARG(QString, host),
-                              Q_ARG(quint16, port));
+                              Q_ARG(quint16, port), Q_ARG(quint64, m_generation));
 }
 
 void NetworkClient::disconnectFromServer()
 {
+    ++m_generation;
+    m_peerCertificate.clear();
     failPending(QStringLiteral("Disconnected"));
     if (m_worker) {
         QMetaObject::invokeMethod(m_worker, "disconnectHost", Qt::QueuedConnection);

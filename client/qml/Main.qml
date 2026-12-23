@@ -11,6 +11,7 @@ ApplicationWindow {
     minimumHeight: 620
     visible: true
     title: qsTr("QtMeet")
+    Component.onCompleted: Qt.callLater(Session.startAutoLogin)
     color: theme.bg
     readonly property Theme theme: Theme {}
     font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family

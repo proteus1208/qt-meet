@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 
 #include <string>
 
@@ -28,6 +29,15 @@ void FileService::handle(const RequestContext &context, const proto::Envelope &e
     case proto::Envelope::kFileOffer:
         onOffer(context, envelope);
         break;
+    case proto::Envelope::kFileDone: {
+        const auto &done = envelope.file_done();
+        const auto id = QString::fromStdString(done.transfer_id());
+        QMutexLocker locker(&m_mutex);
+        const auto upload = m_uploads.value(id);
+        if (!done.ok() && upload && upload->conn == context.conn)
+            m_uploads.remove(id);
+        break;
+    }
     case proto::Envelope::kFileChunk:
         onChunk(context, envelope);
         break;
@@ -52,8 +62,6 @@ void FileService::abortUploadsOf(ConnId conn)
             ++it;
             continue;
         }
-        if (it.value()->file)
-            it.value()->file->close();
         it = m_uploads.erase(it);
     }
 }
@@ -67,38 +75,16 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
     const QString mime = QString::fromStdString(offer.mime());
     const quint64 size = offer.size();
 
-    if (transferId.isEmpty() || name.isEmpty() || sha.size() != 64 || size == 0) {
+    static const QRegularExpression hex("^[a-f0-9]{64}$");
+    if (transferId.isEmpty() || name.isEmpty() || sha.size() != 64 || !hex.match(sha).hasMatch() || size == 0) {
         m_sessions->sendToConn(context.conn,
                                EnvelopeFactory::error(envelope, proto::ERR_INVALID,
                                                       QStringLiteral("Invalid file offer")));
         return;
     }
 
-    // Dedup: complete blob with the same sha already exists.
-    if (auto existing = m_storage->fileBySha(sha).result(); existing && existing->complete) {
-        proto::Envelope accept = EnvelopeFactory::reply(envelope);
-        auto *body = accept.mutable_file_accept();
-        body->set_transfer_id(transferId.toStdString());
-        body->set_file_id(existing->fileId.toStdString());
-        body->set_resume_offset(existing->size);
-        body->set_chunk_size(ChunkSize);
-        m_sessions->sendToConn(context.conn, accept);
-
-        proto::Envelope done = EnvelopeFactory::event();
-        auto *d = done.mutable_file_done();
-        d->set_transfer_id(transferId.toStdString());
-        d->set_file_id(existing->fileId.toStdString());
-        d->set_ok(true);
-        d->set_error(proto::ERR_NONE);
-        m_sessions->sendToConn(context.conn, done);
-        return;
-    }
-
     const QString fileId = Ids::uuid();
-    const QString partialPath =
-        m_blobDir + QStringLiteral("/.partial/") + fileId;
     const QString finalPath = blobPathFor(sha);
-
     FileRecord record;
     record.fileId = fileId;
     record.name = name;
@@ -106,26 +92,34 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
     record.sha256 = sha;
     record.blobPath = finalPath;
     record.size = size;
-    record.received = 0;
     record.owner = context.user;
-    record.complete = false;
-    if (!m_storage->saveFile(record).result()) {
-        m_sessions->sendToConn(context.conn,
-                               EnvelopeFactory::error(envelope, proto::ERR_INTERNAL,
-                                                      QStringLiteral("Cannot register file")));
+
+    // Reuse verified content for this owner, keeping each attachment's name and id separate.
+    if (auto existing = m_storage->fileBySha(sha).result();
+        existing && existing->complete && existing->owner == context.user && existing->size == size
+        && QFileInfo(finalPath).size() == qint64(size)) {
+        record.received = size;
+        record.complete = true;
+        proto::Envelope done = EnvelopeFactory::reply(envelope);
+        auto *body = done.mutable_file_done();
+        body->set_transfer_id(transferId.toStdString());
+        body->set_file_id(fileId.toStdString());
+        body->set_ok(m_storage->saveFile(record).result());
+        body->set_error(body->ok() ? proto::ERR_NONE : proto::ERR_INTERNAL);
+        m_sessions->sendToConn(context.conn, done);
         return;
     }
 
     auto upload = std::make_shared<Upload>();
-    upload->fileId = fileId;
+    upload->record = record;
     upload->conn = context.conn;
     upload->size = size;
     upload->received = 0;
     upload->expectedSha = sha;
-    upload->file = std::make_unique<QFile>(partialPath);
+    upload->file = std::make_unique<QTemporaryFile>(m_blobDir + "/.partial/" + fileId + "-XXXXXX");
     upload->hash = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
 
-    if (!upload->file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    if (!upload->file->open()) {
         m_sessions->sendToConn(context.conn,
                                EnvelopeFactory::error(envelope, proto::ERR_INTERNAL,
                                                       QStringLiteral("Cannot open temp file")));
@@ -134,6 +128,11 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
 
     {
         QMutexLocker locker(&m_mutex);
+        if (m_uploads.contains(transferId)) {
+            m_sessions->sendToConn(context.conn, EnvelopeFactory::error(
+                envelope, proto::ERR_CONFLICT, QStringLiteral("Transfer id already in use")));
+            return;
+        }
         m_uploads.insert(transferId, upload);
     }
 
@@ -166,6 +165,7 @@ void FileService::onChunk(const RequestContext &context, const proto::Envelope &
         return;
     }
 
+    QMutexLocker uploadLock(&upload->lock);
     if (offset != upload->received) {
         m_sessions->sendToConn(context.conn,
                                EnvelopeFactory::error(envelope, proto::ERR_INVALID,
@@ -187,7 +187,6 @@ void FileService::onChunk(const RequestContext &context, const proto::Envelope &
     }
     upload->hash->addData(data);
     upload->received += quint64(data.size());
-    m_storage->updateFileProgress(upload->fileId, upload->received, false);
 
     if (upload->received < upload->size) {
         proto::Envelope ack = EnvelopeFactory::reply(envelope);
@@ -202,7 +201,7 @@ void FileService::onChunk(const RequestContext &context, const proto::Envelope &
     proto::Envelope done = EnvelopeFactory::reply(envelope);
     auto *body = done.mutable_file_done();
     body->set_transfer_id(transferId.toStdString());
-    body->set_file_id(upload->fileId.toStdString());
+    body->set_file_id(upload->record.fileId.toStdString());
     body->set_ok(ok);
     body->set_error(ok ? proto::ERR_NONE : proto::ERR_INVALID);
     m_sessions->sendToConn(context.conn, done);
@@ -210,49 +209,25 @@ void FileService::onChunk(const RequestContext &context, const proto::Envelope &
 
 bool FileService::finish(const QString &transferId, Upload &upload)
 {
-    upload.file->flush();
-    upload.file->close();
-
-    const QString digest = QString::fromLatin1(upload.hash->result().toHex());
-    const QString partialPath = upload.file->fileName();
-
-    auto cleanup = [&] {
+    {
         QMutexLocker locker(&m_mutex);
+        if (m_uploads.value(transferId).get() != &upload) return false;
         m_uploads.remove(transferId);
-    };
-
-    if (digest != upload.expectedSha) {
-        QFile::remove(partialPath);
-        m_storage->updateFileProgress(upload.fileId, upload.received, false);
-        qCWarning(lcApp) << "File hash mismatch for" << transferId;
-        cleanup();
-        return false;
     }
+    if (!upload.file->flush()) return false;
+    upload.file->close();
+    const auto digest = QString::fromLatin1(upload.hash->result().toHex());
+    if (digest != upload.expectedSha) return false;
 
-    const QString finalPath = blobPathFor(upload.expectedSha);
-    QDir().mkpath(QFileInfo(finalPath).absolutePath());
-    if (QFile::exists(finalPath)) {
-        QFile::remove(partialPath);
-    } else if (!QFile::rename(partialPath, finalPath)) {
-        if (!QFile::copy(partialPath, finalPath)) {
-            qCWarning(lcApp) << "Cannot finalize blob" << finalPath;
-            cleanup();
-            return false;
-        }
-        QFile::remove(partialPath);
-    }
-
-    if (auto existing = m_storage->fileById(upload.fileId).result()) {
-        existing->blobPath = finalPath;
-        existing->received = upload.size;
-        existing->complete = true;
-        m_storage->saveFile(*existing);
-    } else {
-        m_storage->updateFileProgress(upload.fileId, upload.size, true);
-    }
-
-    cleanup();
-    return true;
+    // Temporary files are on the same volume. Never publish a partial copy.
+    const QString finalPath = upload.record.blobPath;
+    if (!QDir().mkpath(QFileInfo(finalPath).absolutePath())) return false;
+    if (!QFile::exists(finalPath) && upload.file->rename(finalPath))
+        upload.file->setAutoRemove(false);
+    if (QFileInfo(finalPath).size() != qint64(upload.size)) return false;
+    upload.record.complete = true;
+    upload.record.received = upload.size;
+    return m_storage->saveFile(upload.record).result();
 }
 
 } // namespace qm

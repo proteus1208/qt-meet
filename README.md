@@ -5,10 +5,12 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 ## Features
 
 - **Users**: register / login, user search, presence (online, busy, in call)
-- **Chat** supports direct and meeting messages, history and file sharing with chunked uploads.
+- **Chat** supports direct and meeting messages, unread badges, image paste, a virtualized history and a searchable contact list. The Shared panel groups images, videos and web links.
+- **Preferences** includes light and dark themes and message notifications. Notifications work while the signed-in client is running, including in the system tray.
+- **Server administration** includes account approval and password resets. New accounts are automatically accepted by default.
 - **Calls** support voice, video and screen sharing. Open the signal bars during a call to see receiver feedback, set a video bitrate limit or switch to a fixed target.
 - **Meetings**: create a meeting, others join with a short code (5-20 participants)
-- **Streaming server**: the server hosts a selected folder; clients browse it and play files (video + audio, seekable)
+- **Files** lets clients browse a shared directory tree, preview images, PDFs and videos, stream media and save downloads.
 - **Media** uses FFmpeg with file, camera, microphone and RTSP sources. QtMeet benchmarks H.264 encoding and decoding separately and adjusts video resolution and frame rate for processing load and network congestion.
 
 ## Stack
@@ -23,7 +25,25 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 | Codecs / media | FFmpeg (LGPL build), Opus, H.264 |
 | Audio processing | webrtc-audio-processing (echo cancellation, noise suppression, gain) |
 | File streaming | Own HTTP server (`QTcpServer`) with HTTP Range requests |
-| Storage | SQLite, owned by a single storage thread |
+| Storage | Server SQLite on a dedicated thread, per-account client SQLite media index and disk previews |
+
+## Chat, transfers and playback
+
+Press **Ctrl+V** in the composer to preview a copied image. Press Enter to send it or use the remove button to discard it. The Shared panel indexes received messages and loaded history. Use **Load earlier items** for older pages. Select a file in **Files** for a preview, then use Play or Download. Click the player to pause or resume, double-click for full screen, and press Escape to return. The timeline shows buffered ranges when supplied by the media backend. Some backends report only buffer fullness or playback status.
+
+- Each client account has a directory under the application’s local data folder, keyed by server address, port and user ID. Set `QTMEET_DATA_DIR` to override the base folder. The SQLite index stores attachment metadata and shared links. Derived PNG previews are cached separately with a 256 MiB budget. Image and first-page PDF previews accept sources up to 32 MiB.
+- Pasted images use a temporary outgoing folder. Uploads are staged under the server blob directory in `.partial`. The server verifies size and SHA-256 before publishing the file and its database record. Cancelling a transfer or disconnecting releases its partial file.
+- Downloads use a temporary file in the destination directory. The client publishes a completed download under a unique name. Saved downloads are independent of the preview cache. Use **Transfers** to track or cancel simultaneous transfers.
+
+### PDF previews on Windows x64
+
+Run the following command from the repository root after building. It copies the PDFium DLL and license notices alongside the executable. The first run requires uv and network access to obtain the pinned runtime. Later runs reuse the local build cache. Python is unnecessary on deployed machines.
+
+~~~powershell
+.\config\Install-PdfPreview.ps1 -Destination build\check\bin
+~~~
+
+When distributing the app include the PDFium DLL, its license folder, Qt SQL and the SQLite driver. When PDFium is absent other file types and PDF downloads still work.
 
 ## Architecture
 

@@ -17,6 +17,8 @@ class DesktopShell : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QString showHotkey READ showHotkey WRITE setShowHotkey NOTIFY showHotkeyChanged)
+    Q_PROPERTY(bool darkMode READ darkMode WRITE setDarkMode NOTIFY preferencesChanged)
+    Q_PROPERTY(bool notificationsEnabled READ notificationsEnabled WRITE setNotificationsEnabled NOTIFY preferencesChanged)
     Q_PROPERTY(bool trayAvailable READ trayAvailable CONSTANT)
 
 public:
@@ -25,6 +27,11 @@ public:
 
     QString showHotkey() const;
     void    setShowHotkey(const QString &sequence);
+    bool darkMode() const { return m_dark; }
+    bool notificationsEnabled() const { return m_notify; }
+    void setDarkMode(bool value);
+    void setNotificationsEnabled(bool value);
+    Q_INVOKABLE void notifyMessage(const QString &title, const QString &text);
     bool    trayAvailable() const;
 
     /// Bind the QML ApplicationWindow / QQuickWindow so raise/hide work.
@@ -36,6 +43,7 @@ public:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 Q_SIGNALS:
+    void preferencesChanged();
     void showHotkeyChanged();
     void showHotkeyFailed(const QString &reason);
 
@@ -51,6 +59,8 @@ private:
     void  unregisterHotkey();
     bool  parseHotkey(const QString &sequence, int *modifiers, int *vk) const;
 
+    bool m_dark = true;
+    bool m_notify = true;
     QString          m_title;
     QString          m_showHotkey = QStringLiteral("Ctrl+Shift+Q");
     QWindow         *m_window = nullptr;

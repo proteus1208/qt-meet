@@ -28,7 +28,11 @@ public:
     QFuture<std::optional<UserRecord>> userByName(const QString &username);
     QFuture<std::optional<UserRecord>> userById(UserId id);
     QFuture<std::optional<UserRecord>> createUser(const UserRecord &user);
-    QFuture<QList<UserRecord>>         searchUsers(const QString &query, int limit, UserId excludeId = 0);
+    QFuture<QList<UserRecord>>         searchUsers(const QString &query, int limit, UserId excludeId = 0,
+                                                       bool includePending = false);
+    QFuture<bool> canReadFile(const QString &fileId, UserId user);
+    QFuture<bool> approveUser(UserId id);
+    QFuture<bool> updatePassword(UserId id, const QByteArray &salt, const QByteArray &hash);
 
     // conversations + messages
     QFuture<ConversationId>         directConversation(UserId a, UserId b);   // get or create

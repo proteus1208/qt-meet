@@ -9,12 +9,17 @@
         <file>qml/components/Brand.qml</file>
         <file>qml/components/CallMediaControls.qml</file>
         <file>qml/components/ChatThread.qml</file>
+        <file>qml/components/TransferStrip.qml</file>
+        <file>qml/components/SharedPanel.qml</file>
+        <file>qml/components/ChatPhoto.qml</file>
+        <file>qml/theme/ChatPattern.svg</file>
         <file>qml/components/Field.qml</file>
         <file>qml/components/Glyph.qml</file>
         <file>qml/components/InCallChatPanel.qml</file>
         <file>qml/components/QualityPanel.qml</file>
         <file>qml/components/SectionPage.qml</file>
         <file>qml/components/VideoTile.qml</file>
+        <file>qml/components/VideoSurface.qml</file>
         <file>qml/ExplorerPage.qml</file>
         <file>qml/HomePage.qml</file>
         <file>qml/LoginPage.qml</file>

@@ -5,6 +5,8 @@
 #include <QString>
 
 #include "common/Ids.h"
+#include "core/LoginStore.h"
+#include "core/RetryCountdown.h"
 #include "messages.pb.h"
 
 namespace qm {
@@ -17,6 +19,10 @@ class SessionController : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool loggedIn READ loggedIn NOTIFY sessionChanged)
+    Q_PROPERTY(bool canRemember READ canRemember NOTIFY savedLoginChanged)
+    Q_PROPERTY(QString savedUsername READ savedUsername NOTIFY savedLoginChanged)
+    Q_PROPERTY(bool autoLogin READ autoLogin NOTIFY savedLoginChanged)
+    Q_PROPERTY(int retrySeconds READ retrySeconds NOTIFY retryChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(qint64 userId READ userIdForQml NOTIFY sessionChanged)
     Q_PROPERTY(QString displayName READ displayName NOTIFY sessionChanged)
@@ -53,6 +59,23 @@ public:
     int     defaultCallBitrateKbps() const;
     int     defaultMeetingBitrateKbps() const;
 
+    void restoreLogin(const QString &profile);
+    bool canRemember() const { return m_store.available(); }
+    QString savedUsername() const { return m_saved.username; }
+    bool autoLogin() const { return m_saved.automatic; }
+    int retrySeconds() const { return m_retry.seconds(); }
+    Q_INVOKABLE bool matchesSaved(const QString &host, int port, const QString &user) const
+    {
+        return !m_saved.username.isEmpty() && m_saved.username == user.trimmed()
+               && m_saved.host == host.trimmed() && m_saved.port == port;
+    }
+    Q_INVOKABLE void startAutoLogin();
+    Q_INVOKABLE bool forgetLogin();
+    Q_INVOKABLE bool changeAutoLogin(bool enabled);
+    Q_INVOKABLE void cancelLogin();
+    Q_INVOKABLE void retryNow();
+    Q_INVOKABLE void signIn(const QString &username, const QString &password,
+                            bool remember, bool automatic, bool useSaved);
     Q_INVOKABLE void login(const QString &username, const QString &password);
     Q_INVOKABLE void registerUser(const QString &username, const QString &displayName, const QString &password);
     Q_INVOKABLE void logout();
@@ -65,13 +88,28 @@ Q_SIGNALS:
     void connectedChanged();
     void errorChanged();
     void loginFailed(const QString &reason);
+    void savedLoginChanged();
+    void retryChanged();
+    void storageError(const QString &message);
 
 private:
     void clearSession();
-    void failLogin(const QString &reason);
+    void failLogin(const QString &reason, bool transient = false);
+    void dial();
+    bool prepareSaved();
+    void storageFailure(const QString &message);
+    LoginStore m_store;
+    LoginRecord m_saved; // Metadata only. The protected password is read on demand.
+    LoginRecord m_pending;
+    bool m_remember = false;
+    bool m_registering = false;
+    bool m_usingSaved = false;
+    bool m_autoStarted = false;
+    bool m_reconnect = false;
+    QString m_registrationName;
+    RetryCountdown m_retry;
     std::function<void()> m_onConnected;
     quint64 m_attempt = 0;
-    void sendLogin(const QString &username, const QString &password, bool registerNew, const QString &displayName);
     void onLoginReply(const proto::Envelope &reply);
 
     NetworkClient  *m_network = nullptr;

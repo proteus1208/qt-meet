@@ -1,6 +1,9 @@
 import QtQuick
+import "../theme"
 
 Row {
+    readonly property Theme theme: Theme {}
+    property color wordmark: theme.text
     property bool compact: false
     spacing: 12
     Rectangle {
@@ -26,7 +29,7 @@ Row {
         anchors.verticalCenter: parent.verticalCenter
         visible: !parent.compact
         text: "QtMeet"
-        color: "white"
+        color: parent.wordmark
         font.pixelSize: 24
         font.weight: Font.DemiBold
         font.letterSpacing: -0.7
