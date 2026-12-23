@@ -53,6 +53,32 @@ Item {
     component MeetingForm: Rectangle {
         id: form
         property bool joining: false
+        property string requestedCode
+        readonly property bool waiting: joining && retry.seconds > 0
+        function stopRetry() {
+            requestedCode = ""
+            retry.reset()
+        }
+        function requestJoin() {
+            if (!visible || !requestedCode || !Session.loggedIn || Call.state !== 0 || Call.joining) {
+                stopRetry()
+                return
+            }
+            Call.joinMeeting(requestedCode, mic.enabled && mic.checked, camera.enabled && camera.checked)
+        }
+        onVisibleChanged: if (!visible) stopRetry()
+        RetryCountdown {
+            id: retry
+            onElapsed: form.requestJoin()
+        }
+        Connections {
+            target: Call
+            enabled: form.joining
+            function onStateChanged() { if (Call.state !== 0) form.stopRetry() }
+            function onMeetingJoinFailed(code) {
+                if (form.visible && form.requestedCode === code) retry.schedule()
+            }
+        }
         implicitWidth: 310
         implicitHeight: column.implicitHeight + 46
         radius: root.theme.radius
@@ -70,6 +96,8 @@ Item {
             }
             Field {
                 id: field
+                objectName: form.joining ? "meetingCode" : "meetingName"
+                onTextEdited: form.stopRetry()
                 Layout.fillWidth: true
                 placeholderText: form.joining ? "ABCD-EFGH" : qsTr("Team sync")
                 maximumLength: form.joining ? 16 : 120
@@ -79,6 +107,7 @@ Item {
                 spacing: 2
                 ActionButton {
                     id: mic
+                    onToggled: form.stopRetry()
                     checkable: true
                     enabled: Call.hasMicrophone
                     kind: checked ? "selected" : "quiet"
@@ -88,6 +117,7 @@ Item {
                 }
                 ActionButton {
                     id: camera
+                    onToggled: form.stopRetry()
                     checkable: true
                     enabled: Call.videoDevices.length > 0
                     kind: checked ? "selected" : "quiet"
@@ -96,22 +126,36 @@ Item {
                     hint: enabled ? qsTr("Toggle camera") : qsTr("No camera detected")
                 }
             }
-            ActionButton {
-                id: start
+            RowLayout {
                 Layout.fillWidth: true
-                glyph: form.joining ? "arrow" : "video"
-                kind: form.joining ? "secondary" : "primary"
-                text: form.joining ? qsTr("Join meeting") : qsTr("New meeting")
-                enabled: !Call.joining && Call.state === 0 && (!form.joining || !!field.text.trim())
-                onClicked: {
-                    if (form.joining) {
-                        const raw = field.text.replace(/[\s-]/g, "").toUpperCase()
-                        const code = raw.length === 8 ? raw.slice(0,4) + "-" + raw.slice(4) : field.text.trim()
-                        Call.joinMeeting(code, mic.enabled && mic.checked, camera.enabled && camera.checked)
-                    } else {
-                        Call.createMeeting(field.text.trim() || qsTr("Team sync"),
-                                           camera.enabled && camera.checked, mic.enabled && mic.checked)
+                spacing: 6
+                ActionButton {
+                    id: start
+                    objectName: form.joining ? "joinMeeting" : "newMeeting"
+                    Layout.fillWidth: true
+                    glyph: form.waiting ? "refresh" : form.joining ? "arrow" : "video"
+                    kind: form.joining ? "secondary" : "primary"
+                    text: form.waiting ? qsTr("Retry now  ·  %1s").arg(retry.seconds)
+                          : form.joining ? qsTr("Join meeting") : qsTr("New meeting")
+                    enabled: !Call.joining && Call.state === 0 && (!form.joining || !!field.text.trim())
+                    onClicked: {
+                        if (form.joining) {
+                            if (form.waiting) retry.skip()
+                            else retry.reset()
+                            const raw = field.text.replace(/[\s-]/g, "").toUpperCase()
+                            form.requestedCode = raw.length === 8 ? raw.slice(0,4) + "-" + raw.slice(4) : field.text.trim()
+                            form.requestJoin()
+                        } else {
+                            Call.createMeeting(field.text.trim() || qsTr("Team sync"),
+                                               camera.enabled && camera.checked, mic.enabled && mic.checked)
+                        }
                     }
+                }
+                ActionButton {
+                    visible: form.waiting
+                    objectName: form.joining ? "cancelMeetingRetry" : ""
+                    text: qsTr("Cancel")
+                    onClicked: form.stopRetry()
                 }
             }
         }

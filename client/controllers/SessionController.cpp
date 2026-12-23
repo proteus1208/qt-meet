@@ -303,7 +303,7 @@ void SessionController::cancelLogin()
 void SessionController::retryNow()
 {
     if (!retrySeconds() || m_loggedIn || m_busy) return;
-    m_retry.reset();
+    m_retry.skip();
     dial();
 }
 

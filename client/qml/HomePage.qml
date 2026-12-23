@@ -192,6 +192,7 @@ Page {
 
     Dialog {
         id: settings
+        objectName: "settingsDialog"
         modal: true
         anchors.centerIn: parent
         width: 380
@@ -211,6 +212,7 @@ Page {
                 Layout.fillWidth: true
                 Switch {
                     objectName: "startAtLogin"
+                    opacity: 0.55
                     enabled: false
                     checked: false
                     text: qsTr("Start with Windows")

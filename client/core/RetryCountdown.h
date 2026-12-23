@@ -24,11 +24,12 @@ public:
     }
 
     int seconds() const { return m_seconds; }
+    static int nextDelay(int previous) { return qMin(60, previous + 5); }
 
     Q_INVOKABLE void schedule()
     {
         if (m_timer.isActive()) return;
-        m_delay = qMin(60, m_delay + 5);
+        m_delay = nextDelay(m_delay);
         m_seconds = m_delay;
         m_deadline = QDeadlineTimer(m_delay * 1000, Qt::PreciseTimer);
         m_timer.start();
@@ -37,8 +38,13 @@ public:
 
     Q_INVOKABLE void reset()
     {
-        m_timer.stop();
         m_delay = 0;
+        skip();
+    }
+
+    Q_INVOKABLE void skip()
+    {
+        m_timer.stop();
         if (!m_seconds) return;
         m_seconds = 0;
         Q_EMIT changed();

@@ -27,6 +27,14 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 | File streaming | Own HTTP server (`QTcpServer`) with HTTP Range requests |
 | Storage | Server SQLite on a dedicated thread, per-account client SQLite media index and disk previews |
 
+## Signing in
+
+- **Save login** remembers the server, port, username and password after a successful sign-in. Clear it on the login screen to forget this profile. To replace the saved password, type the new one and sign in again.
+- **Auto sign-in** enables Save login and signs in once when the app starts. It also reconnects after an unexpected disconnect. Signing out leaves the login screen open for the current launch.
+- Windows stores one encrypted record per client configuration under the local data folder. Linux builds with libsecret use the desktop secret service. The client checks the saved server certificate before sending remembered credentials. If it changes, verify the server before entering the password again.
+- Temporary connection failures and unsuccessful meeting joins retry after 5, 10, 15 seconds and so on up to 60 seconds between attempts. Use **Retry now** or **Cancel**. Editing the login details or meeting code stops a pending retry. Incorrect passwords and accounts awaiting approval require manual action.
+- **Start with Windows** in Settings is a disabled preview for the installer release.
+
 ## Chat, transfers and playback
 
 Press **Ctrl+V** in the composer to preview a copied image. Press Enter to send it or use the remove button to discard it. The Shared panel indexes received messages and loaded history. Use **Load earlier items** for older pages. Select a file in **Files** for a preview, then use Play or Download. Click the player to pause or resume, double-click for full screen, and press Escape to return. The timeline shows buffered ranges when supplied by the media backend. Some backends report only buffer fullness or playback status.

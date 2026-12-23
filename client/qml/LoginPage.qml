@@ -101,6 +101,31 @@ Item {
         }
     }
 
+    component LoginOption: CheckBox {
+        id: option
+        spacing: 8
+        leftPadding: 0
+        rightPadding: 0
+        indicator: Rectangle {
+            implicitHeight: 20
+            implicitWidth: 20
+            y: Math.round((option.height - height) / 2)
+            radius: 6
+            color: option.checked ? page.theme.primary : page.theme.surface
+            border.color: option.visualFocus || option.hovered ? page.theme.accent
+                          : option.checked ? page.theme.primary : page.theme.textDim
+            border.width: option.visualFocus ? 2 : 1
+            Glyph {
+                anchors.centerIn: parent
+                visible: option.checked
+                name: "check"
+                size: 15
+                color: "white"
+            }
+        }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+    }
+
     component Caption: Label {
         color: page.theme.textMuted
         font.pixelSize: 13
@@ -212,7 +237,7 @@ Item {
             Layout.fillWidth: true
             visible: !page.registerMode
             spacing: 10
-            CheckBox {
+            LoginOption {
                 id: remember
                 objectName: "rememberLogin"
                 enabled: Session.canRemember && !Session.busy
@@ -233,7 +258,7 @@ Item {
                 }
             }
             Item { Layout.fillWidth: true }
-            CheckBox {
+            LoginOption {
                 id: automatic
                 objectName: "autoLogin"
                 text: qsTr("Auto sign-in")

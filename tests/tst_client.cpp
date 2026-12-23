@@ -468,8 +468,110 @@ private Q_SLOTS:
         QVERIFY(receiver.budget().averageUs() > 0);
     }
 
+    void connectionRetry() {
+        int delay = 0;
+        for (int i = 1; i <= 16; ++i) {
+            delay = RetryCountdown::nextDelay(delay);
+            QCOMPARE(delay, qMin(60, i * 5));
+        }
+        QTcpServer closed;
+        QVERIFY(closed.listen(QHostAddress::LocalHost));
+        Client test(closed.serverPort());
+        closed.close();
+        QSignalSpy failed(&test.session, &SessionController::loginFailed);
+        test.session.login("offline", "test");
+        QTRY_COMPARE(failed.count(), 1);
+        QCOMPARE(test.session.retrySeconds(), 5);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 2, 8000);
+        QCOMPARE(test.session.retrySeconds(), 10);
+        test.session.retryNow();
+        QTRY_COMPARE(failed.count(), 3);
+        QCOMPARE(test.session.retrySeconds(), 15);
+        test.session.setServerPort(port);
+        QCOMPARE(test.session.retrySeconds(), 0);
+        test.session.login("missing-name", "test");
+        QTRY_VERIFY(!test.session.busy());
+        QCOMPARE(test.session.retrySeconds(), 0);
+        QVERIFY(test.session.errorString().contains("Incorrect"));
+    }
+
+    void rememberedLogin() {
+        const auto config = temp.filePath("remember.ini");
+        const auto username = QStringLiteral("remembered");
+        const auto password = QStringLiteral("temporary-test-pass-856");
+        LoginStore store;
+        store.setProfile(config);
+        if (!store.available()) QSKIP("No credential storage backend on this platform");
+        {
+            Client first(port);
+            first.session.restoreLogin(config);
+            first.session.registerUser(username, "Saved Login", password);
+            QTRY_VERIFY(first.session.loggedIn());
+            first.session.logout();
+            first.session.signIn(username, password, true, true, false);
+            QTRY_VERIFY(first.session.loggedIn());
+            QCOMPARE(first.session.savedUsername(), username);
+            QVERIFY(first.session.autoLogin());
+            first.session.logout();
+            QCOMPARE(first.session.retrySeconds(), 0);
+            QVERIFY(!first.session.loggedIn());
+        }
+#ifdef Q_OS_WIN
+        const QDir saved(temp.filePath("sign-in"));
+        const auto records = saved.entryList({"*.dat"}, QDir::Files);
+        QVERIFY(!records.isEmpty());
+        for (const auto &name : records) {
+            QFile file(saved.filePath(name));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const auto bytes = file.readAll();
+            QVERIFY(!bytes.isEmpty() && !bytes.contains(password.toUtf8()));
+        }
+#endif
+        {
+            Client restored(1);
+            restored.session.restoreLogin(config);
+            QCOMPARE(restored.session.serverPort(), port);
+            QCOMPARE(restored.session.savedUsername(), username);
+            restored.session.startAutoLogin();
+            QTRY_VERIFY(restored.session.loggedIn());
+            restored.session.logout();
+            restored.session.startAutoLogin();
+            QVERIFY(!restored.session.busy());
+            QVERIFY(restored.session.changeAutoLogin(false));
+        }
+        {
+            Client manual(port);
+            manual.session.restoreLogin(config);
+            manual.session.startAutoLogin();
+            QVERIFY(!manual.session.busy());
+            manual.session.setServerHost("localhost");
+            manual.session.signIn(username, {}, true, false, true);
+            QVERIFY(!manual.session.busy());
+            QVERIFY(!manual.session.errorString().isEmpty());
+            manual.session.setServerHost("127.0.0.1");
+            manual.session.signIn(username, {}, true, false, true);
+            QTRY_VERIFY(manual.session.loggedIn());
+            manual.session.logout();
+        }
+        LoginRecord record;
+        QVERIFY(store.load(record) && record.valid());
+        record.certificate.fill('x');
+        record.automatic = true;
+        QVERIFY(store.save(record));
+        Client changed(port);
+        changed.session.restoreLogin(config);
+        changed.session.startAutoLogin();
+        QTRY_VERIFY(!changed.session.busy());
+        QVERIFY(!changed.session.loggedIn());
+        QVERIFY(changed.session.errorString().contains("certificate"));
+        QCOMPARE(changed.session.retrySeconds(), 0);
+        QVERIFY(changed.session.forgetLogin());
+        QVERIFY(store.load(record) && !record.valid());
+    }
+
     void flows() {
         Client a(port), b(port);
+        a.session.restoreLogin(temp.filePath("client.ini"));
         DesktopShell shell("QtMeet test");
         qmlRegisterSingletonInstance("QtMeet", 1, 0, "Shell", &shell);
         qmlRegisterType<RetryCountdown>("QtMeet", 1, 0, "RetryCountdown");
@@ -509,6 +611,23 @@ private Q_SLOTS:
         window->resize(1240, 800);
         snapshot("login");
         QVERIFY(item("login"));
+        QVERIFY(item("rememberLogin"));
+        QVERIFY(item("autoLogin"));
+        QTcpServer offline;
+        QVERIFY(offline.listen(QHostAddress::LocalHost));
+        const auto closedPort = offline.serverPort();
+        offline.close();
+        item("port")->setProperty("text", QString::number(closedPort));
+        item("username")->setProperty("text", "river");
+        item("password")->setProperty("text", "test");
+        QVERIFY(QMetaObject::invokeMethod(item("submit"), "click"));
+        QTRY_VERIFY(a.session.retrySeconds() > 0);
+        window->resize(900, 620);
+        snapshot("retry");
+        QVERIFY(QMetaObject::invokeMethod(item("stopRetry"), "click"));
+        QCOMPARE(a.session.retrySeconds(), 0);
+        a.session.setServerPort(port);
+        item("port")->setProperty("text", QString::number(port));
         a.session.login("test", "incorrect");
         QTRY_VERIFY(!a.session.busy());
         QVERIFY(!a.session.loggedIn());
@@ -524,10 +643,16 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(item("submit"), "click"));
         QTRY_VERIFY(a.session.loggedIn());
         QTRY_VERIFY(item("home"));
-        QTRY_COMPARE(a.users.rowCount(), 1);
+        QTRY_COMPARE(a.users.presenceOf(b.session.userId()), proto::PRESENCE_ONLINE);
         snapshot("compact");
         window->resize(1240, 800);
         snapshot("home");
+        QVERIFY(QMetaObject::invokeMethod(item("openSettings"), "click"));
+        QTRY_VERIFY(item("settingsDialog")->property("visible").toBool());
+        QVERIFY(item("startAtLogin"));
+        QVERIFY(!item("startAtLogin")->property("enabled").toBool());
+        snapshot("preferences");
+        QVERIFY(QMetaObject::invokeMethod(item("settingsDialog"), "close"));
         a.chat.openConversationWith(b.session.userId(), b.session.displayName());
         QTRY_VERIFY(a.chat.activeConversationId());
         a.chat.sendText("Hi River, are you free for a call?");
@@ -848,6 +973,12 @@ private Q_SLOTS:
         QTRY_COMPARE(b.call.state(), CallController::State::Idle);
         navigate(2);
         snapshot("meetings");
+        item("meetingCode")->setProperty("text", "ZZZZ-ZZZZ");
+        QVERIFY(QMetaObject::invokeMethod(item("joinMeeting"), "click"));
+        QTRY_VERIFY(item("cancelMeetingRetry")->property("visible").toBool());
+        snapshot("meeting-retry");
+        QVERIFY(QMetaObject::invokeMethod(item("cancelMeetingRetry"), "click"));
+        QTRY_VERIFY(!item("cancelMeetingRetry")->property("visible").toBool());
         a.call.createMeeting("Design review", false, false);
         QVERIFY(!a.call.micEnabled());
         QTRY_COMPARE(a.call.state(), CallController::State::InMeeting);
@@ -945,14 +1076,45 @@ private Q_SLOTS:
         a.session.logout();
         QCOMPARE(a.transfers.rowCount(), 0);
         QTRY_VERIFY(item("login"));
-        a.session.login("jules", "test");
+        item("username")->setProperty("text", "jules");
+        item("password")->setProperty("text", "test");
+        if (a.session.canRemember()) {
+            QVERIFY(QMetaObject::invokeMethod(item("autoLogin"), "click"));
+            QVERIFY(item("rememberLogin")->property("checked").toBool());
+        }
+        QVERIFY(QMetaObject::invokeMethod(item("submit"), "click"));
         QTRY_VERIFY(a.session.loggedIn());
+        if (a.session.canRemember()) {
+            QTRY_VERIFY(a.session.autoLogin());
+            a.session.logout();
+            QTRY_VERIFY(item("login"));
+            QCOMPARE(item("username")->property("text").toString(), "jules");
+            QVERIFY(item("password")->property("text").toString().isEmpty());
+            QVERIFY(item("login")->property("useSaved").toBool());
+            snapshot("saved-login");
+            QVERIFY(QMetaObject::invokeMethod(item("submit"), "click"));
+            QTRY_VERIFY(a.session.loggedIn());
+        }
         QCOMPARE(a.chats.rowCount(), 1);
         QCOMPARE(a.chats.index(0).data(ConversationModel::TitleRole).toString(), QString("River Chen"));
         server.kill();
         QVERIFY(server.waitForFinished());
         QTRY_VERIFY(!a.session.loggedIn());
         QTRY_VERIFY(item("login"));
+        if (a.session.canRemember()) {
+            QVERIFY(a.session.retrySeconds() > 0);
+            server.start();
+            QVERIFY(server.waitForStarted());
+            QTRY_VERIFY_WITH_TIMEOUT(a.session.loggedIn(), 12000);
+            QCOMPARE(a.session.retrySeconds(), 0);
+            QCOMPARE(a.session.displayName(), "Jules Patel");
+            a.session.logout();
+            QTRY_VERIFY(item("login"));
+            QVERIFY(QMetaObject::invokeMethod(item("rememberLogin"), "click"));
+            QCOMPARE(a.session.retrySeconds(), 0);
+            QVERIFY(!a.session.autoLogin());
+            QVERIFY(a.session.savedUsername().isEmpty());
+        }
         QCOMPARE(warnings.count(), 0);
     }
 
