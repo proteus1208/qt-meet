@@ -1,7 +1,16 @@
 <RCC>
     <qresource prefix="/">
         <file>qml/theme/AppIcon.svg</file>
+        <file>reactions.txt</file>
         <file>qml/AdminMain.qml</file>
+        <file>qml/ActivityDialog.qml</file>
+        <file>qml/Automations.qml</file>
+        <file>qml/AccountAccess.qml</file>
+        <file alias="qml/components/DesktopHeader.qml">../client/qml/components/DesktopHeader.qml</file>
+        <file alias="qml/components/SpaceDirectory.qml">../client/qml/components/SpaceDirectory.qml</file>
+        <file>qml/ChannelEditor.qml</file>
+        <file alias="qml/components/VideoSurface.qml">../client/qml/components/VideoSurface.qml</file>
+        <file>qml/NetworkChart.qml</file>
         <file>qml/DatabaseDialog.qml</file>
         <file alias="qml/theme/Theme.qml">../client/qml/theme/Theme.qml</file>
         <file alias="qml/theme/Dusk.svg">../client/qml/theme/Dusk.svg</file>

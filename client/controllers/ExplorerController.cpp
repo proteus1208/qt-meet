@@ -251,6 +251,15 @@ void ExplorerController::requestListing(const QString &path, bool treeOnly)
     watcher->setFuture(m_network->request(env, 15000));
 }
 
+void ExplorerController::viewEntry(int row)
+{
+    selectEntry(row);
+    if (!m_selection.value("mime").toString().startsWith("image/")) return;
+    const auto url = m_files->urlOf(row);
+    if (!url.isEmpty()) Q_EMIT imageRequested(url,m_files->nameOf(row));
+    else Q_EMIT errorOccurred(tr("The image server is unavailable."));
+}
+
 void ExplorerController::openEntry(int row)
 {
     if (!m_files || row < 0 || row >= m_files->rowCount())

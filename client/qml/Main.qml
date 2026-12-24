@@ -2,9 +2,14 @@ import QtQuick
 import QtQuick.Controls
 import QtMeet
 import "theme"
+import "components"
 
 ApplicationWindow {
     id: window
+    readonly property bool nativeCaption: Qt.platform.os === "windows" && !!Qt.ExpandedClientAreaHint
+    flags: Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
+           | (nativeCaption ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : 0)
+    header: DesktopHeader { host: window; admin: false; visible: window.nativeCaption }
     width: 1240
     height: 800
     minimumWidth: 900

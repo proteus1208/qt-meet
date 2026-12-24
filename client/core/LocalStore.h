@@ -2,6 +2,8 @@
 
 #include <QNetworkAccessManager>
 #include <QSet>
+#include <QQueue>
+#include <QMediaPlayer>
 #include <QSqlDatabase>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -21,9 +23,14 @@ public:
     void close();
     void index(const QList<proto::ChatEvt> &messages);
     QVariantList shared(quint64 conversation, const QString &kind, int limit) const;
+    QVariantMap preferences(const QString &key) const;
+    bool savePreferences(const QString &key, const QVariantMap &data);
+    void clearShared(quint64 conversation, quint64 through);
+    QUrl voiceDraft();
     QUrl stage(const QImage &image);
     bool isDraft(const QUrl &url) const;
     void discard(const QUrl &url);
+    QUrl videoPoster(const QString &key, const QUrl &source);
     QUrl preview(const QString &key, const QUrl &source, bool pdf = false);
 
 Q_SIGNALS:
@@ -31,6 +38,10 @@ Q_SIGNALS:
     void indexChanged();
 
 private:
+    struct Poster { QString key; QUrl source; QString path; };
+    void nextPoster();
+    QQueue<Poster> m_posters;
+    QMediaPlayer *m_decoder = nullptr;
     QString m_root;
     QSqlDatabase m_db;
     std::unique_ptr<QTemporaryDir> m_staging;

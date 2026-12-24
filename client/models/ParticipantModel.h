@@ -21,6 +21,7 @@ public:
         AudioOnRole,
         VideoOnRole,
         SpeakingRole,
+        VoiceLevelRole,
         IsLocalRole,
     };
 
@@ -33,14 +34,14 @@ public:
     void setParticipants(const QList<proto::Participant> &participants, UserId localUser);
     void upsert(const proto::Participant &participant);
     void remove(UserId user);
-    void setSpeaking(UserId user, bool speaking);
+    void setLevel(UserId user, int level);
     void clear();
 
 private:
     struct Item
     {
         proto::Participant participant;
-        bool               speaking = false;
+        int                level = 0;
         bool               local = false;
     };
 

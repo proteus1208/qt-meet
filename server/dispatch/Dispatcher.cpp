@@ -97,6 +97,9 @@ void Dispatcher::drain(ConnId conn)
         return;
     }
 
+    if (context.user && !envelope.has_file_chunk() && !envelope.has_rtc_signal()
+        && !envelope.has_channel_bandwidth() && !envelope.has_chat_action())
+        m_sessions->activity(context.user,true);
     m_pool.start([this, handler, context, envelope, conn]() {
         handler->handle(context, envelope);
         QMetaObject::invokeMethod(this, [this, conn] { drain(conn); }, Qt::QueuedConnection);

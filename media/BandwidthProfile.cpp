@@ -79,7 +79,7 @@ BandwidthProfile BandwidthProfile::fromTier(int tier)
     return fromVideoBitrateKbps(kAnchors[clampTier(tier)].kbps);
 }
 
-BandwidthProfile BandwidthProfile::fromVideoBitrateKbps(int kbps, bool screen)
+BandwidthProfile BandwidthProfile::fromVideoBitrateKbps(int kbps, bool screen, ScreenMode mode)
 {
     BandwidthProfile p;
     p.audioSampleRate = 48000;
@@ -98,7 +98,21 @@ BandwidthProfile BandwidthProfile::fromVideoBitrateKbps(int kbps, bool screen)
     p.height = geo.height;
     p.fps = geo.fps;
     // Trade motion for the extra pixels needed to read small desktop text.
-    if (screen && kbps >= 1100) {
+    if (screen && mode == ScreenMode::Quality) {
+        // Spend the same network budget on detail. Keep a minimum motion rate
+        // and still step down resolution when a slow receiver requires it.
+        if (kbps >= 1900) {
+            p.width = 1920; p.height = 1080;
+        } else if (kbps >= 1000) {
+            p.width = 1280; p.height = 720;
+        } else if (kbps >= 700) {
+            p.width = 854; p.height = 480;
+        }
+        p.fps = kbps >= 3200 ? 12 : kbps >= 1800 ? 9 : kbps >= 800 ? 7 : 5;
+    } else if (screen && mode == ScreenMode::Responsive) {
+        // Prefer recent frames for interactive work and scrolling.
+        p.fps = kbps >= 3200 ? 30 : kbps >= 1800 ? 24 : kbps >= 800 ? 20 : kbps >= 400 ? 15 : 10;
+    } else if (screen && kbps >= 1100) {
         const bool fullHd = kbps >= 2400;
         p.width = fullHd ? 1920 : 1280;
         p.height = fullHd ? 1080 : 720;

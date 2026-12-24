@@ -12,6 +12,7 @@ Button {
                          : kind === "selected" ? theme.accent
                          : kind === "quiet" ? theme.textMuted : theme.text
     property int iconSize: 19
+    property real cornerRadius: theme.radiusSm
     property bool trailing: false
     property bool alignLeft: false
     implicitHeight: 42
@@ -28,10 +29,10 @@ Button {
     HoverHandler { enabled: control.enabled; cursorShape: Qt.PointingHandCursor }
     PressFeedback {
         ink: control.ink
-        radius: control.theme.radiusSm
+        radius: control.cornerRadius
     }
     background: Rectangle {
-        radius: control.theme.radiusSm
+        radius: control.cornerRadius
         readonly property bool hot: control.enabled && (control.hovered || control.down)
         color: {
             switch (control.kind) {

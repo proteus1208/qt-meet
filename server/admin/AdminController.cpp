@@ -3,12 +3,16 @@
 #include <algorithm>
 
 #include <QSet>
+#include <QDateTime>
 #include <QTimer>
+#include "rtc/MulticastVideo.h"
 #include <QtConcurrent>
 #include <QFutureWatcher>
 #include <QtGlobal>
 
 #include "ServerApp.h"
+#include "common/ChatSpaceModel.h"
+#include "common/EnvelopeFactory.h"
 #include "common/AppConfig.h"
 #include "media/MediaSource.h"
 #include "streaming/NetworkFeed.h"
@@ -78,7 +82,23 @@ AdminController::AdminController(ServerApp *server, const QString &configPath, Q
 
     m_statsTimer = new QTimer(this);
     m_statsTimer->setInterval(1000);
+    m_statsTimer->setTimerType(Qt::PreciseTimer);
+    m_history.poll();
+    connect(m_statsTimer,&QTimer::timeout,this,[this] {
+        m_history.poll();
+        Q_EMIT networkChanged();
+    });
     connect(m_statsTimer, &QTimer::timeout, this, &AdminController::refreshStats);
+    connect(m_statsTimer, &QTimer::timeout, this, &AdminController::multicastStatsChanged);
+    connect(this, &AdminController::transportModeChanged, this, &AdminController::multicastStatsChanged);
+    connect(this, &AdminController::runningChanged, this, &AdminController::multicastStatsChanged);
+    connect(m_server, &ServerApp::runningChanged, this, [this] {
+        if (!running()) {
+            ++m_spaceSession;
+            m_spaces.clear();
+            Q_EMIT spacesChanged();
+        }
+    });
     m_statsTimer->start();
     bindChannelSignals();
 }
@@ -86,6 +106,50 @@ AdminController::AdminController(ServerApp *server, const QString &configPath, Q
 QString AdminController::hostedFolder() const
 {
     return m_server->hostedFolder();
+}
+
+void AdminController::spacePhoto(qint64 id, const QUrl &file)
+{
+    if (!running()) return;
+    proto::SpaceRequest request;
+    request.set_action(proto::SpaceRequest::PHOTO);
+    request.set_id(id);
+    if (!prepareSpacePhoto(&request,file) || !m_server->storage()->spaces(0,request,true).result().error().empty()) {
+        Q_EMIT spaceError(tr("Select a readable image under 64 megapixels."));
+        return;
+    }
+    spaceAction("LIST");
+    auto event = EnvelopeFactory::event();
+    event.mutable_spaces_changed();
+    m_server->sessions()->broadcastAll(event);
+}
+
+void AdminController::spaceAction(const QString &action, qint64 id, qint64 target,
+                                  const QString &title, bool channel)
+{
+    proto::SpaceRequest request;
+    if (!running() || !makeSpaceRequest(request,action,id,target,title,channel)) return;
+    auto *watcher = new QFutureWatcher<proto::SpaceList>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,session=m_spaceSession,action] {
+        watcher->deleteLater();
+        if (session != m_spaceSession || !running()) return;
+        const auto result = watcher->result();
+        if (!result.error().empty()) {
+            Q_EMIT spaceError(QString::fromStdString(result.error()));
+            return;
+        }
+        const auto rows = spaceRows(result,0);
+        if (rows != m_spaces) {
+            m_spaces = rows;
+            Q_EMIT spacesChanged();
+        }
+        if (action != "LIST") {
+            auto event = EnvelopeFactory::event();
+            event.mutable_spaces_changed();
+            m_server->sessions()->broadcastAll(event);
+        }
+    });
+    watcher->setFuture(m_server->storage()->spaces(0,request,true));
 }
 
 bool AdminController::running() const
@@ -103,6 +167,29 @@ int AdminController::connectionCount() const
     return m_connectionCount;
 }
 
+QVariantMap AdminController::activity(int days) const
+{
+    return m_server->activity(days);
+}
+
+QVariantList AdminController::ports() const
+{
+    const auto &s=m_server->settings();
+    return {int(s.tcpPort),int(s.httpPort),int(s.rtcPortMin),int(s.rtcPortMax)};
+}
+
+QString AdminController::configurePorts(int tcp, int http, int low, int high)
+{
+    if (running()) return tr("Stop the service before changing ports.");
+    for (auto port : {tcp,http,low,high})
+        if (port<1 || port>65535) return tr("Each port must be between 1 and 65535.");
+    if (tcp==http) return tr("Signaling and HTTP need different TCP ports.");
+    if (low>high) return tr("The first UDP port must be at or below the last.");
+    m_server->setPorts(tcp,http,low,high);
+    persistSettings();
+    return {};
+}
+
 QString AdminController::listenInfo() const
 {
     if (!m_server->isRunning())
@@ -110,7 +197,7 @@ QString AdminController::listenInfo() const
     const auto &s = m_server->settings();
     const bool httpUp = m_server->httpMediaListening();
     const QString mode = s.transportMode == TransportMode::Multicast ? QStringLiteral("On demand")
-                                                                     : QStringLiteral("Direct");
+                                                                     : QStringLiteral("Always on");
     return QStringLiteral("TCP %1 | HTTP %2%3 | UDP %4-%5 | %6")
         .arg(s.tcpPort)
         .arg(s.httpPort)
@@ -133,6 +220,24 @@ QStringList AdminController::videoSourceLabels() const
 QStringList AdminController::audioSourceLabels() const
 {
     return m_audioLabels;
+}
+
+bool AdminController::multicastVideo() const { return m_server->settings().multicastVideo; }
+int AdminController::multicastTtl() const { return m_server->settings().multicastTtl; }
+bool AdminController::multicastSupported() const { return MulticastVideoSender::supported(); }
+QVariantMap AdminController::multicastStats() const { return m_server->multicastStats(); }
+
+void AdminController::setMulticastVideo(bool enabled)
+{
+    if (enabled && !multicastSupported()) return;
+    m_server->setMulticastVideo(enabled,multicastTtl());
+    persistSettings();
+}
+
+void AdminController::setMulticastTtl(int ttl)
+{
+    m_server->setMulticastVideo(multicastVideo(),ttl);
+    persistSettings();
 }
 
 int AdminController::transportMode() const
@@ -186,7 +291,7 @@ void AdminController::setDefaultMeetingBitrateKbps(int kbps)
 
 QStringList AdminController::transportModeLabels() const
 {
-    return {QStringLiteral("Always on · WebRTC"), QStringLiteral("On demand · WebRTC")};
+    return {tr("Always on"), tr("On demand")};
 }
 
 QVariantMap AdminController::databaseSettings() const
@@ -281,6 +386,19 @@ void AdminController::analyzeFeed(const QString &location, const QString &format
     watch->setFuture(QtConcurrent::run([input] { return NetworkFeed::probe(input); }));
 }
 
+QString AdminController::saveFeedGroup(const QString &anchor, const QString &location,
+                                       const QString &format, const QVariantList &rows)
+{
+    auto *service = m_server->channels();
+    if (!service) return tr("Channel storage is unavailable.");
+    QString error;
+    const auto input = NetworkFeed::source(location,format);
+    if (!service->saveGroup(anchor,input,rows,&error))
+        return error.isEmpty() ? tr("Could not save this group.") : error;
+    refreshChannels();
+    return {};
+}
+
 bool AdminController::saveFeed(const QString &id, const QString &name, const QString &location,
                                const QString &format, int video, int audio, int bitrate)
 {
@@ -293,7 +411,8 @@ bool AdminController::saveFeed(const QString &id, const QString &name, const QSt
         if (index < 0) return SourceSpec{};
         auto s = input;
         s.options.insert("qt_stream", QString::number(index));
-        s.displayName = tr("Network track %1").arg(index);
+        s.displayName = index >= 0x10000 ? tr("MPEG-TS PID %1").arg(index - 0x10000)
+                                          : tr("Network track %1").arg(index);
         return s;
     };
     auto *service = m_server->channels();
@@ -388,6 +507,15 @@ static bool resolveChannelSources(const QVariantList &videoSources, const QVaria
         return false;
     }
     return true;
+}
+
+void AdminController::previewCapture(int video, int audio, QVideoSink *sink)
+{
+    SourceSpec v,a;
+    QString error;
+    if (resolveChannelSources(m_videoSources,m_audioSources,video,audio,&v,&a,&error))
+        m_preview.capture(v,a,sink);
+    else Q_EMIT errorOccurred(error);
 }
 
 bool AdminController::addChannel(const QString &name, int videoIndex, int audioIndex,
@@ -546,6 +674,35 @@ bool AdminController::approveUser(quint64 user)
         Q_EMIT errorOccurred(tr("Unable to approve this account."));
         return false;
     }
+    m_server->storage()->subscribeNews(user).result();
+    refreshStats();
+    return true;
+}
+
+QString AdminController::issueBotKey(const QString &name, qint64 rotate)
+{
+    if (!running()) return {};
+    auto token = m_server->storage()->issueBotKey(name,rotate).result();
+    if (token.isEmpty()) Q_EMIT errorOccurred(tr("Could not issue a key."));
+    refreshStats();
+    return token;
+}
+
+bool AdminController::postNews(const QString &message)
+{
+    if (running() && m_server->postNews(message)) return true;
+    Q_EMIT errorOccurred(tr("Could not publish the announcement."));
+    return false;
+}
+
+bool AdminController::moderate(qint64 id, int hours)
+{
+    if (!running() || (hours!=-1 && hours!=0 && hours!=6)) return false;
+    const qint64 until = hours==6 ? QDateTime::currentMSecsSinceEpoch()+21600000 : hours;
+    if (!m_server->restrictAccount(id,until)) {
+        Q_EMIT errorOccurred(tr("Could not update access."));
+        return false;
+    }
     refreshStats();
     return true;
 }
@@ -561,7 +718,7 @@ bool AdminController::resetPassword(quint64 user, const QString &password)
 
 void AdminController::refreshStats()
 {
-    QVariantList users;
+    QVariantList users, bots;
     int conns = 0;
     SessionRegistry *sessions = m_server->sessions();
     StorageManager *storage = m_server->storage();
@@ -571,7 +728,12 @@ void AdminController::refreshStats()
         QSet<UserId> seen;
         for (const UserRecord &user : found) {
             const bool online = sessions && sessions->isOnline(user.id);
-            users.append(userRow(user.id, user.displayName, user.username, online, user.approved));
+            auto row = userRow(user.id, user.displayName, user.username, online, user.approved);
+            row["rate"] = sessions ? sessions->activity(user.id) : 0;
+            row["until"] = user.restrictedUntil;
+            row["restricted"] = user.restrictedUntil<0 || user.restrictedUntil>QDateTime::currentMSecsSinceEpoch();
+            if (user.service=="bot") bots.append(row);
+            else users.append(row);
             seen.insert(user.id);
         }
         // Include anyone currently online who might not match the search (shouldn't happen).
@@ -603,6 +765,10 @@ void AdminController::refreshStats()
                < 0;
     });
 
+    if (bots != m_bots) {
+        m_bots = bots;
+        Q_EMIT botsChanged();
+    }
     if (users != m_onlineUsers || conns != m_connectionCount) {
         m_onlineUsers = users;
         m_connectionCount = conns;

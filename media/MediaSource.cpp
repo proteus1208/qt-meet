@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include <QByteArray>
+#include <QThread>
 #include <mutex>
 
 #if defined(Q_OS_WIN)
@@ -10,6 +11,8 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#include <QMediaDevices>
+#include <QAudioDevice>
 #  include <dshow.h>
 #  include <wrl/client.h>
 #  include <QScopeGuard>
@@ -81,6 +84,7 @@ bool MediaSource::open(const SourceSpec &spec)
     close();
     m_spec = spec;
     m_interrupt.store(false);
+    if (m_timeout && QThread::currentThread()->isInterruptionRequested()) return false;
     if (m_timeout) m_deadline.setRemainingTime(m_timeout);
     m_error.clear();
 
@@ -105,7 +109,7 @@ bool MediaSource::open(const SourceSpec &spec)
 #endif
         if (!iformat) {
             // Prefer DXGI grab when present (FFmpeg 6+), else report missing gdigrab.
-            if (spec.kind == SourceKind::Screen) {
+            if (spec.kind == SourceKind::Screen && !spec.options.contains("video_size")) {
 #if defined(Q_OS_WIN)
                 iformat = findDemuxer("ddagrab");
 #else
@@ -141,6 +145,18 @@ bool MediaSource::open(const SourceSpec &spec)
         url = QByteArrayLiteral("0");
 
     int err = avformat_open_input(&fmt, url.constData(), iformat, &opts);
+    // Never allow a bounded desktop request to silently open the entire
+    // desktop when a capture backend ignores a size or position option.
+    if (err >= 0 && spec.kind == SourceKind::Screen && spec.options.contains("video_size")) {
+        for (const auto *option : {"offset_x","offset_y","grab_x","grab_y","video_size"}) {
+            if (av_dict_get(opts,option,nullptr,0)) {
+                m_error = QStringLiteral("The device did not accept the screen selection.");
+                av_dict_free(&opts);
+                avformat_close_input(&fmt);
+                return false;
+            }
+        }
+    }
     av_dict_free(&opts);
     if (err < 0) {
         m_error = errorString(err);
@@ -224,18 +240,41 @@ QString MediaSource::container() const
     return m_format ? QString::fromUtf8(m_format->iformat->name) : QString();
 }
 
+int MediaSource::streamPid(int index) const
+{
+    if (index < 0 || container() != "mpegts" || unsigned(index) >= m_format->nb_streams) return -1;
+    return m_format->streams[index]->id;
+}
+
+QVariantList MediaSource::programs() const
+{
+    QVariantList result;
+    if (!m_format) return result;
+    for (unsigned i = 0; i < m_format->nb_programs; ++i) {
+        const auto *p = m_format->programs[i];
+        const auto *name = av_dict_get(p->metadata, "service_name", nullptr, 0);
+        QVariantList indices;
+        for (unsigned j = 0; j < p->nb_stream_indexes; ++j)
+            indices.append(int(p->stream_index[j]));
+        result.append(QVariantMap{{"id", p->id}, {"name", name ? QString::fromUtf8(name->value) : QString()},
+                                  {"indices", indices}});
+    }
+    return result;
+}
+
 QString MediaSource::streamLabel(int index) const
 {
     if (!m_format || index < 0 || unsigned(index) >= m_format->nb_streams) return {};
     auto *stream = m_format->streams[index];
     QStringList parts;
+    if (streamPid(index) >= 0) parts << QString("PID %1").arg(streamPid(index));
     if (auto *program = av_find_program_from_stream(m_format, nullptr, index)) {
         parts << QString("Program %1").arg(program->id);
         if (auto *name = av_dict_get(program->metadata, "service_name", nullptr, 0))
             parts << QString::fromUtf8(name->value);
     }
     if (auto *lang = av_dict_get(stream->metadata, "language", nullptr, 0))
-        parts << QString::fromUtf8(lang->value);
+        parts.prepend(QString::fromUtf8(lang->value));
     return parts.join(" · ");
 }
 
@@ -593,14 +632,17 @@ QList<SourceSpec> MediaSource::enumerateSystemAudio(const QList<SourceSpec> &inp
         }
     }
 #elif defined(Q_OS_WIN)
-    // Preferred: WASAPI loopback = whatever the speakers are playing (treat as a mic).
-    if (findDemuxer("wasapi")) {
-        SourceSpec loopback;
-        loopback.kind = SourceKind::Microphone;
-        loopback.format = QStringLiteral("wasapi");
-        loopback.location = QStringLiteral("default");
-        loopback.options.insert(QStringLiteral("loopback"), QStringLiteral("1"));
-        loopback.displayName = QStringLiteral("System — Speakers (loopback)");
+    // Native loopback is independent of DirectShow recording drivers.
+    SourceSpec loopback;
+    loopback.kind = SourceKind::Microphone;
+    loopback.format = "wasapi";
+    loopback.location = "default";
+    loopback.displayName = QStringLiteral("Computer audio — default output");
+    out.append(loopback);
+    for (const auto &dev : QMediaDevices::audioOutputs()) {
+        if (dev.id().isEmpty()) continue;
+        loopback.location = QString::fromUtf8(dev.id());
+        loopback.displayName = QStringLiteral("Computer audio — %1").arg(dev.description());
         out.append(loopback);
     }
 

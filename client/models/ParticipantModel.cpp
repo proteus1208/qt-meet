@@ -29,7 +29,9 @@ QVariant ParticipantModel::data(const QModelIndex &index, int role) const
     case VideoOnRole:
         return item.participant.video_on();
     case SpeakingRole:
-        return item.speaking;
+        return item.level > 0;
+    case VoiceLevelRole:
+        return item.level;
     case IsLocalRole:
         return item.local;
     default:
@@ -45,6 +47,7 @@ QHash<int, QByteArray> ParticipantModel::roleNames() const
         {AudioOnRole, "audioOn"},
         {VideoOnRole, "videoOn"},
         {SpeakingRole, "speaking"},
+        {VoiceLevelRole, "voiceLevel"},
         {IsLocalRole, "isLocal"},
     };
 }
@@ -98,16 +101,16 @@ void ParticipantModel::remove(UserId user)
     }
 }
 
-void ParticipantModel::setSpeaking(UserId user, bool speaking)
+void ParticipantModel::setLevel(UserId user, int level)
 {
     for (int row = 0; row < m_items.size(); ++row) {
         if (m_items[row].participant.user().id() != user)
             continue;
-        if (m_items[row].speaking == speaking)
+        if (m_items[row].level == level)
             return;
-        m_items[row].speaking = speaking;
+        m_items[row].level = level;
         const QModelIndex idx = index(row);
-        Q_EMIT dataChanged(idx, idx, {SpeakingRole});
+        Q_EMIT dataChanged(idx, idx, {SpeakingRole,VoiceLevelRole});
         return;
     }
 }

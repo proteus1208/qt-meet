@@ -75,6 +75,12 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
     const QString mime = QString::fromStdString(offer.mime());
     const quint64 size = offer.size();
 
+    if (offer.conversation_id() && !m_storage->isMember(offer.conversation_id(),context.user,true).result()) {
+        m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+            QObject::tr("You do not have permission to upload to this conversation.")));
+        return;
+    }
+
     static const QRegularExpression hex("^[a-f0-9]{64}$");
     if (transferId.isEmpty() || name.isEmpty() || sha.size() != 64 || !hex.match(sha).hasMatch() || size == 0) {
         m_sessions->sendToConn(context.conn,

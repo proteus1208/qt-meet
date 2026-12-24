@@ -2,6 +2,7 @@ include(../config/staticlib.pri)
 include(../config/ffmpeg.pri)
 
 TARGET = qmmedia
+win32: HEADERS += LoopbackWin.h
 QT    += core gui multimedia
 
 # FFmpeg C APIs need these on some toolchains.

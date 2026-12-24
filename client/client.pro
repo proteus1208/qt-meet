@@ -33,6 +33,7 @@ HEADERS += \
     controllers/ChatController.h \
     controllers/ExplorerController.h \
     controllers/SessionController.h \
+    core/DesktopShare.h \
     core/CallEngine.h \
     core/LoginStore.h \
     core/RetryCountdown.h \
@@ -56,6 +57,7 @@ SOURCES += \
     controllers/ChatController.cpp \
     controllers/ExplorerController.cpp \
     controllers/SessionController.cpp \
+    core/DesktopShare.cpp \
     core/CallEngine.cpp \
     core/LoginStore.cpp \
     core/LocalStore.cpp \

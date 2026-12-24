@@ -40,7 +40,7 @@ Item {
         }
         RowLayout {
             Layout.fillWidth: true
-            spacing: 24
+            spacing: root.theme.inset
             MeetingForm { Layout.fillWidth: true }
             MeetingForm { Layout.fillWidth: true; joining: true }
         }
@@ -60,7 +60,7 @@ Item {
             retry.reset()
         }
         function requestJoin() {
-            if (!visible || !requestedCode || !Session.loggedIn || Call.state !== 0 || Call.joining) {
+            if (!visible || !requestedCode || !Session.loggedIn || Call.joining) {
                 stopRetry()
                 return
             }
@@ -137,7 +137,7 @@ Item {
                     kind: form.joining ? "secondary" : "primary"
                     text: form.waiting ? qsTr("Retry now  ·  %1s").arg(retry.seconds)
                           : form.joining ? qsTr("Join meeting") : qsTr("New meeting")
-                    enabled: !Call.joining && Call.state === 0 && (!form.joining || !!field.text.trim())
+                    enabled: !Call.joining && (!form.joining || !!field.text.trim())
                     onClicked: {
                         if (form.joining) {
                             if (form.waiting) retry.skip()

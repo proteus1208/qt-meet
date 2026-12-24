@@ -1,4 +1,6 @@
 #include "ServerApp.h"
+#include "admin/ActivityHistory.h"
+#include <QTimer>
 
 #include <QDir>
 #include <QFile>
@@ -33,6 +35,10 @@ ServerApp::ServerApp(const ServerSettings &settings, QObject *parent)
     if (m_settings.dataDir.isEmpty())
         m_settings.dataDir = QDir::homePath() + QStringLiteral("/.qtmeet/data");
     QDir().mkpath(m_settings.dataDir);
+    m_activity=std::make_unique<ActivityHistory>(m_settings.dataDir);
+    auto *timer=new QTimer(this);
+    connect(timer,&QTimer::timeout,this,[this] { m_activity->flush(); });
+    timer->start(1000);
     m_channels = std::make_unique<ChannelService>(nullptr, nullptr, m_settings.dataDir + "/channels.json");
 }
 
@@ -65,6 +71,13 @@ bool ServerApp::start()
         stop();
         return false;
     }
+    m_news = m_storage->ensureNews().result();
+    if (!m_news.second) {
+        Q_EMIT errorOccurred(tr("Could not initialize Admin news."));
+        stop();
+        return false;
+    }
+    m_http->setAutomation(m_chat.get(),m_sessions.get());
     registerHandlers();
 
     const int netThreads = m_settings.netThreads > 0
@@ -72,8 +85,12 @@ bool ServerApp::start()
                                : qMax(1, QThread::idealThreadCount() / 2);
 
     m_connections = std::make_unique<ConnectionManager>(netThreads, ssl, m_sessions.get());
-    connect(m_connections.get(), &ConnectionManager::envelopeReceived,
-            m_dispatcher.get(), &Dispatcher::dispatch);
+    connect(m_connections.get(), &ConnectionManager::envelopeReceived, m_dispatcher.get(),
+            [this](ConnId conn,const proto::Envelope &frame) {
+                m_activity->request();
+                m_dispatcher->dispatch(conn,frame);
+            });
+    connect(m_http.get(), &HttpMediaServer::requestReceived,this,[this] { m_activity->request(); });
     connect(m_connections.get(), &ConnectionManager::connectionOpened,
             m_dispatcher.get(), &Dispatcher::onConnectionOpened);
     connect(m_connections.get(), &ConnectionManager::connectionClosed,
@@ -100,6 +117,7 @@ bool ServerApp::start()
         Q_EMIT errorOccurred(msg);
     }
 
+    m_channels->startConfigured();
     m_running = true;
     Q_EMIT runningChanged();
     qCInfo(lcApp) << "QtMeetServer started on port" << m_settings.tcpPort;
@@ -130,10 +148,16 @@ void ServerApp::stop()
     m_sessions.reset();
     m_storage.reset();
 
+    m_activity->flush();
     if (m_running) {
         m_running = false;
         Q_EMIT runningChanged();
     }
+}
+
+QVariantMap ServerApp::activity(int days)
+{
+    return m_activity->report(days);
 }
 
 bool ServerApp::isRunning() const
@@ -164,9 +188,36 @@ void ServerApp::setAutoAccept(bool enabled)
     if (m_auth) m_auth->setSettings(m_settings);
 }
 
+bool ServerApp::restrictAccount(quint64 user, qint64 until)
+{
+    return m_running && m_auth && m_auth->restrictAccount(user,until);
+}
+
+bool ServerApp::postNews(const QString &text)
+{
+    return m_running && m_chat && !text.trimmed().isEmpty() && text.size()<=8192
+        && m_chat->publish(m_news.first,m_news.second,text.trimmed(),{}).id;
+}
+
 bool ServerApp::resetPassword(quint64 user, const QString &password)
 {
     return m_auth && m_auth->resetPassword(user, password);
+}
+
+void ServerApp::setMulticastVideo(bool enabled, int ttl)
+{
+    ttl = qBound(1,ttl,32);
+    if (m_settings.multicastVideo == enabled && m_settings.multicastTtl == ttl) return;
+    m_settings.multicastVideo = enabled;
+    m_settings.multicastTtl = ttl;
+    if (m_sfu) m_sfu->setMulticastVideo(enabled,ttl);
+    if (m_auth) m_auth->setSettings(m_settings);
+    Q_EMIT transportModeChanged();
+}
+
+QVariantMap ServerApp::multicastStats() const
+{
+    return m_sfu ? m_sfu->multicastStats() : QVariantMap{};
 }
 
 void ServerApp::setTransportMode(TransportMode mode)
@@ -300,6 +351,7 @@ void ServerApp::buildComponents()
     rtc.portRangeBegin = m_settings.rtcPortMin;
     rtc.portRangeEnd = m_settings.rtcPortMax;
     m_sfu = std::make_unique<Sfu>(rtc);
+    m_sfu->setMulticastVideo(m_settings.multicastVideo,m_settings.multicastTtl);
     m_meetings = std::make_unique<MeetingService>(m_storage.get(), m_sessions.get(), m_sfu.get());
     m_channels = std::make_unique<ChannelService>(
         m_sessions.get(), m_sfu.get(), m_settings.dataDir + QStringLiteral("/channels.json"));
@@ -319,6 +371,8 @@ void ServerApp::registerHandlers()
     m_dispatcher->registerHandler(proto::Envelope::kLoginReq, m_auth.get());
     m_dispatcher->registerHandler(proto::Envelope::kLogout, m_auth.get());
     m_dispatcher->registerHandler(proto::Envelope::kUserSearchReq, m_users.get());
+    m_dispatcher->registerHandler(proto::Envelope::kPersonalRequest, m_chat.get());
+    m_dispatcher->registerHandler(proto::Envelope::kSpaceRequest, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kChatAction, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kChatSend, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kChatHistoryReq, m_chat.get());

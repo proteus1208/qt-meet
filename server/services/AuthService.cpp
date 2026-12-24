@@ -1,4 +1,5 @@
 #include "AuthService.h"
+#include <QDateTime>
 
 #include <QCryptographicHash>
 #include <QPasswordDigestor>
@@ -75,6 +76,17 @@ QByteArray AuthService::newSalt()
     return salt;
 }
 
+bool AuthService::restrictAccount(UserId id, qint64 until)
+{
+    QWriteLocker lock(&m_authLock);
+    if (!m_storage->restrictAccount(id,until).result()) return false;
+    if (until) {
+        if (m_http) m_http->revokeUser(id);
+        m_sessions->disconnectUser(id);
+    }
+    return true;
+}
+
 bool AuthService::resetPassword(quint64 user, const QString &password)
 {
     if (!user || password.isEmpty()) return false;
@@ -140,7 +152,8 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
         }
     }
 
-    if (!user->approved) {
+    if (!user->approved || !user->service.isEmpty() || user->restrictedUntil < 0
+        || user->restrictedUntil > QDateTime::currentMSecsSinceEpoch() || !m_storage->subscribeNews(user->id).result()) {
         res->set_ok(false);
         res->set_error(proto::ERR_FORBIDDEN);
         m_sessions->sendToConn(context.conn, reply);
@@ -159,7 +172,7 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
     res->set_http_base_url(httpBase.toStdString());
     res->set_rtc_port_min(m_settings.rtcPortMin);
     res->set_rtc_port_max(m_settings.rtcPortMax);
-    res->set_transport_mode(m_settings.transportMode == TransportMode::Multicast
+    res->set_transport_mode(m_settings.multicastVideo
                                 ? proto::TRANSPORT_MULTICAST
                                 : proto::TRANSPORT_DIRECT);
     res->set_default_call_bitrate_kbps(uint32_t(qBound(200, m_settings.defaultCallBitrateKbps, 8000)));
@@ -178,8 +191,10 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
         chat->mutable_peer()->set_display_name(row.name.toStdString());
         chat->mutable_peer()->set_presence(m_sessions->isOnline(row.peer)
             ? proto::PRESENCE_ONLINE : proto::PRESENCE_OFFLINE);
+        chat->set_unread(row.unread);
         auto *last = chat->mutable_last_message();
         last->set_conversation_id(row.conversation);
+        last->set_message_id(row.lastId);
         last->set_text(row.preview.toStdString());
         last->set_timestamp_ms(row.timestampMs);
     }

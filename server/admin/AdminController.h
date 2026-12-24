@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ChannelPreview.h"
+#include "NetworkHistory.h"
 #include <QObject>
 #include <QStringList>
 #include <QUrl>
@@ -16,6 +18,11 @@ class ServerApp;
 class AdminController : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantList bots READ bots NOTIFY botsChanged)
+    Q_PROPERTY(QVariantList spaces READ spaces NOTIFY spacesChanged)
+    Q_PROPERTY(qm::ChannelPreview *preview READ preview CONSTANT)
+    Q_PROPERTY(QVariantList networkHistory READ networkHistory NOTIFY networkChanged)
+    Q_PROPERTY(bool networkAvailable READ networkAvailable NOTIFY networkChanged)
     Q_PROPERTY(QString hostedFolder READ hostedFolder NOTIFY hostedFolderChanged)
     Q_PROPERTY(bool autoAccept READ autoAccept WRITE setAutoAccept NOTIFY autoAcceptChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
@@ -25,6 +32,10 @@ class AdminController : public QObject
     Q_PROPERTY(QVariantList channels READ channels NOTIFY channelsChanged)
     Q_PROPERTY(QStringList videoSourceLabels READ videoSourceLabels NOTIFY sourcesChanged)
     Q_PROPERTY(QStringList audioSourceLabels READ audioSourceLabels NOTIFY sourcesChanged)
+    Q_PROPERTY(bool multicastVideo READ multicastVideo WRITE setMulticastVideo NOTIFY transportModeChanged)
+    Q_PROPERTY(int multicastTtl READ multicastTtl WRITE setMulticastTtl NOTIFY transportModeChanged)
+    Q_PROPERTY(bool multicastSupported READ multicastSupported CONSTANT)
+    Q_PROPERTY(QVariantMap multicastStats READ multicastStats NOTIFY multicastStatsChanged)
     Q_PROPERTY(int transportMode READ transportMode WRITE setTransportMode NOTIFY transportModeChanged)
     Q_PROPERTY(int defaultChannelBitrateKbps READ defaultChannelBitrateKbps
                WRITE setDefaultChannelBitrateKbps NOTIFY transportModeChanged)
@@ -37,6 +48,10 @@ class AdminController : public QObject
 public:
     AdminController(ServerApp *server, const QString &configPath, QObject *parent = nullptr);
 
+    ChannelPreview *preview() { return &m_preview; }
+    QVariantList networkHistory() const { return m_history.samples(); }
+    bool networkAvailable() const { return m_history.available(); }
+    Q_INVOKABLE void previewCapture(int video, int audio, QVideoSink *sink);
     QString      hostedFolder() const;
     bool         running() const;
     QVariantList onlineUsers() const;
@@ -45,6 +60,12 @@ public:
     QVariantList channels() const;
     QStringList  videoSourceLabels() const;
     QStringList  audioSourceLabels() const;
+    bool multicastVideo() const;
+    void setMulticastVideo(bool enabled);
+    int multicastTtl() const;
+    void setMulticastTtl(int ttl);
+    bool multicastSupported() const;
+    QVariantMap multicastStats() const;
     int          transportMode() const;
     void         setTransportMode(int mode);
     int          defaultChannelBitrateKbps() const;
@@ -59,6 +80,9 @@ public:
     void setAutoAccept(bool enabled);
     Q_INVOKABLE bool approveUser(quint64 user);
     Q_INVOKABLE bool resetPassword(quint64 user, const QString &password);
+    Q_INVOKABLE QVariantMap activity(int days) const;
+    Q_INVOKABLE QVariantList ports() const;
+    Q_INVOKABLE QString configurePorts(int tcp, int http, int low, int high);
     Q_INVOKABLE QVariantMap databaseSettings() const;
     Q_INVOKABLE void databaseAction(const QVariantMap &values, const QString &action);
     Q_INVOKABLE void start();
@@ -66,6 +90,8 @@ public:
     Q_INVOKABLE void chooseFolder(const QUrl &folder);
 
     Q_INVOKABLE void analyzeFeed(const QString &location, const QString &format);
+    Q_INVOKABLE QString saveFeedGroup(const QString &anchor, const QString &location,
+                                       const QString &format, const QVariantList &rows);
     Q_INVOKABLE bool saveFeed(const QString &id, const QString &name, const QString &location,
                               const QString &format, int video, int audio, int bitrate);
     Q_INVOKABLE void refreshSources();
@@ -83,7 +109,21 @@ public:
     Q_INVOKABLE int videoSourceIndexForLocation(const QString &location) const;
     Q_INVOKABLE int audioSourceIndexForLocation(const QString &location) const;
 
+    QVariantList bots() const { return m_bots; }
+    Q_INVOKABLE QString issueBotKey(const QString &name, qint64 rotate = 0);
+    Q_INVOKABLE bool moderate(qint64 id, int hours);
+    Q_INVOKABLE bool postNews(const QString &message);
+    QVariantList spaces() const { return m_spaces; }
+    Q_INVOKABLE void spacePhoto(qint64 id, const QUrl &file);
+    Q_INVOKABLE void spaceAction(const QString &action, qint64 id = 0, qint64 target = 0,
+                                 const QString &title = {}, bool channel = false);
+
 Q_SIGNALS:
+    void botsChanged();
+    void spacesChanged();
+    void spaceError(const QString &message);
+    void spaceCreated(qint64 id);
+    void networkChanged();
     void databaseResult(bool success, const QString &message);
     void autoAcceptChanged();
     void hostedFolderChanged();
@@ -93,14 +133,20 @@ Q_SIGNALS:
     void sourcesChanged();
     void feedAnalyzed(const QString &location, const QString &format, const QVariantMap &info);
     void transportModeChanged();
+    void multicastStatsChanged();
     void errorOccurred(const QString &message);
 
 private:
+    QVariantList m_spaces;
+    QVariantList m_bots;
+    quint64 m_spaceSession = 0;
     void refreshStats();
     void bindChannelSignals();
     void bindSessionSignals();
     void persistSettings();
 
+    ChannelPreview m_preview;
+    NetworkHistory m_history;
     ServerApp   *m_server = nullptr;
     QString      m_configPath;
     QTimer      *m_statsTimer = nullptr;

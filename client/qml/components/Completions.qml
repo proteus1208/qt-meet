@@ -90,7 +90,13 @@ Rectangle {
                        choice.hovered ? box.theme.surfaceHover : "transparent"
             }
             contentItem: Label {
-                text: choice.text
+                leftPadding: box.people ? 4 : 34
+                Image {
+                    width: 23; height: 23
+                    anchors.verticalCenter: parent.verticalCenter
+                    source: box.people ? "" : Emoji.symbols.get(choice.modelData.split(" ")[0]) || ""
+                }
+                text: box.people ? choice.text : choice.text.slice(choice.text.indexOf(" ")).trim()
                 textFormat: Text.PlainText
                 color: box.theme.text
                 font.pixelSize: 15

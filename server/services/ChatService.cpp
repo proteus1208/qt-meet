@@ -1,4 +1,6 @@
 #include "ChatService.h"
+#include <QFile>
+#include <QSet>
 
 #include "common/EnvelopeFactory.h"
 #include "common/Logger.h"
@@ -13,8 +15,14 @@ proto::ChatEvt toEvt(const MessageRecord &message, const std::optional<FileRecor
 {
     proto::ChatEvt evt;
     evt.set_message_id(message.id);
+    evt.set_from_display_name(message.fromName.toStdString());
+    evt.set_space_title(message.spaceTitle.toStdString());
     evt.set_seen(message.seen);
     evt.set_pinned(message.pinned);
+    for (auto it = message.reactions.cbegin(); it != message.reactions.cend(); ++it)
+        (*evt.mutable_reactions())[it.key()] = it.value().toStdString();
+    for (auto it=message.reactionNames.cbegin(); it!=message.reactionNames.cend(); ++it)
+        (*evt.mutable_reaction_names())[it.key()]=it.value().toStdString();
     evt.set_deleted(message.deleted);
     evt.set_reply_to_id(message.replyTo);
     evt.set_reply_preview(message.replyPreview.toStdString());
@@ -41,26 +49,103 @@ ChatService::ChatService(StorageManager *storage, SessionRegistry *sessions)
 {
 }
 
+MessageRecord ChatService::publish(UserId author, ConversationId room, const QString &text, const FileRecord &file)
+{
+    const auto account = m_storage->userById(author).result();
+    if (!account || account->service.isEmpty() || (text.isEmpty() && file.fileId.isEmpty())) return {};
+    MessageRecord record;
+    record.fromUser = author;
+    record.conversationId = room;
+    record.text = text;
+    record.fileId = file.fileId;
+    record.fromName = account->displayName;
+    record = m_storage->saveMessage(record).result();
+    if (!record.id) return {};
+    auto event = EnvelopeFactory::event();
+    *event.mutable_chat_evt() = toEvt(record,file);
+    m_sessions->broadcast(m_storage->members(room).result(),event);
+    return record;
+}
+
 void ChatService::handle(const RequestContext &context, const proto::Envelope &envelope)
 {
     switch (envelope.body_case()) {
+    case proto::Envelope::kPersonalRequest: {
+        if (!context.user) return;
+        using R = proto::PersonalRequest;
+        const auto &req=envelope.personal_request();
+        auto result=m_storage->personal(context.user,req).result();
+        if (!result) {
+            m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_INVALID,
+                                  QStringLiteral("Cannot change these chat settings. Check the user or date.")));
+            return;
+        }
+        auto event=EnvelopeFactory::event();
+        event.mutable_personal_state()->Swap(&*result);
+        m_sessions->sendTo(context.user,event);
+        if (req.both() && (req.action()==R::CLEAR || req.action()==R::DELETE_CHAT)) {
+            auto other=m_storage->personal(req.peer()).result();
+            if (other) {
+                auto update=EnvelopeFactory::event();
+                update.mutable_personal_state()->Swap(&*other);
+                m_sessions->sendTo(req.peer(),update);
+            }
+        }
+        break;
+    }
+    case proto::Envelope::kSpaceRequest: {
+        if (!context.user) return;
+        const auto &request = envelope.space_request();
+        auto result = m_storage->spaces(context.user,request).result();
+        auto reply = EnvelopeFactory::reply(envelope);
+        if (!result.error().empty()) {
+            m_sessions->sendToConn(context.conn, EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+                QString::fromStdString(result.error())));
+            return;
+        }
+        reply.mutable_space_list()->Swap(&result);
+        m_sessions->sendToConn(context.conn,reply);
+        if (request.action() != proto::SpaceRequest::LIST) {
+            auto event = EnvelopeFactory::event();
+            event.mutable_spaces_changed();
+            m_sessions->broadcastAll(event);
+        }
+        break;
+    }
     case proto::Envelope::kChatAction: {
         using Action = proto::ChatAction;
         const auto &a = envelope.chat_action();
         const auto id = a.conversation_id();
         const auto members = m_storage->members(id).result();
         if (!context.user || !members.contains(context.user)) return;
+        if (a.kind() != Action::READ && !m_storage->isMember(id,context.user,true).result()) {
+            m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+                QStringLiteral("This channel is read-only.")));
+            return;
+        }
         StorageManager::Change change{};
         bool ephemeral = false;
         switch (a.kind()) {
         case Action::TYPING: case Action::STOP_TYPING: ephemeral = true; break;
         case Action::READ: change = StorageManager::MarkRead; break;
+        case Action::REACT: {
+            static const QSet<QByteArray> allowed=[] {
+                QSet<QByteArray> keys;
+                QFile file(":/reactions.txt");
+                if (file.open(QIODevice::ReadOnly))
+                    while (!file.atEnd()) keys.insert(file.readLine().trimmed());
+                return keys;
+            }();
+            if (!a.reaction().empty() && !allowed.contains(QByteArray::fromStdString(a.reaction()))) return;
+            change = StorageManager::React;
+            break;
+        }
         case Action::PIN: change = StorageManager::Pin; break;
         case Action::UNPIN: change = StorageManager::Unpin; break;
         case Action::DELETE_MESSAGE: change = StorageManager::Delete; break;
         default: return;
         }
-        if (!ephemeral && !m_storage->changeMessage(id, a.message_id(), context.user, change).result()) {
+        if (!ephemeral && !m_storage->changeMessage(id, a.message_id(), context.user, change, QString::fromStdString(a.reaction())).result()) {
             if (change != StorageManager::MarkRead)
                 m_sessions->sendToConn(context.conn, EnvelopeFactory::error(envelope, proto::ERR_FORBIDDEN,
                     QStringLiteral("Message unavailable or action not allowed")));
@@ -69,6 +154,7 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
         auto event = EnvelopeFactory::event();
         auto *out = event.mutable_chat_action();
         out->set_kind(a.kind());
+        if (a.kind() == Action::REACT) out->set_reaction(a.reaction());
         out->set_conversation_id(id);
         out->set_message_id(a.message_id());
         out->set_actor_id(context.user);
@@ -119,10 +205,11 @@ void ChatService::onSend(const RequestContext &context, const proto::Envelope &e
                                                           QStringLiteral("Cannot open conversation")));
             return;
         }
-    } else if (!m_storage->isMember(conversation, context.user).result()) {
+    }
+    if (!m_storage->isMember(conversation, context.user, true).result()) {
         m_sessions->sendToConn(context.conn,
                                EnvelopeFactory::error(envelope, proto::ERR_FORBIDDEN,
-                                                      QStringLiteral("Not a member")));
+                                                      QStringLiteral("You do not have permission to post here.")));
         return;
     }
 
@@ -155,7 +242,7 @@ void ChatService::onSend(const RequestContext &context, const proto::Envelope &e
     proto::Envelope evt = EnvelopeFactory::event();
     *evt.mutable_chat_evt() = toEvt(record, file);
     evt.mutable_chat_evt()->set_from_display_name(m_sessions->displayName(context.user).toStdString());
-    evt.mutable_chat_evt()->set_to_user_id(req.to_user_id());
+    if (record.spaceTitle.isEmpty()) evt.mutable_chat_evt()->set_to_user_id(req.to_user_id());
 
     const QList<UserId> memberIds = m_storage->members(conversation).result();
     m_sessions->broadcast(memberIds, evt);
@@ -189,7 +276,7 @@ void ChatService::onHistory(const RequestContext &context, const proto::Envelope
 
     const int limit = req.limit() == 0 ? 50 : int(qBound(1u, req.limit(), 100u));
     const QList<MessageRecord> rows =
-        m_storage->history(conversation, req.before_message_id(), limit + 1).result();
+        m_storage->history(conversation, req.before_message_id(), limit + 1, context.user).result();
 
     // history() returns oldest-first among the newest (limit+1) rows; drop the extra oldest.
     const bool hasMore = rows.size() > limit;

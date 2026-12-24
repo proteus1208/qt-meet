@@ -21,7 +21,8 @@ void NetworkWorker::connectTo(const QString &host, quint16 port, quint64 generat
     m_socket = new QSslSocket(this);
     connect(m_socket, &QSslSocket::encrypted, this, [this] {
         const auto cert = m_socket->peerCertificate();
-        Q_EMIT encrypted(m_generation, cert.isNull() ? QByteArray() : cert.digest(QCryptographicHash::Sha256));
+        Q_EMIT encrypted(m_generation, cert.isNull() ? QByteArray() : cert.digest(QCryptographicHash::Sha256),
+                         m_socket->localAddress().toString(),m_socket->peerAddress().toString());
     });
     connect(m_socket, &QSslSocket::readyRead, this, &NetworkWorker::onReadyRead);
     connect(m_socket, &QSslSocket::disconnected, this, [this] { Q_EMIT disconnected(m_generation); });

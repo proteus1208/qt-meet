@@ -26,7 +26,7 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 14
-        spacing: 12
+        spacing: panel.theme.gap
         RowLayout {
             Layout.fillWidth: true
             Label { Layout.fillWidth: true; text: qsTr("Shared"); font.pixelSize: 18; font.weight: Font.DemiBold }
@@ -56,7 +56,7 @@ Rectangle {
             Layout.fillWidth: true
             clip: true
             reuseItems: true
-            spacing: 8
+            spacing: panel.theme.gapSm
             ScrollBar.vertical: ScrollBar {}
             delegate: Rectangle {
                 id: row

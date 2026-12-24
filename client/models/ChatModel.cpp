@@ -22,6 +22,26 @@ QVariant ChatModel::data(const QModelIndex &index, int role) const
     const Item &item = m_items.at(index.row());
     const proto::ChatEvt &message = item.message;
     switch (role) {
+    case MyReactionRole: {
+        auto it = message.reactions().find(m_me);
+        return it == message.reactions().end() ? QString{} : QString::fromStdString(it->second);
+    }
+    case ReactionsRole: {
+        QMap<QString,QMap<quint64,QString>> people;
+        for (const auto &r : message.reactions()) {
+            const auto name=message.reaction_names().find(r.first);
+            people[QString::fromStdString(r.second)][r.first] =
+                name==message.reaction_names().end() ? tr("User %1").arg(r.first) : QString::fromStdString(name->second);
+        }
+        QVariantList groups;
+        for (auto it=people.cbegin(); it!=people.cend(); ++it) {
+            QVariantList users;
+            for (auto p=it->cbegin(); p!=it->cend(); ++p)
+                users << QVariantMap{{"id",qint64(p.key())},{"name",p.value()}};
+            groups << QVariantMap{{"emoji",it.key()},{"count",int(users.size())},{"users",users}};
+        }
+        return groups;
+    }
     case SeenRole: return message.seen();
     case ReplyIdRole: return qint64(message.reply_to_id());
     case ReplyPreviewRole: return QString::fromStdString(message.reply_preview());
@@ -58,6 +78,7 @@ QHash<int, QByteArray> ChatModel::roleNames() const
 {
     return {
         {MessageIdRole, "messageId"},
+        {ReactionsRole, "reactions"}, {MyReactionRole, "myReaction"},
         {SeenRole, "seen"}, {ReplyIdRole, "replyId"}, {ReplyPreviewRole, "replyPreview"},
         {PinnedRole, "pinned"}, {DeletedRole, "deleted"},
         {FromUserIdRole, "fromUserId"},
@@ -95,6 +116,17 @@ void ChatModel::appendLocal(const QString &clientMsgId, const QString &text,
     beginInsertRows({}, row, row);
     m_items.append(item);
     endInsertRows();
+}
+
+void ChatModel::reject(const QString &clientMsgId)
+{
+    for (int i=0;i<m_items.size();++i) {
+        if (!m_items[i].pending || m_items[i].message.client_msg_id()!=clientMsgId.toStdString()) continue;
+        beginRemoveRows({},i,i);
+        m_items.removeAt(i);
+        endRemoveRows();
+        return;
+    }
 }
 
 void ChatModel::appendOrConfirm(const proto::ChatEvt &message)
@@ -162,6 +194,19 @@ void ChatModel::prependHistory(const QList<proto::ChatEvt> &messages, bool hasMo
     for (int i = fresh.size() - 1; i >= 0; --i)
         m_items.prepend(fresh.at(i));
     endInsertRows();
+    Q_EMIT pinsChanged();
+}
+
+QVariantMap ChatModel::latestPin() const
+{
+    for (int row = int(m_items.size()) - 1; row >= 0; --row) {
+        const auto &m = m_items.at(row).message;
+        if (m.pinned() && !m.deleted()) {
+            const auto &body = m.text().empty() ? m.attachment().name() : m.text();
+            return {{"row",row},{"preview",QString::fromStdString(body).simplified()}};
+        }
+    }
+    return {};
 }
 
 MessageId ChatModel::newestIncoming() const
@@ -185,17 +230,49 @@ void ChatModel::apply(const proto::ChatAction &a)
         } else if (m.message_id() == a.message_id() && !m.deleted()) {
             if (a.kind() == A::DELETE_MESSAGE) {
                 m.clear_attachment();
+                m.clear_reactions();
                 m.clear_text();
                 m.clear_reply_preview();
                 m.clear_reply_to_id();
                 m.set_deleted(true);
                 m.set_pinned(false);
+            } else if (a.kind() == A::REACT) {
+                if (a.reaction().empty()) m.mutable_reactions()->erase(a.actor_id());
+                else (*m.mutable_reactions())[a.actor_id()] = a.reaction();
+                if (a.reaction().empty()) m.mutable_reaction_names()->erase(a.actor_id());
+                else (*m.mutable_reaction_names())[a.actor_id()]=a.actor_name();
             } else if (a.kind() == A::PIN || a.kind() == A::UNPIN) {
                 m.set_pinned(a.kind() == A::PIN);
             } else continue;
         } else continue;
         Q_EMIT dataChanged(index(row), index(row));
     }
+    if (a.kind() == A::PIN || a.kind() == A::UNPIN || a.kind() == A::DELETE_MESSAGE)
+        Q_EMIT pinsChanged();
+}
+
+QVariantMap ChatModel::selection(int first, int last, QVariantMap base, bool select) const
+{
+    if (first > last) std::swap(first,last);
+    for (int row = qMax(0,first); row <= last && row < rowCount(); ++row) {
+        const auto &m = m_items.at(row).message;
+        if (!m.message_id() || m.deleted()) continue;
+        const auto key = QString::number(m.message_id());
+        if (select) base.insert(key,m.from_user_id() == m_me);
+        else base.remove(key);
+    }
+    return base;
+}
+
+QString ChatModel::selectedText(const QVariantMap &selection) const
+{
+    QStringList lines;
+    for (const auto &item : m_items) {
+        const auto &m = item.message;
+        if (!m.deleted() && selection.contains(QString::number(m.message_id())))
+            lines.append(QString::fromStdString(m.text().empty() ? m.attachment().name() : m.text()));
+    }
+    return lines.join('\n');
 }
 
 void ChatModel::clear()
@@ -208,6 +285,7 @@ void ChatModel::clear()
     m_items.clear();
     m_conversation = 0;
     endResetModel();
+    Q_EMIT pinsChanged();
     if (m_hasMore) {
         m_hasMore = false;
         Q_EMIT hasMoreChanged();

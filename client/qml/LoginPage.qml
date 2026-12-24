@@ -82,7 +82,7 @@ Item {
             x: parent.width * 0.085
             anchors.bottom: parent.bottom
             anchors.bottomMargin: parent.height * 0.078
-            spacing: 13
+            spacing: page.theme.gap
             Text {
                 font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
                 font.pixelSize: Math.min(50, art.width * 0.079)
@@ -103,7 +103,7 @@ Item {
 
     component LoginOption: CheckBox {
         id: option
-        spacing: 8
+        spacing: page.theme.gapSm
         leftPadding: 0
         rightPadding: 0
         indicator: Rectangle {
@@ -155,7 +155,7 @@ Item {
         }
         RowLayout {
             Layout.fillWidth: true
-            spacing: 12
+            spacing: page.theme.gap
             ColumnLayout {
                 spacing: form.spacing
                 Caption { text: qsTr("Server address") }

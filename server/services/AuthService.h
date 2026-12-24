@@ -25,6 +25,7 @@ public:
     bool requiresAuth() const override { return false; }
     void handle(const RequestContext &context, const proto::Envelope &envelope) override;
 
+    bool restrictAccount(quint64 id, qint64 until);
     bool resetPassword(quint64 user, const QString &password);
     void setSettings(const ServerSettings &settings);
 

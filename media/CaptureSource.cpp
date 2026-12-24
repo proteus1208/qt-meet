@@ -1,7 +1,13 @@
 #include "CaptureSource.h"
 
 #include <QMetaObject>
+#include <QImage>
+#include <QMediaCaptureSession>
+#include <QTimer>
+#include <QElapsedTimer>
+#include <QWindowCapture>
 #include <atomic>
+#include <optional>
 #include <QMutex>
 #include <QMutexLocker>
 
@@ -13,6 +19,10 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 }
+
+#ifdef Q_OS_WIN
+#include "LoopbackWin.h"
+#endif
 
 namespace qm {
 
@@ -30,6 +40,10 @@ public:
     {
         QMutexLocker locker(&m_mutex);
         m_spec = spec;
+        if (spec.kind == SourceKind::Screen && spec.options.contains("video_size")) {
+            const auto size = spec.options.value("video_size").split('x');
+            m_region = QSize(size.value(0).toInt(), size.value(1).toInt());
+        }
         m_policy = policy;
     }
 
@@ -46,6 +60,15 @@ public:
 public Q_SLOTS:
     void start()
     {
+#ifdef Q_OS_WIN
+        if (!m_isVideo && m_spec.format == "wasapi") {
+            const auto error = captureEndpoint(m_spec.location,
+                [this] { QMutexLocker lock(&m_mutex); return m_stop; },
+                [this](const FrameRef &frame) { Q_EMIT frameReady(frame); });
+            if (!error.isEmpty()) Q_EMIT failed(error);
+            return;
+        }
+#endif
         {
             QMutexLocker locker(&m_mutex);
             if (m_stop)
@@ -116,6 +139,10 @@ private:
                 continue;
             FrameRef frame = makeFrame();
             while (m_decoder.receive(frame.get()) == MediaResult::Ok) {
+                if (m_region && *m_region != QSize(frame->width,frame->height)) {
+                    Q_EMIT failed(tr("Capture size changed. Select a screen or area again."));
+                    return;
+                }
                 // Never allow an expensive preview or a blocked UI to queue
                 // seconds of capture frames. Audio still needs every sample.
                 if (!m_isVideo || !m_videoPending.exchange(true))
@@ -127,6 +154,7 @@ private:
         m_source.close();
     }
 
+    std::optional<QSize> m_region;
     MediaSource m_source;
     Decoder     m_decoder;
     SourceSpec  m_spec;
@@ -137,6 +165,98 @@ private:
     bool        m_stop = false;
     std::atomic_bool m_videoPending{false};
 };
+
+// Only the selected native window enters this session. Poll the latest
+// frame so a 144 Hz compositor cannot queue 144 conversions per second.
+struct CaptureSource::WindowStream
+{
+    QWindowCapture capture;
+    QVideoSink sink;
+    QMediaCaptureSession session;
+    QTimer timer;
+    QElapsedTimer startup;
+    QVideoFrame previous;
+    FrameRef frame;
+    bool failed = false;
+};
+
+static FrameRef windowFrame(const QVideoFrame &source)
+{
+    QImage image = source.toImage();
+    if (image.isNull()) return {};
+    // Windows capture commonly delivers native little-endian BGRA. Preserve
+    // that layout to avoid swizzling every pixel on the UI thread.
+    const bool bgra = Q_BYTE_ORDER == Q_LITTLE_ENDIAN &&
+        (image.format() == QImage::Format_RGB32 || image.format() == QImage::Format_ARGB32);
+    if (!bgra && image.format() != QImage::Format_RGBA8888 && image.format() != QImage::Format_RGBX8888)
+        image = image.convertToFormat(QImage::Format_RGBA8888);
+    auto frame = makeFrame();
+    if (!frame || image.isNull()) return {};
+    frame->width = image.width();
+    frame->height = image.height();
+    frame->format = bgra ? AV_PIX_FMT_BGRA : AV_PIX_FMT_RGBA;
+    frame->linesize[0] = int(image.bytesPerLine());
+    // Pin the image until the encoder and static-frame comparison release it.
+    auto *owned = new QImage(std::move(image));
+    frame->buf[0] = av_buffer_create(const_cast<uchar *>(owned->constBits()), owned->sizeInBytes(),
+        [](void *p, uint8_t *) { delete static_cast<QImage *>(p); }, owned, AV_BUFFER_FLAG_READONLY);
+    if (!frame->buf[0]) { delete owned; return {}; }
+    frame->data[0] = frame->buf[0]->data;
+    return frame;
+}
+
+bool CaptureSource::reopenWindow(const QCapturableWindow &window, int fps)
+{
+    if (!m_running || !window.isValid()) return false;
+    stopVideo();
+    m_videoSpec = {};
+    m_videoEnabled = true;
+    m_window = std::make_unique<WindowStream>();
+    auto *w = m_window.get();
+    w->session.setWindowCapture(&w->capture);
+    w->session.setVideoSink(&w->sink);
+    w->capture.setWindow(window);
+    // Queue failures on the timer's lifetime. Stopping/replacing the stream
+    // cancels obsolete errors, and the receiver can safely stop capture.
+    const auto fail = [this,w](QString reason) {
+        if (w->failed) return;
+        w->failed = true;
+        w->timer.stop();
+        QTimer::singleShot(0,&w->timer,[this,reason] { Q_EMIT videoFailed(reason); });
+    };
+    connect(&w->capture,&QWindowCapture::errorOccurred,&w->timer,
+            [fail](QWindowCapture::Error, const QString &reason) { fail(reason); });
+    connect(&w->timer,&QTimer::timeout,this,[this,w,fail] {
+        if (w->failed) return;
+        if (!w->capture.isActive() || !w->capture.window().isValid()) {
+            fail(tr("The shared window is no longer available."));
+            return;
+        }
+        const auto latest = w->sink.videoFrame();
+        if (latest.isValid() && latest != w->previous) {
+            w->frame = windowFrame(latest);
+            if (!w->frame) {
+                fail(tr("Unable to read the selected window."));
+                return;
+            }
+            w->previous = latest;
+            if (m_preview) m_preview->setVideoFrame(latest);
+        }
+        if (w->frame) Q_EMIT videoFrame(w->frame);
+        else if (w->startup.elapsed() > 5000) fail(tr("No image from the window. Restore it and try again."));
+    });
+    w->startup.start();
+    w->timer.setTimerType(Qt::PreciseTimer);
+    setWindowFrameRate(fps);
+    w->capture.start();
+    if (!w->failed) w->timer.start();
+    return true;
+}
+
+void CaptureSource::setWindowFrameRate(int fps)
+{
+    if (m_window) m_window->timer.setInterval(1000 / qBound(1,fps,60));
+}
 
 CaptureSource::CaptureSource(QObject *parent)
     : QObject(parent)
@@ -189,8 +309,9 @@ bool CaptureSource::reopenVideo(const SourceSpec &video, bool enableVideo)
                     << "preview" << (m_preview != nullptr);
 
     if (video.location.isEmpty()) {
-        qCWarning(lcMedia) << "reopenVideo: empty location";
         stopVideo();
+        if (!m_videoEnabled) return true; // Clearing a disabled source is valid.
+        qCWarning(lcMedia) << "reopenVideo: empty location";
         return false;
     }
     if (!m_running)
@@ -290,6 +411,7 @@ void CaptureSource::joinThread(QThread *&thread, CaptureWorker *&worker, const c
 
 void CaptureSource::stopVideo()
 {
+    m_window.reset();
     joinThread(m_videoThread, m_videoWorker, "video");
 }
 
@@ -343,6 +465,7 @@ void CaptureSource::startVideo()
         if (!source || source != m_videoWorker)
             return;
         qCWarning(lcMedia) << "video capture failed:" << message;
+        Q_EMIT videoFailed(message);
         Q_EMIT errorOccurred(message);
     });
     m_videoThread->start();

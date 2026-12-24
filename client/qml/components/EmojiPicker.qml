@@ -9,15 +9,15 @@ Popup {
     objectName: "emojiPicker"
     signal picked(string symbol)
     readonly property Theme theme: Theme {}
-    readonly property var titles: [qsTr("Recently used"), qsTr("Smileys"), qsTr("Gestures"),
-                                  qsTr("Hearts and symbols"), qsTr("Nature"), qsTr("Food and drink"),
-                                  qsTr("Travel and activities")]
+    readonly property var titles: [qsTr("Recently used"),qsTr("Smileys & emotion"),qsTr("People & gestures"),
+        qsTr("Animals & nature"),qsTr("Food & drink"),qsTr("Travel & places"),qsTr("Activities"),
+        qsTr("Objects"),qsTr("Symbols"),qsTr("Flags")]
     property int category: 1
     property var recent: []
     readonly property string query: search.text.trim()
     width: 332
-    height: 354
-    padding: 12
+    height: Math.min(440, Math.max(260, Overlay.overlay.height - 102))
+    padding: picker.theme.gap
     margins: 8
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
@@ -36,7 +36,7 @@ Popup {
         border.color: picker.theme.border
     }
     contentItem: ColumnLayout {
-        spacing: 8
+        spacing: picker.theme.gapSm
         Field {
             id: search
             objectName: "emojiSearch"
@@ -65,12 +65,15 @@ Popup {
             Layout.fillWidth: true
             spacing: 2
             Repeater {
-                model: ["clock", "emoji", "hand", "heart", "leaf", "cup", "plane"]
+                model: ["clock", "emoji", "hand", "leaf", "cup", "plane", "play", "file", "heart", "pin"]
                 delegate: ActionButton {
                     required property string modelData
                     required property int index
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
+                    Layout.minimumWidth: 1
+                    iconSize: 17
+                    padding: 0
                     implicitHeight: 35
                     objectName: "emojiTab-" + modelData
                     glyph: modelData
@@ -99,7 +102,7 @@ Popup {
             clip: true
             reuseItems: true
             cellWidth: Math.floor((width - 6) / 7)
-            cellHeight: 42
+            cellHeight: 40
             boundsBehavior: Flickable.StopAtBounds
             model: !picker.visible ? [] : picker.query ? Emoji.search(picker.query)
                 : picker.category === 0 ? picker.recent : Emoji.groups[picker.category - 1]
@@ -131,17 +134,19 @@ Popup {
                 ToolTip.delay: 650
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 background: Rectangle {
-                    radius: 10
+                    radius: picker.theme.radiusSm
                     color: cell.hovered || (grid.activeFocus && cell.GridView.isCurrentItem)
                            ? picker.theme.accentSoft : "transparent"
                 }
-                contentItem: Text {
-                    text: cell.text
-                    font.family: Qt.platform.os === "windows" ? "Segoe UI Emoji" : Qt.application.font.family
-                    font.pixelSize: 24
-                    color: picker.theme.text
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                contentItem: Item {
+                    Image {
+                        width: 26; height: 26
+                        anchors.centerIn: parent
+                        source: Emoji.symbols.get(cell.text) || ""
+                        asynchronous: true
+                        scale: cell.hovered ? 1.12 : 1
+                        Behavior on scale { NumberAnimation { duration: 105 } }
+                    }
                 }
                 PressFeedback { ink: picker.theme.accent }
                 onClicked: picker.choose(modelData)

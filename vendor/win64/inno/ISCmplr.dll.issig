@@ -1,0 +1,8 @@
+format issig-v2
+file-name "ISCmplr.dll"
+file-size 1524880
+file-hash 29dbdd2ff11f49559d53aacc6751cee9c7a1ed60a532b374ca266970f047ca24
+file-tag ""
+key-id def020edee3c4835fd54d85eff8b66d4d899b22a777353ca4a114b652e5e7a28
+sig-r e2590018aa3e341fc2a00497db2c5dc157242c5887c13d9f80fba51d588eaac1
+sig-s 609ed02fd42e2c86c0da2f4ad0b724d271ad0a31917a8c01643db34764f1f993

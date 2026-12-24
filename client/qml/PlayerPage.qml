@@ -9,6 +9,7 @@ import "components"
 Page {
     id: page
     objectName: "PlayerPage"
+    required property url sourceUrl
     property string mediaName
     property bool showing: true
     property int previousMode: Window.Windowed
@@ -44,10 +45,8 @@ Page {
     function leave() {
         restore()
         player.stop()
-        Explorer.clearMedia()
-        if (StackView.view) StackView.view.pop()
+        if (page.host) page.host.close()
     }
-    StackView.onDeactivating: { player.pause(); restore() }
     Component.onDestruction: player.stop()
     Shortcut { sequence: "Escape"; enabled: page.visible && !!page.host; onActivated: page.full ? page.restore() : page.leave() }
     Shortcut { sequence: "Space"; enabled: page.visible && !!page.host; onActivated: page.togglePlayback() }
@@ -66,8 +65,8 @@ Page {
         videoOutput: output
         audioOutput: AudioOutput { id: sound; volume: volume.value }
         Component.onCompleted: {
-            if (Explorer.mediaUrl.toString()) {
-                source = Explorer.mediaUrl
+            if (page.sourceUrl.toString()) {
+                source = page.sourceUrl
                 play()
             }
         }

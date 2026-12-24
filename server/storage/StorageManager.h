@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "StorageTypes.h"
+#include "messages.pb.h"
 #include "common/AppConfig.h"
 
 namespace qm {
@@ -37,17 +38,25 @@ public:
     QFuture<bool> updatePassword(UserId id, const QByteArray &salt, const QByteArray &hash);
 
     // conversations + messages
+    QFuture<std::optional<proto::PersonalState>> personal(UserId user, proto::PersonalRequest request = {});
+    QFuture<bool> blocked(UserId first, UserId second);
     QFuture<ConversationId>         directConversation(UserId a, UserId b);   // get or create
     QFuture<ConversationId>         createMeetingConversation(const QList<UserId> &members);
     QFuture<bool>                   addMember(ConversationId conversation, UserId user);
-    QFuture<bool>                   isMember(ConversationId conversation, UserId user);
+    QFuture<QPair<UserId,ConversationId>> ensureNews();
+    QFuture<bool> subscribeNews(UserId user);
+    QFuture<bool> restrictAccount(UserId user, qint64 until);
+    QFuture<QString> issueBotKey(const QString &name, UserId rotate = 0);
+    QFuture<UserId> botByKey(const QByteArray &key);
+    QFuture<bool>                   isMember(ConversationId conversation, UserId user, bool writing = false);
+    QFuture<proto::SpaceList>       spaces(UserId actor, const proto::SpaceRequest &request, bool localAdmin = false);
     QFuture<QList<UserId>>          members(ConversationId conversation);
     QFuture<QList<RecentChatRecord>> recentChats(UserId user);
     QFuture<MessageRecord>          saveMessage(const MessageRecord &message);
-    QFuture<QList<MessageRecord>>   history(ConversationId conversation, MessageId before, int limit);
+    QFuture<QList<MessageRecord>>   history(ConversationId conversation, MessageId before, int limit, UserId viewer = 0);
 
-    enum Change { MarkRead, Pin, Unpin, Delete };
-    QFuture<bool> changeMessage(ConversationId conversation, MessageId id, UserId user, Change change);
+    enum Change { MarkRead, Pin, Unpin, Delete, React };
+    QFuture<bool> changeMessage(ConversationId conversation, MessageId id, UserId user, Change change, QString reaction = {});
 
     // files
     QFuture<bool>                      saveFile(const FileRecord &file);

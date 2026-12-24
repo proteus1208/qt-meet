@@ -9,6 +9,7 @@ QT    += core network
 HEADERS += \
     AdaptiveBitrate.h \
     AudioProcessor.h \
+    MulticastVideo.h \
     JitterBuffer.h \
     RtcConfig.h \
     RtcPeer.h \
@@ -19,6 +20,7 @@ HEADERS += \
 SOURCES += \
     AdaptiveBitrate.cpp \
     AudioProcessor.cpp \
+    MulticastVideo.cpp \
     JitterBuffer.cpp \
     RtcPeer.cpp \
     RtpDepacketizer.cpp \

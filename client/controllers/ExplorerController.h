@@ -40,6 +40,7 @@ public:
     QVariantList folderTree() const;
     QVariantMap selection() const { return m_selection; }
     Q_INVOKABLE void toggleFolder(const QString &path);
+    Q_INVOKABLE void viewEntry(int row);
     Q_INVOKABLE void selectEntry(int row);
     Q_INVOKABLE QVariantList bufferedRanges(QObject *player) const;
     Q_INVOKABLE void refresh();
@@ -56,6 +57,7 @@ Q_SIGNALS:
     void currentPathChanged();
     void busyChanged();
     void mediaUrlChanged();
+    void imageRequested(const QUrl &url, const QString &name);
     void playRequested(const QString &name);
     void downloadStarted(const QString &name);
     void downloadFinished(const QString &localPath);

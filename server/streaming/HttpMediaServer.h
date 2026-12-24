@@ -15,6 +15,8 @@ class QTcpSocket;
 namespace qm {
 
 class StorageManager;
+class SessionRegistry;
+class ChatService;
 
 /// Aim: HTTP endpoint for media bytes, with Range support so players can seek:
 ///   GET /hosted?path=<relative>&t=<token>   files from the hosted folder
@@ -34,6 +36,7 @@ public:
     void stop();
     bool isListening() const;
 
+    void setAutomation(ChatService *chat, SessionRegistry *sessions) { m_chat=chat; m_sessions=sessions; }
     void    setHostedRoot(const QString &absolutePath);
     QString hostedRoot() const;
     void    setBlobDir(const QString &absolutePath);
@@ -44,6 +47,9 @@ public:
     void    revokeToken(const QString &token);
     void    revokeUser(UserId user);
     UserId  validateToken(const QString &token) const;
+
+Q_SIGNALS:
+    void requestReceived();
 
 private Q_SLOTS:
     void onNewConnection();
@@ -56,6 +62,12 @@ private:
         QHash<QByteArray, QByteArray> headers; // lower-case keys
     };
 
+    void beginBotRequest(QTcpSocket *socket, const HttpRequest &req);
+    void serveBotRequest(QTcpSocket *socket, const HttpRequest &req, UserId bot, const QByteArray &body);
+    void apiReply(QTcpSocket *socket, int status, const QJsonValue &result);
+    ChatService *m_chat = nullptr;
+    SessionRegistry *m_sessions = nullptr;
+    int m_uploads = 0;
     void handleClient(QTcpSocket *socket);
     bool readRequest(QTcpSocket *socket, HttpRequest *out);
     void writeResponse(QTcpSocket *socket, int status, const QByteArray &reason,

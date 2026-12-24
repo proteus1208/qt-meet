@@ -29,7 +29,7 @@ Item {
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 14
-            spacing: 16
+            spacing: page.theme.gapLg
             Label {
                 Layout.topMargin: 14
                 Layout.leftMargin: 10
@@ -114,7 +114,7 @@ Item {
             model: Explorer.files
             clip: true
             reuseItems: true
-            spacing: 4
+            spacing: page.theme.gapXs
             ScrollBar.vertical: ScrollBar {}
             Label {
                 anchors.centerIn: parent
@@ -129,10 +129,10 @@ Item {
                 width: files.width
                 height: 62
                 enabled: !Explorer.busy
-                padding: 12
+                padding: page.theme.gap
                 PressFeedback { ink: page.theme.accent }
                 background: Rectangle {
-                    radius: 10
+                    radius: page.theme.radiusSm
                     color: page.selected.row === row.index ? page.theme.accentSoft
                            : row.hovered || row.visualFocus ? page.theme.surfaceHover : page.theme.surface
                 }
@@ -177,7 +177,7 @@ Item {
                         onClicked: row.model.isDir ? Explorer.openEntry(row.index) : Explorer.downloadEntry(row.index)
                     }
                 }
-                onClicked: model.isDir ? Explorer.openEntry(index) : Explorer.selectEntry(index)
+                onClicked: model.isDir ? Explorer.openEntry(index) : Explorer.viewEntry(index)
                 onDoubleClicked: if (model.isPlayable) Explorer.openEntry(index)
             }
         }
@@ -189,7 +189,7 @@ Item {
             color: page.theme.surface
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 12
+                anchors.margins: page.theme.gap
                 RowLayout {
                     Layout.fillWidth: true
                     Label {

@@ -22,6 +22,8 @@ public:
         LastTextRole,
         LastTimestampRole,
         UnreadRole,
+        SpaceKindRole,
+        PictureRole,
     };
 
     explicit ConversationModel(QObject *parent = nullptr);
@@ -30,10 +32,13 @@ public:
     QVariant               data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    void upsertFromMessage(const proto::ChatEvt &message, const QString &title, UserId peer, bool unread);
+    void upsertFromMessage(const proto::ChatEvt &message, const QString &title, UserId peer, bool unread, int initialUnread = 0);
     int unread(ConversationId conversation) const;
+    void order(const QStringList &pins);
+    bool clearThrough(ConversationId id, MessageId through, bool remove);
     void markRead(ConversationId conversation);
     void deleted(ConversationId conversation, MessageId id);
+    void syncSpaces(const QVariantList &spaces);
     void clear();
 
 private:
@@ -45,9 +50,14 @@ private:
         MessageId lastId = 0;
         QString        lastText;
         qint64         lastTimestamp = 0;
+        bool           space = false;
+        QString        spaceKind;
+        QString        picture;
         int            unread = 0;
     };
 
+    int insertion(const Item &item) const;
+    QStringList m_pins;
     QList<Item> m_items;
 };
 

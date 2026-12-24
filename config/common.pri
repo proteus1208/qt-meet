@@ -16,6 +16,7 @@ CONFIG -= debug_and_release debug_and_release_target
 # Change the value below, then rebuild. Runtime override: --dev / --production
 # =============================================================================
 QM_APP_MODE = development
+contains(CONFIG, qtmeet_publish): QM_APP_MODE = production
 
 equals(QM_APP_MODE, development) {
     DEFINES += QM_DEVELOPMENT

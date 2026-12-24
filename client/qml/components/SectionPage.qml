@@ -42,13 +42,13 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            spacing: 9
+            spacing: page.theme.gapSm
             model: page.model
             delegate: page.delegate
             ScrollBar.vertical: ScrollBar {}
             Column {
                 anchors.centerIn: parent
-                spacing: 11
+                spacing: page.theme.gap
                 visible: list.count === 0
                 Glyph {
                     anchors.horizontalCenter: parent.horizontalCenter

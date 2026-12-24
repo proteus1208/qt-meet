@@ -19,12 +19,17 @@ class DesktopShell : public QObject
     Q_PROPERTY(QString showHotkey READ showHotkey WRITE setShowHotkey NOTIFY showHotkeyChanged)
     Q_PROPERTY(bool darkMode READ darkMode WRITE setDarkMode NOTIFY preferencesChanged)
     Q_PROPERTY(bool notificationsEnabled READ notificationsEnabled WRITE setNotificationsEnabled NOTIFY preferencesChanged)
+    Q_PROPERTY(bool installedClient READ installedClient CONSTANT)
+    Q_PROPERTY(bool startAtLogin READ startAtLogin WRITE setStartAtLogin NOTIFY preferencesChanged)
     Q_PROPERTY(bool trayAvailable READ trayAvailable CONSTANT)
 
 public:
     explicit DesktopShell(const QString &appTitle, QObject *parent = nullptr);
     ~DesktopShell() override;
 
+    bool installedClient() const;
+    bool startAtLogin() const;
+    void setStartAtLogin(bool value);
     QString showHotkey() const;
     void    setShowHotkey(const QString &sequence);
     bool darkMode() const { return m_dark; }

@@ -1,3 +1,4 @@
+#include "core/EmojiProvider.h"
 #include <QApplication>
 #include <QSystemTrayIcon>
 #include <QCommandLineParser>
@@ -76,6 +77,7 @@ int main(int argc, char *argv[])
     });
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider("emoji",new EmojiProvider);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
                      &app, [] { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
     engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));

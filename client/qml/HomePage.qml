@@ -32,21 +32,24 @@ Page {
         notice.color = error ? theme.danger : theme.text
         hideNotice.restart()
     }
+    Component { id: floating; SessionWindow {} }
+    property var windows: []
+    function launch(values) {
+        const win = floating.createObject(page,values)
+        if (!win) return
+        windows = windows.concat([win])
+        win.closing.connect(() => { page.windows = page.windows.filter(w => w && w !== win) })
+    }
     Connections {
         target: Call
-        function onStateChanged() {
-            const view = page.StackView.view
-            if (!view || !Session.loggedIn)
-                return
-            if (Call.state === 0 && view.currentItem
-                    && ["MeetingView", "CallView", "ChannelWatchView"].includes(view.currentItem.objectName)) {
-                view.pop(StackView.Immediate)
-            } else if ([1, 2, 4, 5].includes(Call.state)) {
-                settings.close()
-                const source = Call.state === 4 ? "MeetingView.qml"
-                             : Call.state === 5 ? "ChannelWatchView.qml" : "CallView.qml"
-                view.push(Qt.resolvedUrl(source), StackView.Immediate)
+        function onWindowRequested(controller) {
+            if (!Session.loggedIn) return
+            for (const win of page.windows) {
+                if (win && win.sessionCall === controller) { win.bringForward(); return }
             }
+            const source = controller.state === 4 ? "MeetingView"
+                         : controller.state === 5 ? "ChannelWatchView" : "CallView"
+            page.launch({kind: source, sessionCall: controller})
         }
         function onCallEnded(reason) {
             if (reason === "declined")
@@ -75,7 +78,10 @@ Page {
         target: Explorer
         function onPlayRequested(name) {
             hideNotice.stop()
-            page.StackView.view.push(Qt.resolvedUrl("PlayerPage.qml"), { mediaName: name })
+            page.launch({kind: "PlayerPage", mediaName: name, sourceUrl: Explorer.mediaUrl})
+        }
+        function onImageRequested(url,name) {
+            page.launch({kind: "ImageView", mediaName: name, sourceUrl: url})
         }
         function onDownloadStarted(name) { page.notify(qsTr("Downloading %1").arg(name)) }
         function onErrorOccurred(message) { page.notify(message, true) }
@@ -94,7 +100,7 @@ Page {
         spacing: 0
         Rectangle {
             Layout.fillHeight: true
-            Layout.preferredWidth: page.compact ? 84 : 210
+            Layout.preferredWidth: page.compact ? 76 : 184
             color: page.theme.rail
             ColumnLayout {
                 anchors.fill: parent
@@ -103,7 +109,8 @@ Page {
                 Brand {
                     Layout.leftMargin: page.compact ? 7 : 10
                     Layout.topMargin: 12
-                    Layout.bottomMargin: 35
+                    visible: Qt.platform.os !== "windows"
+                    Layout.bottomMargin: 15
                     compact: page.compact
                 }
                 Repeater {
@@ -113,7 +120,7 @@ Page {
                         required property int index
                         objectName: "nav" + index
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 46
+                        Layout.preferredHeight: 43
                         alignLeft: !page.compact
                         kind: page.currentNav === index ? "selected" : "quiet"
                         glyph: page.icons[index]
@@ -154,7 +161,7 @@ Page {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.margins: 6
-                    spacing: 12
+                    spacing: page.theme.gap
                     Avatar { name: Session.displayName; seed: Session.userId; presence: 1 }
                     ColumnLayout {
                         Layout.fillWidth: true
@@ -180,6 +187,7 @@ Page {
             ChatPage {
                 id: chats
                 people: page.currentNav === 1
+                onChatsRequested: page.navigate(0)
                 onPeopleRequested: page.navigate(1)
                 onMeetingRequested: page.navigate(2)
             }
@@ -196,15 +204,16 @@ Page {
         modal: true
         anchors.centerIn: parent
         width: 380
-        padding: 24
+        padding: page.theme.inset
         onOpened: {
+            birthday.text = Chat.birthday
             shortcut.text = Shell.showHotkey
             dark.checked = Shell.darkMode
             notifications.checked = Shell.notificationsEnabled
         }
         background: Rectangle { color: page.theme.surface; radius: 18; border.color: page.theme.border }
         contentItem: ColumnLayout {
-            spacing: 15
+            spacing: page.theme.gapLg
             Label { text: qsTr("Settings"); font.pixelSize: 23; font.weight: Font.DemiBold }
             Toggle { id: dark; objectName: "darkMode"; text: qsTr("Dark theme") }
             Toggle { id: notifications; objectName: "notifications"; text: qsTr("Message notifications") }
@@ -212,12 +221,27 @@ Page {
                 Layout.fillWidth: true
                 Toggle {
                     objectName: "startAtLogin"
-                    enabled: false
-                    checked: false
+                    enabled: Shell.installedClient
+                    checked: Shell.startAtLogin
+                    onClicked: Shell.startAtLogin = checked
                     text: qsTr("Start with Windows")
                 }
                 Item { Layout.fillWidth: true }
-                Label { text: qsTr("Installer only"); color: page.theme.textDim; font.pixelSize: 12 }
+                Label { visible: !Shell.installedClient; text: qsTr("Installer only"); color: page.theme.textDim; font.pixelSize: 12 }
+            }
+            Field {
+                id: birthday
+                Layout.fillWidth: true
+                placeholderText: qsTr("My birthday · MM-DD (optional)")
+                maximumLength: 5
+                readonly property bool valid: !text || (text.length === 5 && Date.fromLocaleString(Qt.locale("en_US"),"2000-"+text,"yyyy-MM-dd").getTime() > 0)
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                color: birthday.valid ? page.theme.textMuted : page.theme.danger
+                text: birthday.valid ? qsTr("People with you in their chat list get a reminder on the day. Clear the date to opt out.") : qsTr("Enter a valid month and day, for example 04-26.")
             }
             Label { text: qsTr("Show window shortcut"); color: page.theme.textMuted }
             Field { id: shortcut; Layout.fillWidth: true; placeholderText: "Ctrl+Shift+Q" }
@@ -233,8 +257,10 @@ Page {
                 ActionButton { text: qsTr("Cancel"); kind: "quiet"; onClicked: settings.close() }
                 ActionButton {
                     text: qsTr("Save")
+                    enabled: birthday.valid
                     kind: "primary"
                     onClicked: {
+                        if (birthday.text !== Chat.birthday) Chat.personal("BIRTHDAY",0,false,birthday.text)
                         Shell.darkMode = dark.checked
                         Shell.notificationsEnabled = notifications.checked
                         Shell.showHotkey = shortcut.text.trim()

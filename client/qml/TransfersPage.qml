@@ -23,7 +23,7 @@ SectionPage {
         color: page.theme.surface
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 16
+            anchors.margins: page.theme.gapLg
             spacing: 14
             Glyph { name: "download"; rotation: row.model.isUpload ? 180 : 0; color: page.theme.accent; size: 23 }
             ColumnLayout {

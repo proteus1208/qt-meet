@@ -1,4 +1,6 @@
 #include "ConversationModel.h"
+#include <algorithm>
+#include <QSet>
 
 namespace qm {
 
@@ -30,6 +32,8 @@ QVariant ConversationModel::data(const QModelIndex &index, int role) const
         return item.lastText;
     case LastTimestampRole:
         return item.lastTimestamp;
+    case SpaceKindRole: return item.spaceKind;
+    case PictureRole: return item.picture;
     case UnreadRole:
         return item.unread;
     default:
@@ -46,11 +50,58 @@ QHash<int, QByteArray> ConversationModel::roleNames() const
         {LastTextRole, "lastText"},
         {LastTimestampRole, "lastTimestamp"},
         {UnreadRole, "unread"},
+        {SpaceKindRole,"spaceKind"},
+        {PictureRole,"picture"},
     };
 }
 
+int ConversationModel::insertion(const Item &item) const
+{
+    const auto rank=m_pins.indexOf(QString::number(item.id));
+    int pos=0;
+    for (const auto &other : m_items) {
+        const auto otherRank=m_pins.indexOf(QString::number(other.id));
+        if (rank>=0 ? (otherRank<0 || rank<otherRank)
+                    : (otherRank<0 && item.lastTimestamp>=other.lastTimestamp)) break;
+        ++pos;
+    }
+    return pos;
+}
+
+void ConversationModel::order(const QStringList &pins)
+{
+    if (m_pins==pins) return;
+    beginResetModel();
+    m_pins=pins;
+    std::stable_sort(m_items.begin(),m_items.end(),[this](const Item &a,const Item &b) {
+        const auto x=m_pins.indexOf(QString::number(a.id)), y=m_pins.indexOf(QString::number(b.id));
+        if (x==y) return a.lastTimestamp>b.lastTimestamp;
+        return x>=0 && (y<0 || x<y);
+    });
+    endResetModel();
+}
+
+bool ConversationModel::clearThrough(ConversationId id, MessageId through, bool remove)
+{
+    for (int i=0; i<m_items.size(); ++i) {
+        auto &item=m_items[i];
+        if (item.id!=id || item.lastId>through) continue;
+        if (remove) {
+            beginRemoveRows({},i,i);
+            m_items.removeAt(i);
+            endRemoveRows();
+        } else {
+            item.lastText.clear();
+            item.unread=0;
+            Q_EMIT dataChanged(index(i),index(i));
+        }
+        return true;
+    }
+    return false;
+}
+
 void ConversationModel::upsertFromMessage(const proto::ChatEvt &message, const QString &title,
-                                          UserId peer, bool unread)
+                                          UserId peer, bool unread, int initialUnread)
 {
     const ConversationId id = message.conversation_id();
     if (id == 0)
@@ -77,22 +128,25 @@ void ConversationModel::upsertFromMessage(const proto::ChatEvt &message, const Q
         if (unread)
             item.unread += 1;
 
-        beginInsertRows({}, 0, 0);
-        m_items.prepend(item);
+        const auto pos=insertion(item);
+        beginInsertRows({}, pos, pos);
+        m_items.insert(pos,item);
         endInsertRows();
         return;
     }
 
     Item item;
     item.id = id;
+    item.space = !message.space_title().empty();
     item.peer = peer;
     item.title = title;
     item.lastText = preview;
     item.lastTimestamp = message.timestamp_ms();
     item.lastId = message.message_id();
-    item.unread = unread ? 1 : 0;
-    beginInsertRows({}, 0, 0);
-    m_items.prepend(item);
+    item.unread = unread ? 1 : initialUnread;
+    const auto pos=insertion(item);
+    beginInsertRows({}, pos, pos);
+    m_items.insert(pos,item);
     endInsertRows();
 }
 
@@ -125,8 +179,55 @@ void ConversationModel::deleted(ConversationId conversation, MessageId id)
     }
 }
 
+void ConversationModel::syncSpaces(const QVariantList &spaces)
+{
+    QSet<ConversationId> joined;
+    for (const auto &entry : spaces) {
+        const auto row = entry.toMap();
+        if (!row.value("member").toBool()) continue;
+        const auto id = row.value("id").toULongLong();
+        joined.insert(id);
+        const auto title = row.value("title").toString();
+        const auto kind = row.value("channel").toBool() ? QStringLiteral("channel") : QStringLiteral("group");
+        const auto picture = row.value("picture").toString();
+        auto it = std::find_if(m_items.begin(), m_items.end(), [id](const Item &i){ return i.id == id; });
+        if (it != m_items.end()) {
+            it->space = true;
+            if (it->title != title || it->spaceKind!=kind || it->picture!=picture) {
+                it->spaceKind=kind;
+                it->picture=picture;
+                it->title = title;
+                const auto idx = index(int(it - m_items.begin()));
+                Q_EMIT dataChanged(idx,idx,{TitleRole,SpaceKindRole,PictureRole});
+            }
+            continue;
+        }
+        Item item;
+        item.space = true;
+        item.spaceKind = kind;
+        item.picture = picture;
+        item.unread = row.value("unread").toInt();
+        item.id = id;
+        item.title = title;
+        item.lastTimestamp = row.value("lastMs").toLongLong();
+        item.lastText = row.value("preview").toString();
+        if (item.lastText.isEmpty()) item.lastText = row.value("channel").toBool() ? tr("Channel") : tr("Group");
+        const auto pos=insertion(item);
+        beginInsertRows({},pos,pos);
+        m_items.insert(pos,item);
+        endInsertRows();
+    }
+    for (int i = int(m_items.size())-1; i >= 0; --i) {
+        if (!m_items[i].space || joined.contains(m_items[i].id)) continue;
+        beginRemoveRows({},i,i);
+        m_items.removeAt(i);
+        endRemoveRows();
+    }
+}
+
 void ConversationModel::clear()
 {
+    m_pins.clear();
     if (m_items.isEmpty())
         return;
     beginResetModel();

@@ -1,0 +1,118 @@
+# Network inputs and LAN capacity
+
+## Check a provider feed
+
+Open **Server → Channels → Add endpoint**. Channel configuration and analysis work while the service is stopped. Enter the source, leave **Auto detect** selected and click **Analyze**. A successful probe lists the container, decodable tracks, codecs, resolution or sample rate, and any program and language metadata. Analysis looks for decoder support. Sustained decode speed still depends on the feed and PC.
+
+| What the provider gives you | Start here |
+| --- | --- |
+| A UDP group and port | `udp://239.1.1.1:5000`. Add `?localaddr=192.168.1.20` using the server's actual interface address on a multi-NIC host. For a unicast listener use `udp://0.0.0.0:5000`. |
+| A transport stream on UDP or TCP | Try Auto detect, then MPEG-TS. For a provider listening on TCP use `tcp://provider:port`. |
+| RTP and an SDP file | Select **SDP / RTP**, paste the full path to a trusted local .sdp file and keep it there. Dynamic payloads usually need the supplied codec mappings and initialization parameters. Check media and control ports for each track. |
+| An RTSP camera or stream | Use the provider's `rtsp://` URL. The reader requests interleaved TCP. |
+| An RTMP or RTMPS stream | Enter the full stream URL. Try FLV if necessary. |
+| An HTTP or HTTPS URL | Use the provided playlist or full stream. Try HLS or MP4 / ISO BMFF if detection fails. |
+
+Use trusted provider URLs. Embedded usernames and passwords are rejected. Addresses, including query parameters, are saved in the server's channels.json. Avoid secrets in URLs. The [FFmpeg protocol reference](https://ffmpeg.org/ffmpeg-protocols.html) explains transport-specific options.
+
+## Edit a channel group
+
+1. Choose **Channels → Add endpoint** and click **Analyze**. Each endpoint is identified by its address and input format. The editor uses the provider's program map to group video and audio. Multiple videos without a program map produce separate drafts with audio unassigned. For a single video without a map, check the suggested audio alternatives before saving.
+2. Select a channel, rename it, choose a video track and check any number of audio tracks. Choose **Set default** to make one the first choice. A viewer hears one track at a time. Two viewers can listen to different languages. Audio-only and video-only channels also work.
+3. Use **Add**, **↑**, **↓** and **Remove** to build the lineup. **Edit group** opens all channels at that endpoint. Analyzing an existing group keeps manual choices. **Add missing programs** imports additional programs. **Save group** writes the lineup together. Cancel discards the draft. Remove a group's last channel from the main list.
+4. Use **Preview** to watch just the selected channel. Choose an audio track in the preview panel and click **Listen** to unmute. Changing channels starts muted. The meter shows audio activity even when muted. Preview stops after 90 seconds or when the editor closes.
+
+The preview shares the live reader. It scales video to 480 × 270 at up to 10 displayed frames per second, with only one conversion in progress. Source decoding still costs CPU or GPU time at the original resolution. Alternate audio is encoded once per requested track and sent only to viewers who selected it. Matching inputs share a reader and decode each selected track once. MPEG-TS selections follow the PID through reconnects. Reanalyze if the provider changes PIDs. Other formats use demuxer track indices.
+
+**Service → Host network** plots inbound and outbound Mbps from the server computer's network adapters over the last 60 seconds. The scale follows the higher peak. The Windows graph uses active physical adapters, or active virtual adapters if no physical adapter is up. It excludes loopback and includes other applications. Rates are calculated from byte counter changes and actual elapsed time.
+
+**Always on** keeps the source active. **On demand** releases processing and the last input socket when the final viewer leaves. The first viewer waits for the input to open and find a keyframe. A running channel can still be waiting for input. Check the input status. Each active output channel has its own H.264 and Opus encoders as needed. High-resolution input is resized to a delivery profile. Camera and feed output currently tops out at 1280×720 at 30 fps. This is a transcoder, so a 4K source still costs a full source decode. The reader queues at most one video frame and 16 audio frames per selected track for delivery.
+
+### What “ISO” might mean
+
+The packaged server uses FFmpeg 9.0.2 for network analysis. The Qt Multimedia player can log a different FFmpeg version. A normal MP4 over HTTP passed probing with Auto detect and MP4 / ISO BMFF. “ISO size” alone does not identify the provider's format. Fragmented MP4 may need an initialization segment with `ftyp` and `moov` before media fragments, as described by [W3C's ISO BMFF byte stream specification](https://www.w3.org/TR/mse-byte-stream-format-isobmff/#init-segments). An isolated media fragment, encrypted broadcast or proprietary framing can still fail. Request the playlist, SDP or a short original sample including startup data if analysis fails.
+
+## Route across switches and subnets
+
+The server is the central forwarding point. Use a wired full-duplex link to the switch that connects the subnets. If the switch routes VLANs, check its inter-VLAN paths. With cascaded switches, size each shared uplink separately. Keep the provider input on the server side where practical. Only the server needs to receive the original provider multicast. If it crosses a router, confirm multicast forwarding and group membership on that path. The server's outgoing multicast setting is independent of the provider input.
+
+### Optional LAN multicast
+
+Under **Server → Settings**, turn on **Multicast video on this LAN**. The switch applies to active rooms. It defaults to off, even for older INI files with `transportMode=1` (On demand). The separate INI options are `multicastVideo=true` and `multicastTtl=1` in the server section. A single subnet needs a hop limit of 1. Ordinary layer 2 switches do not add routed hops. For a single routing hop between VLANs, start with 2. Use a larger limit only for additional routed hops.
+
+- Allow UDP 40101 from the media server on participating clients. Groups use the [organization-local IPv4 range](https://www.rfc-editor.org/rfc/rfc2365.html#section-6.2) 239.192.0.0/14. Check IGMP group membership, a working querier and [IGMP snooping](https://www.rfc-editor.org/rfc/rfc4541.html) on the switches. For multiple subnets confirm multicast routing between VLANs. Raising the hop limit alone cannot enable forwarding.
+- The server uses its configured IPv4 bind address or the system multicast route. Clients join on the adapter used for the control connection and check the sender address. If a server has several network cards, configure the bind address to match the LAN interface used by the clients. Keep the usual WebRTC ports available for fallback, direct calls and audio.
+- The server offers an encrypted group to a meeting of three or more members or a channel with at least two viewers. A video-sized probe repeats about every 900 ms. A viewer becomes eligible after returning its receipt over the control connection. Each video publisher needs two confirmed recipients other than itself to save any copies. Without that threshold the server uses WebRTC.
+- A local send failure falls back to individual WebRTC packets. If confirmations stop, the lease expires after about 2.7 seconds. Reports with at least 20 packets and 5% loss or higher temporarily return a receiver to WebRTC. After 15 seconds the group is refreshed. Until confirmation WebRTC remains active. Receivers share sequence and decoder history between paths. WebRTC supports packet retransmissions. Group video uses loss feedback and keyframe recovery.
+- This feature is intended for trusted LANs. The server uses [libSRTP](https://github.com/cisco/libsrtp) with a shared per-room key sent over the authenticated user's TLS connection. Group membership changes suspend multicast and rotate keys, as does the ten-minute renewal. Use a trusted server certificate. Room members share the group key, so it cannot prove individual sender identity to other key holders. Keep multicast off for untrusted groups.
+- **Settings** reports confirmed receivers, eligible groups and cumulative duplicate packet sends avoided since service start. **Connection quality** shows multicast while group video is arriving. Test with one publisher and two viewers behind each switch. Disconnect one receiver or turn the switch off and verify playback continues via WebRTC. A probe confirms connectivity, not sustainable video throughput.
+
+The following base calculations assume WebRTC delivery.
+
+Clients must reach TCP 7400 for signaling and uploads, TCP 7401 for playback and downloads, and the configured server UDP media range, by default 40000–40100. Check return traffic too. Bind the server to a reachable LAN address on a multi-interface host. Test from each subnet, including during a large file transfer. Check link rates and drops on the server NIC and every shared uplink.
+
+* Each participant sends a single stream to the server. Meetings forward RTP without decoding each participant on the server. One meeting with N cameras produces N incoming streams and N × (N − 1) outgoing copies. Each endpoint decodes N − 1 streams.
+* Each two-way call adds two client streams in each direction at the server. Each live channel viewer adds one outgoing stream. Each unique provider feed adds its original bitrate on ingress. File transfers and HTTP playback also consume bandwidth.
+* Count traffic for endpoints behind each access uplink. For example, four participants in a 16-camera room on one branch receive 4 × 15 streams and send four streams over that branch. Include remote branches even if several participants share the same switch.
+
+### Multicast bandwidth example
+
+Run `.\config\Estimate-Capacity.ps1 -Meetings 16 -VideoKbps 1200 -MulticastVideo` to compare all-confirmed delivery with full fallback. For 16 participants with all cameras on, the model estimates 28.70 Mbps outgoing in the all-confirmed case and 337.82 Mbps with individual delivery. The calculation uses one outbound video copy per publisher and 240 audio copies at 24 kbps each, plus a 15% allowance. The calculator counts all channel viewers as one channel. Group overhead, switch traffic replication, endpoint decoding cost and multicast packet loss need real measurements. Reserve capacity for startup and fallback.
+
+### Planning figures
+
+Estimates assume a 30% link reserve, 15% additional packet and retransmission allowance, no other traffic, and one available server media port per WebRTC peer. The ranges allow at most 101 peers under that assumption. Each column describes a separate workload. These are planning ceilings. CPU, GPU, device sessions, ICE allocation and competing traffic can lower them.
+
+| Full-duplex link | Video + audio per publisher | Two-way calls | People in one all-camera meeting | Single-channel viewers |
+| --- | --- | ---: | ---: | ---: |
+| 100 Mbps | 1200 + 24 kbps | 24 | 7 | 49 |
+| 1 Gbps | 1200 + 24 kbps | 50 | 22 | 101 |
+| 100 Mbps | 2500 + 32 kbps | 12 | 5 | 24 |
+| 1 Gbps | 2500 + 32 kbps | 50 | 16 | 101 |
+
+For a mixed workload, run this from the repository root. The example requests 39 peer connections and estimates 370.2 Mbps of server output. The ingress estimate excludes the original channel source.
+
+~~~powershell
+.\config\Estimate-Capacity.ps1 -LinkMbps 1000 -VideoKbps 1200 -Calls 4 -Meetings 16 -Viewers 15
+~~~
+
+Pass multiple room sizes as `-Meetings 8,6,5`. Change `-PeerPorts` if you have a different usable port budget. Reduce `-LinkMbps` to model the slowest shared segment carrying that workload.
+
+### Receiving feedback
+
+The receiver reports loss, jitter, rising delay and decode pressure. The automatic controller reduces video bitrate under pressure and raises it in steps on clean reports. Resolution and frame rate follow the target. Each publisher uses one output profile, so a struggling viewer can affect other viewers of the same publisher. There is no per-viewer simulcast selection.
+
+A detected gap in H.264 RTP can trigger an RTCP retransmission request on the WebRTC legs. Late packets have a limited reordering window. When recovery fails, the client keeps the last good picture and asks for a keyframe. Feeding a partial H.264 fragment chain into the decoder could damage further predicted frames. See [RFC 6184 section 5.8](https://www.rfc-editor.org/rfc/rfc6184.html#section-5.8). Ordinary UDP input has no inherent retransmission service. The application cannot recover a provider packet it never received without support upstream.
+
+## Screen and window sharing
+
+The sharer can change priority in the picker before starting or using the arrow next to **Stop sharing**. The effective video bitrate still follows the configured limit, congestion feedback and device capacity when automatic quality is enabled. Each call has its own priority. Choosing a specific window uses the native Qt window capture target. It never falls back to desktop capture if the window disappears.
+
+| Sharing priority | 1.2 Mbps | 2.0 Mbps | 2.5 Mbps | 4.0 Mbps |
+| --- | --- | --- | --- | --- |
+| Balanced | 720p at 10 fps | 720p at 10 fps | 1080p at 12 fps | 1080p at 15 fps |
+| Quality | 720p at 7 fps | 1080p at 9 fps | 1080p at 9 fps | 1080p at 12 fps |
+| Responsive | 480p at 20 fps | 720p at 24 fps | 720p at 24 fps | 720p at 30 fps |
+
+These are encoder targets. Actual frame rates depend on content changes and the machine. In Balanced mode at 1100 kbps it targets 720p at 10 fps, at 2400 kbps 1080p at 12 fps, and at 3200 kbps 1080p at 15 fps. Packed RGB desktop frames are compared row by row before scaling. An unchanged frame is suppressed until a refresh or keyframe request, with a periodic refresh after one second and a keyframe request after three seconds of capture. This avoids repeated encodes while preserving small changes. It still captures the screen and encodes complete H.264 frames when content changes. [Chromium's remote desktop encoder](https://chromium.googlesource.com/chromium/src/+/113.0.5672.126/remoting/protocol/webrtc_video_encoder_wrapper.cc#356) also suppresses unchanged updates with refresh exceptions. [Jump Desktop's Fluid documentation](https://support.jumpdesktop.com/hc/en-us/articles/216423983-General-Fluid-Remote-Desktop) describes automatic bandwidth adaptation.
+
+## Verification
+
+With the Windows Qt 6.11.1 MinGW build, local tests exercised a two-program MPEG-TS over UDP, one media pair over RTP with a local SDP, and an MP4 over HTTP. The multi-program test checked that all four tracks reached the matching selected outputs after a second open. The HTTP test probed a normal MP4 and the SDP test probed live streams. RTSP, RTMP, raw TCP, HTTPS, HLS and the actual provider's source still require end-to-end testing.
+
+The loopback SFU test negotiated 8, 16 and 24 clients and checked that every client received both media types from every other client. The 24-client run covered 552 directed audio/video pairs. This test uses synthetic payloads and stops once every path is observed. It does not decode 23 cameras per machine or sustain the target rate. Test a real room across the slowest subnet before setting a production limit.
+
+To repeat the synthetic tests, use a build with libdatachannel, set `QTMEET_FFMPEG` to the path to ffmpeg.exe and `QTMEET_TEST_VIDEO` to a short video-first MP4. Run in a scratch directory with FFmpeg on PATH. Use an absolute path to the test executable if it is in a different directory.
+
+~~~powershell
+ffmpeg.exe -hide_banner -loglevel error -n -f lavfi -i testsrc2=size=1920x1080:rate=15 -f lavfi -i sine=frequency=440:sample_rate=48000 -f lavfi -i testsrc2=size=320x180:rate=15 -f lavfi -i sine=frequency=660:sample_rate=48000 -map 0:v -map 1:a -map 2:v -map 3:a -c:v mpeg2video -g 12 -b:v 2M -c:a mp2 -program program_num=101:st=0:st=1 -program program_num=102:st=2:st=3 -t 5 -f mpegts fixture.ts
+$env:QTMEET_TEST_TS = (Resolve-Path .\fixture.ts).Path
+$env:QTMEET_TEST_PEERS = '16'
+.\AdminTests.exe networkInput httpIsoProbe sdpInput meetingFanout
+~~~
+
+For multicast tests, set `QTMEET_TEST_MULTICAST=1` in the environment and run `AdminTests.exe multicastVideo` and `ClientTests.exe multicastMeeting`. Use a Windows desktop with IPv4 multicast available on the loopback adapter. The channel test sends synthetic RTP to two group receivers and one individual receiver. It checks missing confirmations, membership changes, reported packet loss and disabling the setting. The meeting test verifies the local TLS login, real H.264 encode/decode and fallback when a viewer leaves.
+
+For a local channel test, set `QTMEET_TEST_TS` to a short transport stream with two video/audio pairs in alternating order and `QTMEET_FFMPEG` to the executable under `vendor/win64/ffmpeg/bin`. Run `AdminTests.exe channelGroups networkInput networkHistory service`. With `QTMEET_TEST_CHANNELS=1`, `ClientTests.exe channelAudioSwitch` checks a real UDP join, video decode and two audio track changes using a temporary server account.
+
+For the optional PostgreSQL test supply `QTMEET_TEST_PG` with the port of a **disposable** localhost instance with a qtmeet database and role. Configure its password via libpq. The test initializes the schema and writes sample records.

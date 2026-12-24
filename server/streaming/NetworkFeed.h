@@ -7,12 +7,13 @@
 
 namespace qm {
 
-// The server owns one reader per source. Publishers subscribe to demuxer indices.
+// The server owns one reader per source. Publishers select stable MPEG-TS PIDs or demuxer indices.
 class NetworkFeed final : public QThread
 {
     Q_OBJECT
 public:
     static SourceSpec source(const QString &location, const QString &format);
+    static QVariantList audioTracks(const SourceSpec &spec);
     static QVariantMap probe(const SourceSpec &spec);
     static std::shared_ptr<NetworkFeed> acquire(const SourceSpec &spec);
     ~NetworkFeed() override;

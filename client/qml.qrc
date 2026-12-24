@@ -12,14 +12,23 @@
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/Avatar.qml</file>
         <file>qml/components/Brand.qml</file>
+        <file>qml/components/DesktopHeader.qml</file>
         <file>qml/components/CallMediaControls.qml</file>
+        <file>qml/components/ScreenSharePicker.qml</file>
+        <file>qml/components/WindowSharePreview.qml</file>
         <file>qml/components/ChatThread.qml</file>
         <file>qml/components/EmojiPicker.qml</file>
         <file>qml/components/Emoji.js</file>
+        <file>qml/components/EmojiData.js</file>
+        <file>emoji/google32.png</file>
+        <file>emoji/LICENSE.txt</file>
         <file>qml/components/Completions.qml</file>
         <file>qml/components/TransferStrip.qml</file>
         <file>qml/components/SharedPanel.qml</file>
         <file>qml/components/ChatPhoto.qml</file>
+        <file>qml/components/ChatVideo.qml</file>
+        <file>qml/components/VoicePlayer.qml</file>
+        <file>qml/components/SpaceDirectory.qml</file>
         <file>qml/theme/ChatPattern.svg</file>
         <file>qml/components/Field.qml</file>
         <file>qml/components/Glyph.qml</file>
@@ -30,6 +39,8 @@
         <file>qml/components/VideoSurface.qml</file>
         <file>qml/ExplorerPage.qml</file>
         <file>qml/HomePage.qml</file>
+        <file>qml/SessionWindow.qml</file>
+        <file>qml/ImageView.qml</file>
         <file>qml/LoginPage.qml</file>
         <file>qml/Main.qml</file>
         <file>qml/MeetingsPage.qml</file>

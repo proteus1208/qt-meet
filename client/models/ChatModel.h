@@ -13,6 +13,7 @@ namespace qm {
 class ChatModel : public QAbstractListModel
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap latestPin READ latestPin NOTIFY pinsChanged)
     Q_PROPERTY(bool hasMore READ hasMore NOTIFY hasMoreChanged)
 
 public:
@@ -27,7 +28,7 @@ public:
         FileIdRole,
         FileNameRole,
         FileSizeRole,
-        SeenRole, ReplyIdRole, ReplyPreviewRole, PinnedRole, DeletedRole,
+        SeenRole, ReplyIdRole, ReplyPreviewRole, PinnedRole, DeletedRole, ReactionsRole, MyReactionRole,
     };
 
     explicit ChatModel(QObject *parent = nullptr);
@@ -42,7 +43,11 @@ public:
     void prependHistory(const QList<proto::ChatEvt> &messages, bool hasMore);
     void clear();
     void apply(const proto::ChatAction &action);
+    void reject(const QString &clientMsgId);
     MessageId newestIncoming() const;
+    QVariantMap latestPin() const;
+    Q_INVOKABLE QVariantMap selection(int first, int last, QVariantMap base, bool select) const;
+    Q_INVOKABLE QString selectedText(const QVariantMap &selection) const;
 
     ConversationId conversation() const;
     MessageId      oldestMessageId() const;
@@ -50,6 +55,7 @@ public:
 
 Q_SIGNALS:
     void hasMoreChanged();
+    void pinsChanged();
 
 private:
     struct Item

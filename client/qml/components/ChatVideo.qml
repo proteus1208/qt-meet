@@ -1,0 +1,149 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtMultimedia
+import QtMeet
+
+Rectangle {
+    id: tile
+    required property string fileId
+    required property bool selected
+    required property bool inView
+    signal startPlayback()
+    signal stopPlayback()
+    color: "#11172a"
+    radius: 9
+    clip: true
+    readonly property bool active: visible && inView && selected && !!fileId
+    function stamp(ms) {
+        const sec = Math.floor(ms / 1000)
+        return Math.floor(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + (sec % 60)
+    }
+    onFileIdChanged: { poster.source = ""; loadCover.restart() }
+    onInViewChanged: {
+        if (inView) loadCover.restart()
+        else if (selected) stopPlayback()
+    }
+    onVisibleChanged: if (visible) loadCover.restart()
+    Timer {
+        id: loadCover
+        interval: 220
+        running: true
+        onTriggered: if (tile.visible && tile.inView && tile.fileId && !tile.selected)
+                         poster.source = Chat.videoPoster(tile.fileId)
+    }
+    Connections {
+        target: Chat
+        function onPreviewReady(key, url) {
+            if (key === tile.fileId) poster.source = url
+        }
+    }
+    Image {
+        id: poster
+        anchors.fill: parent
+        asynchronous: true
+        fillMode: Image.PreserveAspectFit
+        visible: !playback.active
+    }
+    ActionButton {
+        objectName: "inlinePlay"
+        enabled: !!tile.fileId
+        anchors.centerIn: parent
+        visible: !playback.active
+        implicitHeight: 52
+        cornerRadius: 26
+        ink: "white"
+        background: Rectangle { color: "#ba0e1220"; radius: 26 }
+        glyph: "play"
+        iconSize: 24
+        hint: qsTr("Play in chat")
+        onClicked: tile.startPlayback()
+    }
+    Loader {
+        id: playback
+        active: tile.active
+        anchors.fill: parent
+        sourceComponent: Item {
+            id: controls
+            objectName: "inlinePlayer"
+            readonly property MediaPlayer player: media
+            readonly property bool playing: media.playbackState === MediaPlayer.PlayingState
+            function toggle() {
+                if (media.error) {
+                    media.source = ""
+                    media.source = Chat.attachmentUrl(tile.fileId)
+                }
+                if (playing) media.pause()
+                else {
+                    if (media.mediaStatus === MediaPlayer.EndOfMedia) media.position = 0
+                    media.play()
+                }
+            }
+            MediaPlayer {
+                id: media
+                videoOutput: surface
+                audioOutput: AudioOutput { id: sound }
+                Component.onCompleted: {
+                    source = Chat.attachmentUrl(tile.fileId)
+                    play()
+                }
+            }
+            VideoSurface { id: surface; anchors.fill: parent }
+            MouseArea { anchors.fill: parent; onClicked: parent.toggle() }
+            BusyIndicator {
+                anchors.centerIn: parent
+                running: media.mediaStatus === MediaPlayer.LoadingMedia || media.mediaStatus === MediaPlayer.StalledMedia
+                visible: running
+            }
+            Label {
+                visible: !!media.error
+                anchors.centerIn: parent
+                color: "white"
+                text: qsTr("Can't play video · Tap to retry")
+                font.pixelSize: 12
+            }
+            Rectangle {
+                height: 40
+                anchors { bottom: parent.bottom; left: parent.left; right: parent.right }
+                color: "#bd0a0f1b"
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 3
+                    anchors.rightMargin: 3
+                    spacing: 2
+                    ActionButton {
+                        objectName: "inlinePause"
+                        implicitHeight: 32
+                        kind: "quiet"
+                        ink: "white"
+                        glyph: controls.playing ? "pause" : "play"
+                        hint: controls.playing ? qsTr("Pause") : qsTr("Play")
+                        onClicked: controls.toggle()
+                    }
+                    ValueSlider {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 28
+                        implicitWidth: 60
+                        enabled: media.seekable
+                        to: Math.max(1, media.duration)
+                        value: media.position
+                        onMoved: media.position = value
+                    }
+                    Label {
+                        color: "white"
+                        text: tile.stamp(media.position) + (tile.width >= 240 ? " / " + tile.stamp(media.duration) : "")
+                        font.pixelSize: 11
+                    }
+                    ActionButton {
+                        implicitHeight: 32
+                        kind: "quiet"
+                        ink: "white"
+                        glyph: sound.muted ? "muted" : "speaker"
+                        hint: sound.muted ? qsTr("Unmute") : qsTr("Mute")
+                        onClicked: sound.muted = !sound.muted
+                    }
+                }
+            }
+        }
+    }
+}

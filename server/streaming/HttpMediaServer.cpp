@@ -28,6 +28,8 @@ QByteArray statusReason(int status)
     case 403: return QByteArrayLiteral("Forbidden");
     case 404: return QByteArrayLiteral("Not Found");
     case 405: return QByteArrayLiteral("Method Not Allowed");
+    case 413: return "Payload Too Large";
+    case 429: return "Too Many Requests";
     case 416: return QByteArrayLiteral("Range Not Satisfiable");
     case 500: return QByteArrayLiteral("Internal Server Error");
     default:  return QByteArrayLiteral("Error");
@@ -176,6 +178,11 @@ void HttpMediaServer::handleClient(QTcpSocket *socket)
         return; // wait for more bytes
     }
     socket->setProperty("qm_handled", true);
+    Q_EMIT requestReceived();
+    if (req.path.startsWith("/api/v1/")) {
+        beginBotRequest(socket,req);
+        return;
+    }
 
     if (req.method != QLatin1String("GET") && req.method != QLatin1String("HEAD")) {
         writeStatus(socket, 405, statusReason(405));
@@ -371,7 +378,7 @@ void HttpMediaServer::serveBlob(QTcpSocket *socket, const QString &fileId, const
 
     const auto file = m_storage->fileById(fileId).result();
     if (!file || !file->complete || file->blobPath.isEmpty()
-        || (file->owner != user && !m_storage->canReadFile(fileId, user).result())) {
+        || !m_storage->canReadFile(fileId, user).result()) {
         writeStatus(socket, 404, statusReason(404));
         return;
     }

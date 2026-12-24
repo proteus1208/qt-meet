@@ -22,7 +22,7 @@ public Q_SLOTS:
     void sendFrame(const QByteArray &frame);
 
 Q_SIGNALS:
-    void encrypted(quint64 generation, const QByteArray &certificate);
+    void encrypted(quint64 generation, const QByteArray &certificate, const QString &localAddress, const QString &peerAddress);
     void disconnected(quint64 generation);
     void error(quint64 generation, const QString &message);
     void envelope(quint64 generation, const qm::proto::Envelope &env);

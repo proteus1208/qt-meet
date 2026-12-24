@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QString>
+#include <QList>
+#include <QByteArray>
 
 #include <memory>
 
@@ -27,6 +29,8 @@ public:
                                                           const QString &cname,
                                                           int mtu);
 
+    static QList<QByteArray> packetize(const std::shared_ptr<rtc::MediaHandler> &chain,
+                                       const QByteArray &frame, quint32 timestamp);
     static quint32 clockRate(RtpCodec codec);
     static int     payloadType(RtpCodec codec);
 };

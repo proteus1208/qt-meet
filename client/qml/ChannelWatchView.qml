@@ -7,13 +7,15 @@ import "theme"
 
 Page {
     id: page
+    required property var sessionCall
+    required property var conversation
     objectName: "ChannelWatchView"
-    title: Call.channelName.length ? Call.channelName : qsTr("Live channel")
+    title: page.sessionCall.channelName.length ? page.sessionCall.channelName : qsTr("Live channel")
 
     readonly property Theme theme: Theme {}
 
     Connections {
-        target: Call
+        target: page.sessionCall
         function onErrorOccurred(message) {
             errorLabel.text = message
         }
@@ -26,13 +28,16 @@ Page {
             anchors.fill: parent
             anchors.leftMargin: 12
             anchors.rightMargin: 12
-            spacing: 12
+            spacing: page.theme.gap
 
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 2
                 Label {
-                    text: Call.channelName.length ? Call.channelName : qsTr("Live channel")
+                    text: page.sessionCall.channelName.length ? page.sessionCall.channelName : qsTr("Live channel")
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
                     color: theme.text
                     font.bold: true
                     font.pixelSize: 15
@@ -52,10 +57,23 @@ Page {
                 Layout.maximumWidth: 220
             }
 
+            ChoiceBox {
+                objectName: "channelAudio"
+                Layout.preferredWidth: Math.min(280, page.width * 0.36)
+                visible: count > 1
+                model: page.sessionCall.channelAudioChoices
+                currentIndex: page.sessionCall.channelAudioIndex
+                Accessible.name: qsTr("Audio track")
+                ToolTip.visible: hovered
+                ToolTip.text: currentText
+                displayText: qsTr("Audio · %1").arg(currentText)
+                onActivated: index => page.sessionCall.selectChannelAudio(index)
+            }
+
             ActionButton {
                 kind: "danger"
                 text: qsTr("Leave")
-                onClicked: Call.leaveChannel()
+                onClicked: page.sessionCall.leaveChannel()
             }
         }
     }
@@ -67,17 +85,17 @@ Page {
 
     Item {
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.margins: page.theme.gap
         anchors.bottomMargin: controls.height + 24
 
         Repeater {
-            model: Call.participants
+            model: page.sessionCall.participants
             delegate: Item {
                 id: cell
                 anchors.fill: parent
                 required property string displayName
                 required property bool audioOn
-                required property bool speaking
+                required property int voiceLevel
                 required property bool isLocal
                 required property var userId
                 visible: !cell.isLocal
@@ -87,29 +105,29 @@ Page {
                     anchors.fill: parent
                     displayName: cell.displayName
                     audioOn: cell.audioOn
-                    speaking: cell.speaking
+                    voiceLevel: cell.voiceLevel
                     isLocal: false
 
                     Component.onCompleted: {
                         if (cell.userId)
-                            Call.attachVideoSink(cell.userId, tile.videoSink)
+                            page.sessionCall.attachVideoSink(cell.userId, tile.videoSink)
                     }
                     Component.onDestruction: {
                         if (cell.userId)
-                            Call.detachVideoSink(cell.userId)
+                            page.sessionCall.detachVideoSink(cell.userId)
                     }
                 }
             }
         }
     }
 
-    CallMediaControls {
+    CallMediaControls { sessionCall: page.sessionCall; conversation: page.conversation;
         id: controls
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 18
         watchMode: true
         leaveText: qsTr("Leave")
-        onLeaveRequested: Call.leaveChannel()
+        onLeaveRequested: page.sessionCall.leaveChannel()
     }
 }

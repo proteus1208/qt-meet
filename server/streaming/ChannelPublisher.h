@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QTimer>
+#include <QSet>
 #include <atomic>
 #include "rtc/AdaptiveBitrate.h"
 
@@ -40,6 +41,8 @@ public:
     QString inputStatus() const { return m_inputStatus; }
 
     void setVideoBitrate(int bitsPerSecond);
+    void setAudioChoices(const QSet<int> &choices);
+    bool replaceInput(const SourceSpec &video, const SourceSpec &audio);
     void setAudienceActive(bool active);
     int  videoBitrate() const;
     BandwidthProfile profile() const;
@@ -55,8 +58,11 @@ Q_SIGNALS:
     void errorOccurred(const QString &message);
 
 private:
+    bool startInput();
+    void stopInput();
     void onVideo(const FrameRef &frame);
     void onAudio(const FrameRef &frame);
+    void encodeAudio(Encoder *encoder, int choice, const FrameRef &frame);
     void applyProfile(const BandwidthProfile &profile);
     bool openVideoEncoder(const BandwidthProfile &profile);
     bool openAudioEncoder(const BandwidthProfile &profile);
@@ -68,7 +74,10 @@ private:
     SourceSpec                   m_audio;
     BandwidthProfile             m_profile;
     std::shared_ptr<NetworkFeed> m_feed;
-    int m_videoTrack = -1, m_audioTrack = -1;
+    int m_videoTrack = -1;
+    QList<int> m_audioTracks;
+    QSet<int> m_choices{0}, m_selected;
+    QHash<int, std::shared_ptr<Encoder>> m_alternates;
     QString m_inputStatus;
     void inputState(const QString &status);
     std::unique_ptr<CaptureSource> m_capture;
@@ -80,7 +89,6 @@ private:
     AdaptiveBitrate              m_bitrate;
     ResourceMonitor              m_resources;
     std::atomic<int>             m_activeBitrate{1200000};
-    quint32                      m_audioTs = 0;
 };
 
 } // namespace qm

@@ -88,7 +88,7 @@ void MeetingService::onCallInvite(const RequestContext &context, const proto::En
                                                       QStringLiteral("Invalid callee")));
         return;
     }
-    if (!m_sessions->isOnline(to)) {
+    if (!m_sessions->isOnline(to) || m_storage->blocked(context.user,to).result()) {
         m_sessions->sendToConn(context.conn,
                                EnvelopeFactory::error(envelope, proto::ERR_NOT_FOUND,
                                                       QStringLiteral("User offline")));
@@ -101,6 +101,11 @@ void MeetingService::onCallInvite(const RequestContext &context, const proto::En
 
     {
         QMutexLocker locker(&m_mutex);
+        if (m_rooms.contains(callId)) {
+            m_sessions->sendToConn(context.conn, EnvelopeFactory::error(envelope, proto::ERR_BUSY,
+                                      QStringLiteral("Call already exists")));
+            return;
+        }
         Room room;
         room.roomId = callId;
         room.host = context.user;

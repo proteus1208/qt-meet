@@ -32,14 +32,19 @@ void NetworkClient::start()
     connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
 
     // Ignore late socket events from a cancelled login or a previous endpoint.
-    connect(m_worker, &NetworkWorker::encrypted, this, [this](quint64 id, const QByteArray &cert) {
+    connect(m_worker, &NetworkWorker::encrypted, this, [this](quint64 id, const QByteArray &cert,
+                                                               const QString &local, const QString &peer) {
         if (id != m_generation || state() != State::Connecting) return;
         m_peerCertificate = cert;
+        m_localAddress = local;
+        m_peerAddress = peer;
         setState(State::Connected);
     });
     connect(m_worker, &NetworkWorker::disconnected, this, [this](quint64 id) {
         if (id != m_generation) return;
         m_peerCertificate.clear();
+        m_localAddress.clear();
+        m_peerAddress.clear();
         failPending(QStringLiteral("Connection closed"));
         setState(State::Disconnected);
     });
@@ -144,6 +149,8 @@ void NetworkClient::onWorkerFrame(const proto::Envelope &envelope)
         if (promise) {
             promise->addResult(envelope);
             promise->finish();
+        } else if (envelope.has_error()) {
+            Q_EMIT postFailed(envelope.reply_to(),QString::fromStdString(envelope.error().message()));
         }
         return;
     }

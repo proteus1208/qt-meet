@@ -4,6 +4,10 @@
 #include <QHash>
 #include <QList>
 #include <QMutex>
+#include <QTimer>
+#include <QElapsedTimer>
+#include <QUdpSocket>
+#include <QVariantMap>
 #include <QObject>
 
 #include "common/Ids.h"
@@ -25,6 +29,8 @@ public:
     explicit Sfu(const RtcConfig &config, QObject *parent = nullptr);
     ~Sfu() override;
 
+    void setMulticastVideo(bool enabled, int ttl = 1);
+    QVariantMap multicastStats() const;
     void openRoom(const QString &roomId);
     void closeRoom(const QString &roomId);
 
@@ -35,8 +41,9 @@ public:
     /// Server-side IPTV publisher (no client PeerConnection). Fans encoded frames to viewers.
     void addLocalPublisher(const QString &roomId, UserId publisherId);
     void removeLocalPublisher(const QString &roomId, UserId publisherId);
+    void selectChannelAudio(const QString &roomId, UserId viewer, int choice);
     bool publishFrame(const QString &roomId, UserId publisherId, bool video,
-                      const QByteArray &encodedFrame, quint32 rtpTimestamp);
+                      const QByteArray &encodedFrame, quint32 rtpTimestamp, int audioChoice = 0, quint32 audioDuration = 0);
 
     void applySignal(UserId user, const proto::RtcSignal &signal);
 
@@ -53,10 +60,19 @@ private:
     struct Room;
 
     void onRtp(const QString &roomId, UserId publisher, int trackId, const QByteArray &packet);
-    void forward(Room &room, UserId publisher, int trackId, const QByteArray &packet);
+    void updateGroups();
+    void announceGroup(const Room &room, const Participant &sub, bool enabled);
+    bool forward(Room &room, UserId publisher, int trackId, const QByteArray &packet);
     void onKeyFrameRequest(const QString &roomId, UserId subscriber, int trackId);
     void renegotiate(Room &room, UserId subscriber);
 
+    QTimer                  m_groupTimer;
+    QElapsedTimer           m_clock;
+    QUdpSocket              m_groupSocket;
+    bool                    m_multicast = false;
+    QString                 m_groupError;
+    quint64                 m_groupPackets = 0;
+    quint64                 m_savedCopies = 0;
     RtcConfig               m_config;
     mutable QMutex          m_mutex;
     QHash<QString, Room *>  m_rooms;

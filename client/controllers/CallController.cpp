@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QFutureWatcher>
 #include <QMediaDevices>
+#include <QWindowCapture>
 #include <QtGlobal>
 #include <algorithm>
 
@@ -28,6 +29,13 @@ CallController::CallController(NetworkClient *network, SessionController *sessio
     , m_engine(engine)
     , m_participants(participants)
 {
+    connect(&m_desktop,&DesktopShare::shareInvalidated,this,[this] {
+        if (m_engine && m_screenSharing) {
+            m_engine->setScreenSharing(false);
+            Q_EMIT errorOccurred(tr("Display layout changed. Choose a new sharing source."));
+        }
+    });
+    connect(this,&CallController::callEnded,&m_desktop,&DesktopShare::stop);
     connect(m_network, &NetworkClient::envelopeReceived, this, &CallController::onEvent);
     connect(m_session, &SessionController::sessionChanged, this, [this] {
         if (!m_session->loggedIn()) {
@@ -44,6 +52,16 @@ CallController::CallController(NetworkClient *network, SessionController *sessio
         leaveChannel();
     });
     if (m_engine) {
+        connect(m_engine,&CallEngine::voiceLevel,this,[this](UserId user, int level, bool local) {
+            if (local) {
+                if (level!=m_localLevel) {
+                    m_localLevel=level;
+                    Q_EMIT localLevelChanged();
+                }
+                user=m_session->userId();
+            } else if (!user) user=m_peer;
+            if (user) m_participants->setLevel(user,level);
+        });
         connect(m_engine, &CallEngine::qualityChanged, this, &CallController::qualityChanged);
         connect(m_engine, &CallEngine::errorOccurred, this, &CallController::errorOccurred);
         connect(m_engine, &CallEngine::connectedChanged, this, [this](bool ok) {
@@ -53,6 +71,11 @@ CallController::CallController(NetworkClient *network, SessionController *sessio
             if (m_screenSharing == sharing)
                 return;
             m_screenSharing = sharing;
+            if (!sharing) {
+                m_shareTarget.clear();
+                m_desktop.stop();
+            }
+            if (m_engine->isActive()) postMediaState();
             Q_EMIT screenSharingChanged();
         });
     }
@@ -68,6 +91,45 @@ CallController::CallController(NetworkClient *network, SessionController *sessio
         else
             postMediaState();
     });
+}
+
+bool CallController::joining() const
+{
+    if (m_joining) return true;
+    for (auto *item : findChildren<CallController *>(Qt::FindDirectChildrenOnly))
+        if (item->m_joining) return true;
+    return false;
+}
+
+CallController *CallController::createSession()
+{
+    auto *monitor = m_engine ? new ResourceMonitor : nullptr;
+    RtcConfig config;
+    config.portRangeBegin = m_session->rtcPortMin();
+    config.portRangeEnd = m_session->rtcPortMax();
+    auto *engine = monitor ? new CallEngine(m_network,monitor,config) : nullptr;
+    auto *people = new ParticipantModel;
+    auto *child = new CallController(m_network,m_session,engine,people,this);
+    child->m_owner = this;
+    if (engine) {
+        engine->setParent(child);
+        monitor->setParent(engine);
+        monitor->start();
+    }
+    people->setParent(child);
+    connect(child,&CallController::joiningChanged,this,&CallController::joiningChanged);
+    connect(child,&CallController::meetingJoinFailed,this,&CallController::meetingJoinFailed);
+    connect(child,&CallController::errorOccurred,this,&CallController::errorOccurred);
+    connect(child,&CallController::callEnded,this,&CallController::callEnded);
+    connect(child,&CallController::callEnded,child,&QObject::deleteLater);
+    connect(child,&CallController::joiningChanged,child,[child] {
+        if (!child->m_joining)
+            QTimer::singleShot(0,child,[child] {
+                if (!child->m_creating && !child->m_joining && child->state() == State::Idle)
+                    child->deleteLater();
+            });
+    });
+    return child;
 }
 
 CallController::State CallController::state() const
@@ -124,6 +186,12 @@ void CallController::setMicEnabled(bool enabled)
 {
     if (m_micEnabled == enabled)
         return;
+    if (enabled) {
+        auto *owner = m_owner ? m_owner : this;
+        if (owner != this) owner->setMicEnabled(false);
+        for (auto *s : owner->findChildren<CallController *>(Qt::FindDirectChildrenOnly))
+            if (s != this) s->setMicEnabled(false);
+    }
     m_micEnabled = enabled;
     if (m_engine)
         m_engine->setMicEnabled(enabled);
@@ -171,8 +239,64 @@ void CallController::setScreenSharing(bool enabled)
 {
     if (!m_engine || (m_state != State::InCall && m_state != State::InMeeting))
         return;
-    m_engine->setScreenSharing(enabled);
-    postMediaState();
+    if (enabled) startDesktopSharing("all",-1);
+    else m_engine->setScreenSharing(false);
+}
+
+void CallController::setShareMode(int mode)
+{
+    if (mode < 0 || mode > 2 || mode == m_shareMode) return;
+    m_shareMode = mode;
+    if (m_engine) m_engine->setScreenMode(BandwidthProfile::ScreenMode(mode));
+    Q_EMIT shareModeChanged();
+}
+
+QStringList CallController::listShareWindows()
+{
+    m_shareWindows.clear();
+    QStringList names;
+    for (const auto &window : QWindowCapture::capturableWindows()) {
+        const QString title = window.description().trimmed();
+        if (!window.isValid() || title.isEmpty()) continue;
+        m_shareWindows.append(window);
+        names.append(title);
+    }
+    return names;
+}
+
+QCapturableWindow CallController::shareWindowAt(int source) const
+{
+    return source > 0 ? m_shareWindows.value(source - 1) : QCapturableWindow{};
+}
+
+void CallController::startDesktopSharing(const QString &type, int index)
+{
+    if (!m_engine || !m_engine->isActive() || m_screenSharing ||
+            (m_state != State::InCall && m_state != State::InMeeting)) return;
+    const auto source = m_desktop.source(type,index);
+    if (source.location.isEmpty()) {
+        Q_EMIT errorOccurred(tr("This screen selection is unavailable. Choose a source again."));
+        return;
+    }
+    m_shareTarget = source.displayName;
+    m_engine->setCamera(source);
+    if (m_engine->isScreenSharing()) m_desktop.started(type == "area");
+    else m_shareTarget.clear();
+}
+
+void CallController::startSharing(int source)
+{
+    if (!m_engine || m_screenSharing || (m_state != State::InCall && m_state != State::InMeeting)) return;
+    if (source == 0) return setScreenSharing(true);
+    // Resolve against the exact native window chosen in this dialog. Never
+    // search by title, which can be duplicated or change between clicks.
+    const auto window = shareWindowAt(source);
+    if (source < 1 || !window.isValid() || !QWindowCapture::capturableWindows().contains(window)) {
+        Q_EMIT errorOccurred(tr("The window closed. Refresh the window list and choose another."));
+        return;
+    }
+    m_shareTarget = window.description();
+    m_engine->shareWindow(window);
 }
 
 qreal CallController::micVolume() const
@@ -303,6 +427,7 @@ QVariantMap CallController::quality() const
     const auto size = m_engine ? m_engine->receivedSize() : QSize{};
     return {
         {"valid", sample.valid}, {"outbound", outbound},
+        {"multicast", m_engine && m_engine->receivingMulticast()},
         {"renderer", ResourceMonitor::rendererName()},
         {"cpu", m_engine ? m_engine->cpuPercent() : -1},
         {"encoder", m_engine ? m_engine->encoderName() : QString{}},
@@ -418,6 +543,19 @@ void CallController::postChannelBandwidth()
     m_network->post(env);
 }
 
+void CallController::selectChannelAudio(int index)
+{
+    if (m_state != State::Watching || index < 0 || index >= m_channelAudioChoices.size()
+        || m_channelAudioIndex == index || !m_session->loggedIn()) return;
+    auto env = EnvelopeFactory::request();
+    auto *req = env.mutable_channel_bandwidth();
+    req->set_channel_id(m_sessionId.toStdString());
+    req->set_audio_choice(index + 1);
+    m_network->post(env);
+    m_channelAudioIndex = index;
+    Q_EMIT channelChanged();
+}
+
 void CallController::refreshDevices()
 {
     // A screen is never a fallback camera. Sharing requires an explicit action.
@@ -430,6 +568,7 @@ void CallController::refreshDevices()
     }
     const auto inputs = MediaSource::enumerateMicrophones();
     const auto loopbacks = MediaSource::enumerateSystemAudio(inputs);
+    const auto previousInput = m_microphones.value(m_microphoneIndex);
     m_microphones.clear();
     for (const auto &mic : inputs) {
         const bool loopback = std::any_of(loopbacks.cbegin(), loopbacks.cend(), [&](const auto &source) {
@@ -442,6 +581,7 @@ void CallController::refreshDevices()
         m_microphones.append(SourceSpec{});
     if (m_microphones.first().location.isEmpty())
         m_microphones.first().displayName = tr("No microphone");
+    m_loopbackStart = m_microphones.size();
     m_microphones.append(loopbacks);
 
     m_speakerIds.clear();
@@ -455,8 +595,15 @@ void CallController::refreshDevices()
 
     if (m_videoIndex < 0 || m_videoIndex >= m_videoSources.size())
         m_videoIndex = 0;
-    if (m_microphoneIndex < 0 || m_microphoneIndex >= m_microphones.size())
-        m_microphoneIndex = 0;
+    // Reordering a device list must never select a loopback by accident.
+    m_microphoneIndex = 0;
+    for (int i = 0; i < m_microphones.size(); ++i) {
+        const auto &input = m_microphones.at(i);
+        if (previousInput.format == input.format && previousInput.location == input.location) {
+            m_microphoneIndex = i;
+            break;
+        }
+    }
     if (m_speakerIndex < 0 || m_speakerIndex >= m_speakerIds.size())
         m_speakerIndex = 0;
 
@@ -485,8 +632,14 @@ void CallController::applySelectedDevices()
 
 void CallController::callUser(qint64 userId, const QString &displayName, bool video)
 {
-    if (!m_session->loggedIn() || userId == 0 || m_state != State::Idle || m_joining)
-        return;
+    if (!m_session->loggedIn() || !userId) return;
+    if (!m_owner) {
+        for (auto *session : findChildren<CallController *>(Qt::FindDirectChildrenOnly))
+            if (session->peerId() == userId) { Q_EMIT windowRequested(session); return; }
+        if (peerId() == userId) { Q_EMIT windowRequested(this); return; }
+        if (m_state != State::Idle || m_joining)
+            return createSession()->callUser(userId,displayName,video);
+    }
 
     setBandwidthKbps(m_session->defaultCallBitrateKbps());
     m_sessionId = Ids::uuid();
@@ -559,7 +712,7 @@ void CallController::acceptCall()
 
     applySelectedDevices();
     if (m_engine)
-        m_engine->startSession(m_sessionId, true, m_video);
+        m_engine->startSession(m_sessionId, true, m_cameraEnabled);
     flushPendingSignals();
     setState(State::InCall);
     postMediaState();
@@ -620,8 +773,13 @@ void CallController::finishCall(const QString &reason)
 
 void CallController::setInitialMedia(bool audio, bool video)
 {
-    m_micEnabled = audio && hasMicrophone();
-    m_cameraEnabled = video;
+    // Never broadcast a live device to a second room on entry.
+    auto *owner = m_owner ? m_owner : this;
+    bool other = owner != this && owner->m_state != State::Idle && owner->m_state != State::Watching;
+    for (auto *s : owner->findChildren<CallController *>(Qt::FindDirectChildrenOnly))
+        other |= s != this && s->m_state != State::Idle && s->m_state != State::Watching;
+    m_micEnabled = audio && hasMicrophone() && !other;
+    m_cameraEnabled = video && !other;
     Q_EMIT micEnabledChanged();
     Q_EMIT cameraEnabledChanged();
 }
@@ -631,13 +789,14 @@ void CallController::setJoining(bool joining)
     if (m_joining == joining)
         return;
     m_joining = joining;
+    if (!joining) m_creating = false;
     Q_EMIT joiningChanged();
 }
 
 void CallController::createMeeting(const QString &title, bool video, bool audio)
 {
-    if (!m_session->loggedIn() || m_state != State::Idle || m_joining)
-        return;
+    if (!m_session->loggedIn() || joining()) return;
+    if (!m_owner && m_state != State::Idle) return createSession()->createMeeting(title,video,audio);
 
     setBandwidthKbps(m_session->defaultMeetingBitrateKbps());
     m_video = video;
@@ -648,16 +807,17 @@ void CallController::createMeeting(const QString &title, bool video, bool audio)
     req->set_title(title.trimmed().toStdString());
     req->set_video(video);
 
+    m_creating = true;
     setJoining(true);
     auto *watcher = new QFutureWatcher<proto::Envelope>(this);
     connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, video] {
         watcher->deleteLater();
         if (!m_joining || !m_session->loggedIn())
             return;
-        setJoining(false);
         try {
             const proto::Envelope reply = watcher->result();
             if (reply.has_error()) {
+                setJoining(false);
                 Q_EMIT errorOccurred(QString::fromStdString(reply.error().message()));
                 return;
             }
@@ -666,9 +826,11 @@ void CallController::createMeeting(const QString &title, bool video, bool audio)
                 m_meetingCode = QString::fromStdString(reply.meeting_created().code());
                 Q_EMIT meetingChanged();
             }
+            if (!reply.has_meeting_created()) setJoining(false);
             // MeetingJoined arrives as a separate event and starts media.
             Q_UNUSED(video)
         } catch (const std::exception &ex) {
+            setJoining(false);
             Q_EMIT errorOccurred(QString::fromUtf8(ex.what()));
         }
     });
@@ -677,8 +839,19 @@ void CallController::createMeeting(const QString &title, bool video, bool audio)
 
 void CallController::joinMeeting(const QString &code, bool audio, bool video)
 {
-    if (!m_session->loggedIn() || m_state != State::Idle || m_joining)
-        return;
+    if (!m_session->loggedIn() || joining()) return;
+    if (code.trimmed().isEmpty()) { Q_EMIT errorOccurred(tr("Enter a meeting code")); return; }
+    if (!m_owner) {
+        auto sessions = findChildren<CallController *>(Qt::FindDirectChildrenOnly);
+        sessions.append(this);
+        for (auto *s : sessions) {
+            if (s->m_state == State::InMeeting && s->m_meetingCode.compare(code.trimmed(), Qt::CaseInsensitive) == 0) {
+                Q_EMIT windowRequested(s);
+                return;
+            }
+        }
+    }
+    if (!m_owner && m_state != State::Idle) return createSession()->joinMeeting(code,audio,video);
     setBandwidthKbps(m_session->defaultMeetingBitrateKbps());
     const QString trimmed = code.trimmed();
     if (trimmed.isEmpty()) {
@@ -782,8 +955,19 @@ void CallController::refreshChannels()
 
 void CallController::joinChannel(const QString &channelId)
 {
-    if (!m_session->loggedIn() || m_state != State::Idle || m_joining)
-        return;
+    if (!m_session->loggedIn() || joining()) return;
+    if (channelId.trimmed().isEmpty()) return;
+    if (!m_owner) {
+        auto sessions = findChildren<CallController *>(Qt::FindDirectChildrenOnly);
+        sessions.append(this);
+        for (auto *s : sessions) {
+            if (s->m_state == State::Watching && s->m_sessionId == channelId.trimmed()) {
+                Q_EMIT windowRequested(s);
+                return;
+            }
+        }
+    }
+    if (!m_owner && m_state != State::Idle) return createSession()->joinChannel(channelId);
     const QString id = channelId.trimmed();
     if (id.isEmpty())
         return;
@@ -845,13 +1029,14 @@ void CallController::setChannelBandwidth(int bandwidthKbps)
 void CallController::attachVideoSink(qint64 userId, QVideoSink *sink)
 {
     if (m_engine)
-        m_engine->attachRemoteSink(UserId(userId), sink);
+        // A synthetic publisher ID can exceed the integer precision of QML numbers.
+        m_engine->attachRemoteSink(m_channelPublisher ? m_channelPublisher : UserId(userId), sink);
 }
 
 void CallController::detachVideoSink(qint64 userId)
 {
     if (m_engine)
-        m_engine->detachRemoteSink(UserId(userId));
+        m_engine->detachRemoteSink(m_channelPublisher ? m_channelPublisher : UserId(userId));
 }
 
 void CallController::attachLocalPreview(QVideoSink *sink)
@@ -864,7 +1049,7 @@ void CallController::onEvent(const proto::Envelope &envelope)
 {
     switch (envelope.body_case()) {
     case proto::Envelope::kCallInvite:
-        onCallInvite(envelope.call_invite());
+        if (!m_owner) onCallInvite(envelope.call_invite());
         break;
     case proto::Envelope::kCallAnswer:
         onCallAnswer(envelope.call_answer());
@@ -875,19 +1060,24 @@ void CallController::onEvent(const proto::Envelope &envelope)
     case proto::Envelope::kRtcSignal:
         if (m_engine && m_engine->isActive())
             m_engine->applySignal(envelope.rtc_signal());
-        else
+        else if ((m_joining || m_sessionId == QString::fromStdString(envelope.rtc_signal().session_id()))
+                 && m_pendingSignals.size() < 256)
             m_pendingSignals.append(envelope.rtc_signal());
         break;
     case proto::Envelope::kMeetingCreated:
+        if (!m_creating) break;
         m_sessionId = QString::fromStdString(envelope.meeting_created().meeting_id());
         m_meetingCode = QString::fromStdString(envelope.meeting_created().code());
         Q_EMIT meetingChanged();
         break;
     case proto::Envelope::kMeetingJoined:
-        onMeetingJoined(envelope.meeting_joined());
+        if (m_creating) {
+            m_creating = false;
+            onMeetingJoined(envelope.meeting_joined());
+        }
         break;
     case proto::Envelope::kChannelJoined:
-        onChannelJoined(envelope.channel_joined());
+        if (m_joining) onChannelJoined(envelope.channel_joined());
         break;
     case proto::Envelope::kChannelEvt:
         onChannelEvent(envelope.channel_evt());
@@ -908,10 +1098,7 @@ void CallController::onCallInvite(const proto::CallInvite &invite)
     if (invite.to_user_id() != m_session->userId())
         return;
     if (m_state != State::Idle || m_joining) {
-        auto response = EnvelopeFactory::request();
-        response.mutable_call_answer()->set_call_id(invite.call_id());
-        response.mutable_call_answer()->set_accepted(false);
-        m_network->post(response);
+        if (!m_owner) createSession()->onCallInvite(invite);
         return;
     }
 
@@ -955,7 +1142,7 @@ void CallController::onCallAnswer(const proto::CallAnswer &answer)
         setBandwidthKbps(m_session->defaultCallBitrateKbps());
         applySelectedDevices();
         if (m_engine)
-            m_engine->startSession(m_sessionId, true, m_video);
+            m_engine->startSession(m_sessionId, true, m_cameraEnabled);
         flushPendingSignals();
         setState(State::InCall);
         postMediaState();
@@ -984,6 +1171,10 @@ void CallController::onChannelJoined(const proto::ChannelJoined &joined)
         m_sessionId = QString::fromStdString(joined.channel_id());
     m_channelName = QString::fromStdString(joined.name());
     m_channelPublisher = joined.publisher_id();
+    m_channelAudioIndex = 0;
+    m_channelAudioChoices.clear();
+    for (const auto &label : joined.audio_choices())
+        m_channelAudioChoices.append(QString::fromStdString(label));
     setInitialMedia(false, false);
 
     proto::Participant publisher;
@@ -1016,6 +1207,17 @@ void CallController::onChannelEvent(const proto::ChannelEvt &event)
     case proto::ChannelEvt::ADDED:
     case proto::ChannelEvt::UPDATED:
         upsertChannelInfo(event.channel());
+        if (m_state == State::Watching && m_sessionId == id) {
+            m_channelName = QString::fromStdString(event.channel().name());
+            QStringList labels;
+            for (const auto &label : event.channel().audio_choices())
+                labels.append(QString::fromStdString(label));
+            if (labels != m_channelAudioChoices) {
+                m_channelAudioChoices = labels;
+                m_channelAudioIndex = 0;
+            }
+            Q_EMIT channelChanged();
+        }
         if (m_state == State::Watching && m_sessionId == id && !event.channel().running()) {
             leaveChannel();
             Q_EMIT errorOccurred(QStringLiteral("Channel went offline"));
@@ -1047,14 +1249,17 @@ void CallController::upsertChannelInfo(const proto::ChannelInfo &info)
     row.insert(QStringLiteral("audioLabel"), QString::fromStdString(info.audio_label()));
     row.insert(QStringLiteral("viewers"), int(info.viewer_count()));
     row.insert(QStringLiteral("bitrateKbps"), int(info.bitrate_kbps()));
+    row["position"] = int(info.position());
 
     for (int i = 0; i < m_channels.size(); ++i) {
         if (m_channels.at(i).toMap().value(QStringLiteral("id")).toString() == id) {
-            m_channels[i] = row;
-            return;
+            m_channels.removeAt(i);
+            break;
         }
     }
-    m_channels.append(row);
+    auto pos = m_channels.begin();
+    while (pos != m_channels.end() && pos->toMap()["position"].toUInt() <= info.position()) ++pos;
+    m_channels.insert(pos,row);
 }
 
 void CallController::removeChannelInfo(const QString &channelId)
@@ -1098,8 +1303,13 @@ void CallController::setState(State state)
 {
     if (m_state == state)
         return;
+    const bool opening = m_state == State::Idle && state != State::Idle;
     m_state = state;
+    // Consent to share computer sound is scoped to this call.
+    if (state == State::Idle && m_microphoneIndex >= m_loopbackStart)
+        setMicrophoneIndex(0);
     Q_EMIT stateChanged();
+    if (opening) Q_EMIT (m_owner ? m_owner : this)->windowRequested(this);
     Q_EMIT qualityChanged();
 }
 

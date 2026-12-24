@@ -6,6 +6,7 @@ QT    += core network gui widgets quick
 
 HEADERS += \
     AppConfig.h \
+    ChatSpaceModel.h \
     DesktopShell.h \
     EnvelopeFactory.h \
     FrameCodec.h \

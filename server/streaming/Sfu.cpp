@@ -2,6 +2,10 @@
 
 #include <QRandomGenerator>
 #include <QSet>
+#include <QThread>
+#include <QNetworkInterface>
+#include "rtc/MulticastVideo.h"
+#include "rtc/RtpPacketizer.h"
 
 #include "common/Logger.h"
 #include "rtc/RtcPeer.h"
@@ -21,14 +25,22 @@ struct Sfu::Participant
     QSet<UserId> needsRefresh;
     quint32            audioSsrc = 0;
     quint32            videoSsrc = 0;
+    std::shared_ptr<rtc::MediaHandler> packetizer;
+    qint64 readyUntil = 0;
+    qint64 retryAfter = 0;
     int nextSequence = -1;
     quint32 inputSsrc = 0;
+    int                audioChoice = 0;
+    quint32            audioClock = 0;
     bool               localPublisher = false; // IPTV server-side source
 };
 
 struct Sfu::Room
 {
     QString                      roomId;
+    std::unique_ptr<MulticastVideoSender> group;
+    bool membershipChanged = true;
+    qint64 renewAt = 0;
     QHash<UserId, Participant *> participants;
 };
 
@@ -36,6 +48,9 @@ Sfu::Sfu(const RtcConfig &config, QObject *parent)
     : QObject(parent)
     , m_config(config)
 {
+    m_clock.start();
+    m_groupTimer.setInterval(900);
+    connect(&m_groupTimer,&QTimer::timeout,this,&Sfu::updateGroups);
 }
 
 Sfu::~Sfu()
@@ -43,6 +58,122 @@ Sfu::~Sfu()
     const QStringList ids = m_rooms.keys();
     for (const QString &id : ids)
         closeRoom(id);
+}
+
+void Sfu::setMulticastVideo(bool enabled, int ttl)
+{
+    QMutexLocker lock(&m_mutex);
+    m_multicast = false;
+    m_groupTimer.stop();
+    m_groupError.clear();
+    for (Room *room : std::as_const(m_rooms)) {
+        if (room->group) {
+            for (Participant *sub : room->participants)
+                if (sub->peer) announceGroup(*room,*sub,false);
+        }
+        room->group.reset();
+        room->membershipChanged = true;
+    }
+    m_groupSocket.close();
+    if (!enabled) return;
+    if (!MulticastVideoSender::supported()) {
+        m_groupError = tr("Group encryption unavailable. Using WebRTC.");
+        return;
+    }
+    QHostAddress bind(m_config.bindAddress);
+    if (bind.isNull() || bind == QHostAddress::Any) bind = QHostAddress::AnyIPv4;
+    if (bind.protocol() != QAbstractSocket::IPv4Protocol || !m_groupSocket.bind(bind,0)) {
+        m_groupError = tr("No IPv4 multicast interface. Using WebRTC.");
+        return;
+    }
+    if (bind != QHostAddress::AnyIPv4) {
+        for (const auto &iface : QNetworkInterface::allInterfaces())
+            for (const auto &entry : iface.addressEntries())
+                if (entry.ip() == bind) m_groupSocket.setMulticastInterface(iface);
+    }
+    m_groupSocket.setSocketOption(QAbstractSocket::MulticastTtlOption,qBound(1,ttl,32));
+    m_groupSocket.setSocketOption(QAbstractSocket::MulticastLoopbackOption,1);
+    m_multicast = true;
+    m_groupTimer.start();
+}
+
+QVariantMap Sfu::multicastStats() const
+{
+    QMutexLocker lock(&m_mutex);
+    const auto now = m_clock.elapsed();
+    int groups = 0, ready = 0, offered = 0;
+    for (Room *room : m_rooms) {
+        if (!room->group || room->membershipChanged) continue;
+        ++groups;
+        for (const Participant *sub : room->participants) {
+            if (!sub->peer) continue;
+            ++offered;
+            if (sub->readyUntil > now) ++ready;
+        }
+    }
+    return {{"groups",groups},{"ready",ready},{"offered",offered},{"error",m_groupError},
+            {"packets",m_groupPackets},{"saved",m_savedCopies}};
+}
+
+void Sfu::announceGroup(const Room &room, const Participant &sub, bool enabled)
+{
+    proto::RtcSignal signal;
+    signal.set_session_id(room.roomId.toStdString());
+    auto *offer = signal.mutable_group_video();
+    if (enabled) *offer = room.group->offer(sub.videoSsrc);
+    // Session delivery may itself touch the SFU. Never call it under the room lock.
+    QMetaObject::invokeMethod(this,[this,id=sub.user,signal] { Q_EMIT signalForUser(id,signal); },
+                              Qt::QueuedConnection);
+}
+
+void Sfu::updateGroups()
+{
+    QMutexLocker lock(&m_mutex);
+    const auto now = m_clock.elapsed();
+    m_groupError.clear();
+    for (Room *room : std::as_const(m_rooms)) {
+        // One server-side publisher plus two viewers, or three meeting peers.
+        // Direct calls and rooms with one viewer cannot save a copy.
+        if (room->membershipChanged || (room->group && now >= room->renewAt)) {
+            const bool previous = bool(room->group);
+            room->group.reset();
+            room->membershipChanged = false;
+            if (room->participants.size() >= 3) {
+                const auto address = 0xefc00000u | QRandomGenerator::global()->bounded(1u,0x3ffffu);
+                room->group = std::make_unique<MulticastVideoSender>(address);
+                if (!room->group->valid()) {
+                    room->group.reset();
+                    m_groupError = tr("Cannot initialize group encryption. Using WebRTC.");
+                }
+                room->renewAt = now + 600000;
+            }
+            for (Participant *sub : room->participants) {
+                sub->readyUntil = sub->retryAfter = 0;
+                if (sub->peer && (previous || room->group))
+                    announceGroup(*room,*sub,bool(room->group));
+            }
+            continue; // Allow receivers time to join before the first probe.
+        }
+        if (!room->group) continue;
+        if (!room->group->probe(m_groupSocket)) {
+            m_groupError = tr("Multicast send failed. Using WebRTC.");
+            for (Participant *sub : room->participants) sub->readyUntil = 0;
+            continue;
+        }
+        for (Participant *sub : room->participants) {
+            if (sub->retryAfter && now >= sub->retryAfter) {
+                sub->retryAfter = 0;
+                // Rejoin with a fresh group session so the receiver never has
+                // to guess the SRTP rollover counter after a long absence.
+                room->membershipChanged = true;
+            }
+            if (sub->readyUntil && sub->readyUntil <= now) {
+                sub->readyUntil = 0;
+                sub->needsRefresh.unite(QSet<UserId>(sub->videoSendByPublisher.keyBegin(),
+                                                      sub->videoSendByPublisher.keyEnd()));
+            }
+        }
+    }
 }
 
 void Sfu::openRoom(const QString &roomId)
@@ -120,7 +251,7 @@ void Sfu::addParticipant(const QString &roomId, UserId user)
                 other->audioSsrc, RtcPeer::Direction::SendOnly, other->localPublisher);
             const int v = participant->peer->addTrack(
                 RtcPeer::TrackKind::Video, QStringLiteral("v-%1").arg(other->user),
-                other->videoSsrc, RtcPeer::Direction::SendOnly, other->localPublisher);
+                other->videoSsrc, RtcPeer::Direction::SendOnly, false);
             participant->audioSendByPublisher.insert(other->user, a);
             participant->videoSendByPublisher.insert(other->user, v);
 
@@ -137,6 +268,7 @@ void Sfu::addParticipant(const QString &roomId, UserId user)
             }
         }
 
+        room->membershipChanged = true;
         room->participants.insert(user, participant);
 
         connect(participant->peer, &RtcPeer::localSignal, this,
@@ -173,10 +305,13 @@ void Sfu::removeParticipant(const QString &roomId, UserId user)
         p->peer->deleteLater();
     }
     delete p;
+    room->membershipChanged = true;
 
     for (Participant *other : room->participants) {
         if (!other->peer)
             continue;
+        other->needsRefresh.remove(user);
+        other->preferredLayer.remove(user);
         // Viewers of a channel do not subscribe to one another.
         if (!other->audioSendByPublisher.contains(user) && !other->videoSendByPublisher.contains(user))
             continue;
@@ -217,6 +352,13 @@ void Sfu::applySignal(UserId user, const proto::RtcSignal &signal)
     Participant *p = room->participants.value(user);
     if (!p || !p->peer)
         return;
+    if (signal.has_group_video()) return; // a client can never select the destination or key
+    if (signal.has_group_receipt()) {
+        if (signal.group_receipt().size() == 16 && !room->membershipChanged && room->group && !p->retryAfter &&
+            room->group->accepts(QByteArray::fromStdString(signal.group_receipt())))
+            p->readyUntil = m_clock.elapsed() + 2700;
+        return;
+    }
     if (!signal.has_reception()) {
         p->peer->applyRemoteSignal(signal);
         return;
@@ -234,6 +376,15 @@ void Sfu::applySignal(UserId user, const proto::RtcSignal &signal)
         const auto &tracks = video ? p->videoSendByPublisher : p->audioSendByPublisher;
         if (tracks.value(pub->user, -1) < 0)
             return;
+        if (video && room->group && p->readyUntil > m_clock.elapsed() &&
+            sample.received()+sample.lost() >= 20 && sample.lost()*20 >= sample.received()+sample.lost()) {
+            // A reachable route can still have excessive loss. Let WebRTC's
+            // retransmission cache repair this viewer while other viewers stay on the group.
+            p->readyUntil = 0;
+            p->retryAfter = m_clock.elapsed() + 15000;
+            p->needsRefresh.insert(pub->user);
+            announceGroup(*room,*p,false);
+        }
         proto::RtcSignal routed = signal;
         routed.mutable_reception()->set_receiver_id(user);
         routed.mutable_reception()->set_kind(video ? proto::MEDIA_VIDEO : proto::MEDIA_AUDIO);
@@ -298,14 +449,14 @@ void Sfu::onRtp(const QString &roomId, UserId publisher, int trackId, const QByt
     forward(*room, publisher, trackId, packet);
 }
 
-void Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &packet)
+bool Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &packet)
 {
     Participant *pub = room.participants.value(publisher);
     if (!pub)
-        return;
+        return false;
     const bool isVideo = (trackId == pub->videoRecvTrack);
     RtpInfo info;
-    if (!RtpUtil::parse(packet, info) || info.isRtcp) return;
+    if (!RtpUtil::parse(packet, info) || info.isRtcp) return false;
     if (isVideo && pub->peer) {
         if (pub->inputSsrc != info.ssrc) {
             pub->inputSsrc = info.ssrc;
@@ -323,24 +474,46 @@ void Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &p
     QByteArray copy = packet;
     RtpUtil::rewriteSsrc(copy, isVideo ? pub->videoSsrc : pub->audioSsrc);
 
+    const auto now = m_clock.elapsed();
+    bool grouped = false;
+    if (isVideo && m_multicast && !room.membershipChanged && room.group &&
+        QThread::currentThread() == thread()) {
+        int recipients = 0;
+        for (auto *sub : room.participants)
+            if (sub->readyUntil > now && sub->videoSendByPublisher.value(publisher,-1) >= 0)
+                ++recipients;
+        if (recipients >= 2 && room.group->sendVideo(m_groupSocket,copy)) {
+            grouped = true;
+            ++m_groupPackets;
+            m_savedCopies += recipients - 1;
+            if (recipients == room.participants.size()-1) return true;
+        }
+    }
+    bool sent = grouped;
     for (Participant *sub : room.participants) {
-        if (sub->user == publisher)
+        if (sub->user == publisher || (grouped && sub->readyUntil > now))
             continue;
         const int outTrack = isVideo ? sub->videoSendByPublisher.value(publisher, -1)
                                      : sub->audioSendByPublisher.value(publisher, -1);
         if (outTrack < 0 || !sub->peer)
             continue;
-        if (!sub->peer->sendRtp(outTrack, copy) && isVideo)
+        const bool ok = sub->peer->sendRtp(outTrack,copy);
+        sent |= ok;
+        if (!ok && isVideo)
             sub->needsRefresh.insert(publisher);  // next successful send triggers recovery
         else if (isVideo && sub->needsRefresh.remove(publisher)) {
             auto request = proto::RtcSignal{};
             request.set_session_id(room.roomId.toStdString());
             request.mutable_reception()->set_key_frame(true);
             request.mutable_reception()->set_kind(proto::MEDIA_VIDEO);
-            QMetaObject::invokeMethod(this, [this, publisher, request] { Q_EMIT signalForUser(publisher, request); },
+            QMetaObject::invokeMethod(this, [this, publisher, request,local=pub->localPublisher] {
+                if (local) Q_EMIT localReception(request);
+                else Q_EMIT signalForUser(publisher, request);
+            },
                                       Qt::QueuedConnection);
         }
     }
+    return sent;
 }
 
 void Sfu::onKeyFrameRequest(const QString &roomId, UserId subscriber, int trackId)
@@ -380,6 +553,9 @@ void Sfu::addLocalPublisher(const QString &roomId, UserId publisherId)
         publisher->localPublisher = true;
         publisher->audioSsrc = quint32(QRandomGenerator::global()->generate());
         publisher->videoSsrc = quint32(QRandomGenerator::global()->generate());
+        room->membershipChanged = true;
+        publisher->packetizer = RtpPacketizer::createChain(RtpCodec::H264,publisher->videoSsrc,
+                                                           QStringLiteral("channel"),m_config.mtu);
         room->participants.insert(publisherId, publisher);
 
         for (Participant *viewer : room->participants) {
@@ -390,7 +566,7 @@ void Sfu::addLocalPublisher(const QString &roomId, UserId publisherId)
                 publisher->audioSsrc, RtcPeer::Direction::SendOnly);
             const int v = viewer->peer->addTrack(
                 RtcPeer::TrackKind::Video, QStringLiteral("v-%1").arg(publisherId),
-                publisher->videoSsrc, RtcPeer::Direction::SendOnly);
+                publisher->videoSsrc, RtcPeer::Direction::SendOnly,false);
             viewer->audioSendByPublisher.insert(publisherId, a);
             viewer->videoSendByPublisher.insert(publisherId, v);
             renegotiateUsers.append(viewer->user);
@@ -410,8 +586,16 @@ void Sfu::removeLocalPublisher(const QString &roomId, UserId publisherId)
     removeParticipant(roomId, publisherId);
 }
 
+void Sfu::selectChannelAudio(const QString &roomId, UserId viewer, int choice)
+{
+    QMutexLocker locker(&m_mutex);
+    if (auto *room = m_rooms.value(roomId))
+        if (auto *sub = room->participants.value(viewer))
+            sub->audioChoice = choice;
+}
+
 bool Sfu::publishFrame(const QString &roomId, UserId publisherId, bool video,
-                       const QByteArray &encodedFrame, quint32 rtpTimestamp)
+                       const QByteArray &encodedFrame, quint32 rtpTimestamp, int audioChoice, quint32 audioDuration)
 {
     if (encodedFrame.isEmpty())
         return false;
@@ -424,15 +608,23 @@ bool Sfu::publishFrame(const QString &roomId, UserId publisherId, bool video,
         return false;
 
     bool any = false;
-    for (Participant *sub : room->participants) {
-        if (sub->user == publisherId || !sub->peer)
-            continue;
-        const int outTrack = video ? sub->videoSendByPublisher.value(publisherId, -1)
-                                   : sub->audioSendByPublisher.value(publisherId, -1);
-        if (outTrack < 0)
-            continue;
-        if (sub->peer->sendFrame(outTrack, encodedFrame, rtpTimestamp))
-            any = true;
+    if (video) {
+        // Packetize only once, even for mixed groups. All receivers now use
+        // identical sequence numbers when switching between delivery paths.
+        const auto packets = RtpPacketizer::packetize(pub->packetizer,encodedFrame,rtpTimestamp);
+        for (const auto &packet : packets)
+            any |= forward(*room,publisherId,pub->videoRecvTrack,packet);
+    } else {
+        for (Participant *sub : room->participants) {
+            if (!sub->peer || sub->audioChoice != audioChoice) continue;
+            const int track = sub->audioSendByPublisher.value(publisherId,-1);
+            // Independent encoders start at different offsets. Keep a single
+            // continuous RTP clock on each subscriber's negotiated Opus track.
+            if (track >= 0) {
+                any |= sub->peer->sendFrame(track,encodedFrame,audioDuration ? sub->audioClock : rtpTimestamp);
+                sub->audioClock += audioDuration;
+            }
+        }
     }
     return any;
 }

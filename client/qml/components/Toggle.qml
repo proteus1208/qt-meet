@@ -5,7 +5,7 @@ import "../theme"
 Switch {
     id: control
     readonly property Theme theme: Theme {}
-    spacing: 11
+    spacing: control.theme.gap
     padding: 0
     implicitHeight: 36
     implicitWidth: Math.max(implicitIndicatorWidth, implicitContentWidth)

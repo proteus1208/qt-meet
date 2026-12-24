@@ -8,6 +8,8 @@
 #include <QKeySequence>
 #include <QMenu>
 #include <QEvent>
+#include <QFileInfo>
+#include <QDir>
 #include <QSettings>
 #include <QSystemTrayIcon>
 #include <QWindow>
@@ -102,6 +104,34 @@ void DesktopShell::setShowHotkey(const QString &sequence)
     Q_EMIT showHotkeyChanged();
     if (!m_showHotkey.isEmpty() && !registerHotkey())
         Q_EMIT showHotkeyFailed(QStringLiteral("Could not register hotkey %1").arg(m_showHotkey));
+}
+
+bool DesktopShell::installedClient() const
+{
+#ifdef Q_OS_WIN
+    return QFileInfo::exists(QCoreApplication::applicationDirPath() + "/qtmeet-client.installed");
+#else
+    return false;
+#endif
+}
+
+bool DesktopShell::startAtLogin() const
+{
+    if (!installedClient()) return false;
+    QSettings run("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
+    return run.value("QtMeetClient").toString() == QLatin1Char('"') +
+        QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + QLatin1Char('"');
+}
+
+void DesktopShell::setStartAtLogin(bool value)
+{
+    if (!installedClient()) return;
+    QSettings run("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
+    if (value)
+        run.setValue("QtMeetClient", QLatin1Char('"') + QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + QLatin1Char('"'));
+    else if (startAtLogin()) run.remove("QtMeetClient");
+    run.sync();
+    Q_EMIT preferencesChanged();
 }
 
 bool DesktopShell::trayAvailable() const

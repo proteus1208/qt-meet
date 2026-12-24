@@ -19,6 +19,7 @@ struct VideoSender::Worker : QObject
     qint64 pts = 0;
     FrameRef lastScreen;
     qint64 lastRefresh = 0;
+    qint64 lastScreenKey = 0;
     bool unchanged(const FrameRef &src, qint64 now)
     {
         // GDI and X11 deliver packed RGB. Compare visible rows, ignoring stride
@@ -165,15 +166,19 @@ void VideoSender::submit(const FrameRef &frame, bool screen)
     // Keep the 90 kHz RTP clock continuous across fps and geometry changes.
     const quint32 timestamp = quint32(now * 9 / 100);
     QMetaObject::invokeMethod(m_worker, [this, frame, keyFrame, timestamp, screen, now, generation = m_generation] {
-        if (screen && !keyFrame && m_worker->unchanged(frame, now)) {
+        // A static screen may only send once a second. Bound keyframe
+        // spacing by time as well as the encoder's frame-count GOP.
+        const bool forceKey = keyFrame || (screen && now - m_worker->lastScreenKey >= 3000000);
+        if (screen && !forceKey && m_worker->unchanged(frame, now)) {
             QMetaObject::invokeMethod(this, [this] { m_busy = false; }, Qt::QueuedConnection);
             return;
         }
         if (!screen) m_worker->lastScreen.reset();
         QElapsedTimer work;
         work.start();
-        const auto packets = m_worker->encode(frame, keyFrame);
+        const auto packets = m_worker->encode(frame, forceKey);
         if (screen) {
+            if (forceKey && !packets.isEmpty()) m_worker->lastScreenKey = now;
             m_worker->lastScreen = packets.isEmpty() ? FrameRef{} : frame;
             m_worker->lastRefresh = now;
         }

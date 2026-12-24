@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dispatch/IHandler.h"
+#include "storage/StorageTypes.h"
 
 namespace qm {
 
@@ -15,6 +16,7 @@ class ChatService : public IHandler
 public:
     ChatService(StorageManager *storage, SessionRegistry *sessions);
 
+    MessageRecord publish(UserId author, ConversationId room, const QString &text, const FileRecord &file);
     void handle(const RequestContext &context, const proto::Envelope &envelope) override;
 
 private:

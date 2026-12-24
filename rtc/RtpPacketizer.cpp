@@ -46,6 +46,33 @@ std::shared_ptr<rtc::MediaHandler> RtpPacketizer::createChain(RtpCodec codec,
 #endif
 }
 
+QList<QByteArray> RtpPacketizer::packetize(const std::shared_ptr<rtc::MediaHandler> &chain,
+                                           const QByteArray &frame, quint32 timestamp)
+{
+    QList<QByteArray> packets;
+#ifdef QM_HAVE_DATACHANNEL
+    if (!chain || frame.isEmpty()) return packets;
+    try {
+        const auto *first = reinterpret_cast<const std::byte *>(frame.constData());
+        rtc::message_vector messages{rtc::make_message(first,first+frame.size(),
+                                                      std::make_shared<rtc::FrameInfo>(timestamp))};
+        // The first handler is the H.264 packetizer. Each WebRTC send track
+        // already keeps its own NACK cache for the resulting RTP packets.
+        chain->outgoing(messages,[](rtc::message_ptr) {});
+        for (const auto &m : messages)
+            packets.append(QByteArray(reinterpret_cast<const char *>(m->data()),int(m->size())));
+    } catch (const std::exception &e) {
+        qCWarning(lcRtc) << "RTP packetization failed" << e.what();
+        packets.clear();
+    }
+#else
+    Q_UNUSED(chain)
+    Q_UNUSED(frame)
+    Q_UNUSED(timestamp)
+#endif
+    return packets;
+}
+
 quint32 RtpPacketizer::clockRate(RtpCodec codec)
 {
     return codec == RtpCodec::H264 ? VideoClockRate : AudioClockRate;

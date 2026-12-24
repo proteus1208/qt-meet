@@ -63,6 +63,18 @@ bool ChannelPublisher::start()
     m_sfu->openRoom(m_channelId);
     m_sfu->addLocalPublisher(m_channelId, m_publisherId);
 
+    if (m_active && !startInput()) {
+        stop();
+        return false;
+    }
+    if (!m_active) inputState(tr("Waiting for viewers"));
+    m_running = true;
+    Q_EMIT runningChanged(true);
+    return true;
+}
+
+bool ChannelPublisher::startInput()
+{
     // Ordinary calls are forwarded as RTP. Only a local video broadcast
     // needs an encoder on the server.
     if (!m_video.location.isEmpty()) {
@@ -76,23 +88,27 @@ bool ChannelPublisher::start()
     }
 
     if ((!m_video.location.isEmpty() && !m_videoEncoder) || (!m_audio.location.isEmpty() && !m_audioEncoder)) {
-        stop();
         return false;
     }
     const auto &input = m_video.location.isEmpty() ? m_audio : m_video;
     if (input.kind == SourceKind::Url) {
         m_videoTrack = m_video.options.value("qt_stream", "-1").toInt();
-        m_audioTrack = m_audio.options.value("qt_stream", "-1").toInt();
+        m_audioTracks.clear();
+        for (const auto &track : NetworkFeed::audioTracks(m_audio))
+            m_audioTracks.append(track.toMap()["index"].toInt());
         inputState(tr("Connecting…"));
         m_feed = NetworkFeed::acquire(input);
         m_feed->select(m_videoTrack, true);
-        m_feed->select(m_audioTrack, true);
+        setAudioChoices(m_choices);
         connect(m_feed.get(), &NetworkFeed::status, this, &ChannelPublisher::inputState);
         connect(m_feed.get(), &NetworkFeed::frame, this, [this](int id, const FrameRef &frame) {
             if (!m_active) return;
             if (id == m_videoTrack && frame->width > 0) onVideo(frame);
-            else if (id == m_audioTrack && frame->nb_samples > 0) onAudio(frame);
-            else return;
+            else if (frame->nb_samples > 0) {
+                const auto choice = m_audioTracks.indexOf(id);
+                if (!m_selected.contains(choice)) return;
+                encodeAudio(choice ? m_alternates.value(choice).get() : m_audioEncoder.get(),choice,frame);
+            } else return;
             if (id == m_videoTrack || m_videoTrack < 0) inputState(tr("Receiving"));
         });
         if (!m_feed->isRunning()) m_feed->start();
@@ -105,7 +121,6 @@ bool ChannelPublisher::start()
         m_capture->setOutputSize(m_profile.width, m_profile.height, m_profile.fps);
         if (!m_capture->open(m_video, m_audio)) {
             Q_EMIT errorOccurred(QStringLiteral("Cannot open channel capture devices"));
-            stop();
             return false;
         }
         m_capture->setVideoEnabled(!m_video.location.isEmpty());
@@ -113,10 +128,8 @@ bool ChannelPublisher::start()
         m_capture->start();
 
     }
-    m_running = true;
     m_resources.start();
     m_qualityTimer.start();
-    Q_EMIT runningChanged(true);
     qCInfo(lcRtc) << "ChannelPublisher started" << m_channelId
                    << m_profile.width << "x" << m_profile.height << "@" << m_profile.fps
                    << "vbr" << m_profile.videoBitrate
@@ -124,20 +137,54 @@ bool ChannelPublisher::start()
     return true;
 }
 
+bool ChannelPublisher::replaceInput(const SourceSpec &video, const SourceSpec &audio)
+{
+    // Keep the publisher, its SFU room and the viewers' negotiated tracks.
+    stopInput();
+    m_video = video;
+    m_audio = audio;
+    return !m_active || startInput();
+}
+
+void ChannelPublisher::setAudioChoices(const QSet<int> &choices)
+{
+    m_choices = choices;
+    if (!m_feed) return;
+    for (int i : m_selected - choices) {
+        m_feed->select(m_audioTracks.at(i),false);
+        m_alternates.remove(i);
+        m_selected.remove(i);
+    }
+    for (int i : choices - m_selected) {
+        if (i < 0 || i >= m_audioTracks.size()) continue;
+        if (i) {
+            auto encoder = std::make_shared<Encoder>();
+            if (!encoder->open(m_profile.audioConfig())) {
+                Q_EMIT errorOccurred(tr("Could not open alternate audio encoder"));
+                continue;
+            }
+            m_alternates.insert(i,encoder);
+        }
+        m_selected.insert(i);
+        m_feed->select(m_audioTracks.at(i),true);
+    }
+}
+
 void ChannelPublisher::setAudienceActive(bool active)
 {
     if (m_active == active) return;
     m_active = active;
-    if (m_feed) {
-        m_feed->select(m_videoTrack, active);
-        m_feed->select(m_audioTrack, active);
-        inputState(active ? tr("Connecting…") : tr("Waiting for viewers"));
+    if (!m_running) return;
+    // The SFU room and its announced tracks survive an idle period. Release
+    // the decoder, encoder session, capture device and last input socket.
+    if (!active) {
+        stopInput();
+        inputState(tr("Waiting for viewers"));
+    } else if (!startInput()) {
+        stopInput();
+        m_active = false;
+        inputState(tr("Could not start channel processing"));
     }
-    if (m_capture) {
-        m_capture->setVideoEnabled(active && !m_video.location.isEmpty());
-        m_capture->setAudioEnabled(active && !m_audio.location.isEmpty());
-    }
-    if (m_videoEncoder) m_videoEncoder->discardPending();
 }
 
 void ChannelPublisher::inputState(const QString &status)
@@ -147,14 +194,14 @@ void ChannelPublisher::inputState(const QString &status)
     Q_EMIT inputChanged();
 }
 
-void ChannelPublisher::stop()
+void ChannelPublisher::stopInput()
 {
     if (m_feed) {
         disconnect(m_feed.get(), nullptr, this, nullptr);
-        if (m_active) {
-            m_feed->select(m_videoTrack, false);
-            m_feed->select(m_audioTrack, false);
-        }
+        m_feed->select(m_videoTrack, false);
+        for (int i : std::as_const(m_selected)) m_feed->select(m_audioTracks.at(i),false);
+        m_selected.clear();
+        m_alternates.clear();
         m_feed.reset();
     }
     m_resources.stop();
@@ -165,6 +212,11 @@ void ChannelPublisher::stop()
     }
     m_videoEncoder.reset();
     m_audioEncoder.reset();
+}
+
+void ChannelPublisher::stop()
+{
+    stopInput();
     if (m_sfu)
         m_sfu->removeLocalPublisher(m_channelId, m_publisherId);
     if (m_running) {
@@ -198,14 +250,19 @@ void ChannelPublisher::applyProfile(const BandwidthProfile &profile)
 {
     if (profile.videoBitrate == m_profile.videoBitrate && profile.sameGeometry(m_profile))
         return;
-    if (m_running && !m_video.location.isEmpty()) {
+    if (m_running && m_active && !m_video.location.isEmpty()) {
         if (!openVideoEncoder(profile)) {
             Q_EMIT errorOccurred(tr("Could not update the channel video encoder."));
             return;
         }
     }
-    if (m_audioEncoder && profile.audioBitrate != m_profile.audioBitrate)
+    if (m_audioEncoder && profile.audioBitrate != m_profile.audioBitrate) {
         openAudioEncoder(profile);
+        for (auto &encoder : m_alternates) {
+            auto next = std::make_shared<Encoder>();
+            if (next->open(profile.audioConfig())) encoder = next;
+        }
+    }
     m_profile = profile;
     m_activeBitrate.store(profile.videoBitrate);
 }
@@ -256,20 +313,23 @@ QString ChannelPublisher::audioLabel() const
 
 void ChannelPublisher::onVideo(const FrameRef &frame)
 {
-    if (!m_running || !m_videoEncoder || !frame || !m_sfu)
+    if (!m_running || !m_active || !m_videoEncoder || !frame || !m_sfu)
         return;
     m_videoEncoder->submit(frame, m_video.kind == SourceKind::Screen);
 }
 
 void ChannelPublisher::onAudio(const FrameRef &frame)
 {
-    if (!m_running || !m_audioEncoder || !frame || !m_sfu)
-        return;
+    encodeAudio(m_audioEncoder.get(),0,frame);
+}
 
-    for (const auto &packet : m_audioEncoder->encodeAudio(frame.get())) {
+void ChannelPublisher::encodeAudio(Encoder *encoder, int choice, const FrameRef &frame)
+{
+    if (!m_running || !m_active || !encoder || !frame || !m_sfu) return;
+    for (const auto &packet : encoder->encodeAudio(frame.get())) {
         const QByteArray opus(reinterpret_cast<const char *>(packet->data), int(packet->size));
-        m_sfu->publishFrame(m_channelId, m_publisherId, false, opus, m_audioTs);
-        m_audioTs += quint32(packet->duration > 0 ? packet->duration : m_audioEncoder->frameSize());
+        const quint32 duration = quint32(packet->duration > 0 ? packet->duration : encoder->frameSize());
+        m_sfu->publishFrame(m_channelId, m_publisherId, false, opus, 0, choice, duration);
     }
 }
 

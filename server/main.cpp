@@ -1,6 +1,15 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QApplication>
+#include <QFileInfo>
+#include <QProcess>
+#include <QSharedMemory>
+#include <QElapsedTimer>
+#include <QThread>
+#include <QUuid>
+#include "admin/ActivityHistory.h"
+#include <QDir>
+#include <QTemporaryDir>
 #include <QSystemTrayIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -9,6 +18,7 @@
 #include <memory>
 
 #include "admin/AdminController.h"
+#include "../client/core/SoftwareVideo.h"
 #include "common/AppConfig.h"
 #include "common/BuildMode.h"
 #include "common/DesktopShell.h"
@@ -28,14 +38,58 @@ bool hasArg(int argc, char *argv[], const char *name)
     return false;
 }
 
+// The launcher never binds a port. Its one-byte state is scoped to this launch,
+// so a stopped service cannot be restarted by a stale flag from a previous run.
+int supervise(const QString &dataDir)
+{
+    const auto key=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QSharedMemory shared(key);
+    if (!shared.create(1)) {
+        qCritical() << "Cannot start recovery monitor:" << shared.errorString();
+        return 1;
+    }
+    auto *status=static_cast<volatile char *>(shared.data());
+    *status=0;
+    int attempts=0;
+    bool resume=false;
+    for (;;) {
+        QProcess child;
+        auto env=QProcessEnvironment::systemEnvironment();
+        env.insert("QTMEET_WATCH_ID",key);
+        env.insert("QTMEET_RESUME",resume ? "1" : "0");
+        child.setProcessEnvironment(env);
+        child.setProcessChannelMode(QProcess::ForwardedChannels);
+        QElapsedTimer age;
+        age.start();
+        child.start(QCoreApplication::applicationFilePath(),QCoreApplication::arguments().mid(1));
+        if (!child.waitForStarted() || !child.waitForFinished(-1)) return 1;
+        if (*status==2 || (child.exitStatus()==QProcess::NormalExit && child.exitCode()==0)) return child.exitCode();
+        if (child.exitStatus()==QProcess::NormalExit && child.exitCode()==1 && *status==0)
+            return 1; // invalid configuration or port already in use
+        qm::ActivityHistory(dataDir).unexpectedExit();
+        resume=*status==1;
+        if (age.elapsed()>=300000) attempts=0;
+        if (attempts>=3) {
+            qCritical("Stopped after three recovery attempts within short runs.");
+            return 1;
+        }
+        QThread::sleep(2u << attempts++);
+    }
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
 {
     const bool headless = hasArg(argc, argv, "--headless");
 
+    const auto watchId=qEnvironmentVariable("QTMEET_WATCH_ID");
+    const bool recover=qEnvironmentVariableIntValue("QTMEET_RESUME")==1;
+    qunsetenv("QTMEET_WATCH_ID");
+    qunsetenv("QTMEET_RESUME");
+    const bool monitor=watchId.isEmpty() && !qm::isDevelopmentMode(hasArg(argc,argv,"--dev"),hasArg(argc,argv,"--production"));
     std::unique_ptr<QCoreApplication> app;
-    if (headless) {
+    if (headless || monitor) {
         app = std::make_unique<QCoreApplication>(argc, argv);
     } else {
         auto *gui = new QApplication(argc, argv);
@@ -68,6 +122,15 @@ int main(int argc, char *argv[])
                                    : qm::AppConfig::defaultPath(QStringLiteral("server"));
     config.load(configPath);
 
+    if (monitor) {
+        const auto dataDir=config.server().dataDir;
+        return supervise(dataDir.isEmpty() ? QDir::homePath()+"/.qtmeet/data" : dataDir);
+    }
+    QSharedMemory shared(watchId);
+    if (!watchId.isEmpty() && !shared.attach()) {
+        qCritical() << "Recovery channel unavailable:" << shared.errorString();
+        return 1;
+    }
     std::unique_ptr<qm::SingleInstance> instance;
     if (!headless && !development) {
         instance = std::make_unique<qm::SingleInstance>(QStringLiteral("QtMeet.Server.SingleInstance"));
@@ -79,7 +142,42 @@ int main(int argc, char *argv[])
 
     if (!headless)
         qm::ResourceMonitor::configureGraphics();
-    qm::ServerApp server(config.server());
+    auto settings = config.server();
+#ifdef Q_OS_WIN
+    const auto installDir = QCoreApplication::applicationDirPath();
+    if (settings.certFile.isEmpty() && settings.keyFile.isEmpty()
+            && QFileInfo::exists(installDir + "/qtmeet-server.installed")) {
+        const auto dir = settings.dataDir + "/identity";
+        settings.certFile = dir + "/server.crt";
+        settings.keyFile = dir + "/server.key";
+        if (!QFileInfo::exists(dir)) {
+            QDir().mkpath(settings.dataDir);
+            QTemporaryDir staging(settings.dataDir + "/identity-XXXXXX");
+            if (!staging.isValid()) {
+                qCritical("Cannot write the server identity in the data directory.");
+                return 1;
+            }
+            QProcess openssl;
+            openssl.start(installDir + "/openssl.exe", {"req", "-config", installDir + "/qtmeet.cnf",
+                "-x509", "-newkey", "rsa:3072", "-noenc", "-days", "825",
+                "-subj", "/CN=QtMeet Server", "-keyout", staging.filePath("server.key"),
+                "-out", staging.filePath("server.crt")});
+            if (!openssl.waitForFinished(30000)
+                    || openssl.exitStatus() != QProcess::NormalExit || openssl.exitCode() != 0
+                    || !QDir().rename(staging.path(),dir))
+                qCritical("Could not create the local QtMeet server identity.");
+        }
+        config.setServer(settings);
+    }
+#endif
+    qm::ServerApp server(settings);
+    if (shared.isAttached()) {
+        auto *status=static_cast<volatile char *>(shared.data());
+        QObject::connect(&server,&qm::ServerApp::runningChanged,&server,[&server,status] {
+            if (*status!=2) *status=server.isRunning() ? 1 : 0;
+        });
+        QObject::connect(app.get(),&QCoreApplication::aboutToQuit,app.get(),[status] { *status=2; });
+    }
     QObject::connect(&server, &qm::ServerApp::errorOccurred, &server,
                      [](const QString &message) { qWarning().noquote() << message; });
 
@@ -89,6 +187,7 @@ int main(int argc, char *argv[])
         return app->exec();
     }
 
+    qmlRegisterType<qm::SoftwareVideo>("QtMeet", 1, 0, "SoftwareVideo");
     qm::AdminController admin(&server, configPath);
     qmlRegisterSingletonInstance("QtMeet.Server", 1, 0, "Admin", &admin);
 
@@ -124,7 +223,10 @@ int main(int argc, char *argv[])
 
     if (!engine.rootObjects().isEmpty()) {
         shell.attachWindow(engine.rootObjects().constFirst());
-        qInfo("Admin window ready. Service stopped. Click Start server to accept connections.");
+        if (recover) {
+            qWarning("Recovering the previously running service after an unexpected exit.");
+            server.start();
+        } else qInfo("Admin window ready. Service stopped. Click Start server to accept connections.");
     }
 
     return app->exec();

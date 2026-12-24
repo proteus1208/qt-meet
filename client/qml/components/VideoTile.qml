@@ -10,7 +10,8 @@ Rectangle {
     property bool audioOn: true
     property bool videoOn: true
     property double seed: 0
-    property bool speaking: false
+    property int voiceLevel: 0
+    readonly property bool speaking: audioOn && voiceLevel > 0
     property bool isLocal: false
     property bool screenShare: false
     property alias videoSink: output.videoSink
@@ -40,7 +41,30 @@ Rectangle {
         fillMode: VideoOutput.PreserveAspectFit
     }
 
+    Item {
+        anchors.centerIn: parent
+        visible: portrait.visible && level > 0.01
+        width: portrait.width
+        height: width
+        property real level: tile.audioOn && portrait.visible ? tile.voiceLevel / 12 : 0
+        Behavior on level { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        Rectangle {
+            anchors.fill: parent
+            radius: width/2
+            color: tile.theme.primary
+            opacity: 0.22
+            scale: 1 + parent.level * 0.64
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: width/2
+            color: tile.theme.accent
+            opacity: 0.4
+            scale: 1 + parent.level * 0.32
+        }
+    }
     Avatar {
+        id: portrait
         visible: !output.visible
         anchors.centerIn: parent
         size: Math.min(120, Math.round(Math.min(tile.width, tile.height) * 0.41))
@@ -90,7 +114,7 @@ Rectangle {
         visible: tile.isLocal
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.margins: 8
+        anchors.margins: tile.theme.gapSm
         width: localLabel.implicitWidth + 12
         height: 22
         radius: 6

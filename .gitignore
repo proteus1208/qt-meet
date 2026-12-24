@@ -33,6 +33,7 @@ object_script.*
 qmlcache_loader.cpp
 
 # Qt Creator
+.qtcreator/
 *.pro.user
 *.pro.user.*
 CMakeLists.txt.user*
@@ -45,12 +46,41 @@ CMakeLists.txt.user*
 *.suo
 *.user
 
-# Runtime data
+# Local server and client state, including SQLite sidecar files
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-*
 *.log
 *.ini
+channels.json
 data/
+/accounts/
+/pgdata/
+
+# Local configuration, credentials and signing material
+.env
+.env.*
+!.env.example
+*.key
+*.pfx
+*.p12
+*.pgpass
+
+# Out-of-tree deployment folders and installer output
+/publish/
+/dist/
+/stage/
+/packaging/Output/
+
+# Offline Windows SDK and installer compiler are part of the deliverable.
+!vendor/win64/**
 
 # OS
 Thumbs.db

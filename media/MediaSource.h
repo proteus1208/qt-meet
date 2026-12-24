@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <QVariantList>
 #include <QDeadlineTimer>
 
 #include "MediaTypes.h"
@@ -20,6 +21,8 @@ public:
     bool open(const SourceSpec &spec);
     void setTimeout(int ms) { m_timeout = ms; }
     QString container() const;
+    int streamPid(int index) const;
+    QVariantList programs() const;
     QString streamLabel(int index) const;
     void close();
     bool isOpen() const;

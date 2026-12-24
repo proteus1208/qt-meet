@@ -36,6 +36,8 @@ struct ServerSettings
     int     netThreads     = 0;   // 0 = auto (cores / 2)
     int     handlerThreads = 0;   // 0 = auto (cores)
     TransportMode transportMode = TransportMode::Direct;
+    bool multicastVideo = false;
+    int multicastTtl = 1;
     int     defaultChannelBitrateKbps = 1200;
     bool    autoAccept = true;
     int     defaultCallBitrateKbps = 1200;

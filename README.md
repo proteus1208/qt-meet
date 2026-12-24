@@ -5,11 +5,12 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 ## Features
 
 - **Users**: register / login, user search, presence (online, busy, in call)
-- **Chat** supports direct and meeting messages, unread badges, image paste, a virtualized history and a searchable contact list. The Shared panel groups images, videos and web links.
+- **Chat** supports direct messages, meeting chats, groups and announcement channels, unread badges, image paste, a virtualized history and a searchable contact list. The Shared panel groups images, videos and web links.
 - **Preferences** includes light and dark themes and message notifications. Notifications work while the signed-in client is running, including in the system tray.
-- **Server administration** includes account approval and password resets. New accounts are automatically accepted by default.
+- **Channel groups** let admins analyze a network endpoint, check program pairings, edit the channel order and preview one selection at a time. Viewers choose between the available audio tracks in the channel window. See the [channel editor guide](docs/Streaming.md#edit-a-channel-group).
+- **Server administration** includes a 60-second host network graph, account approval and password resets. New accounts are automatically accepted by default.
 - **Calls** support voice, video and screen sharing. Open the signal bars during a call to see receiver feedback, set a video bitrate limit or switch to a fixed target.
-- **Meetings**: create a meeting, others join with a short code (5-20 participants)
+- **Meetings** use a short join code. Capacity depends on the available links and the client and server hardware.
 - **Files** lets clients browse a shared directory tree, preview images, PDFs and videos, stream media and save downloads.
 - **Media** uses FFmpeg with file, camera, microphone and RTSP sources. QtMeet benchmarks H.264 encoding and decoding separately and adjusts video resolution and frame rate for processing load and network congestion.
 
@@ -25,7 +26,17 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 | Codecs / media | FFmpeg (LGPL build), Opus, H.264 |
 | Audio processing | webrtc-audio-processing (echo cancellation, noise suppression, gain) |
 | File streaming | Own HTTP server (`QTcpServer`) with HTTP Range requests |
-| Storage | Server SQLite on a dedicated thread, per-account client SQLite media index and disk previews |
+| Storage | Server SQLite or PostgreSQL on a dedicated thread, per-account client SQLite media index and disk previews |
+
+## Server setup
+
+In **Server → Settings**, enable **Multicast video on this LAN** for networks that carry IPv4 multicast. It is off by default. Eligible meeting and live channel video switches to one encrypted group stream when two or more receivers confirm the route. Voice, direct calls, unconfirmed receivers and older clients keep WebRTC. The independent **Channel processing** setting controls whether idle channels run.
+
+See [Network inputs and LAN capacity](docs/Streaming.md) for adding a provider feed, configuring delivery across subnets, checking packet loss and estimating concurrent meetings.
+
+SQLite is the default. For PostgreSQL, provision an existing database and a role that can create the qtmeet schema. In **Server → Settings → Database settings**, stop the service before saving or initializing. Select PostgreSQL, enter the connection details and use **Test** to check connectivity. **Initialize** creates or upgrades the tables in that database. **Save** selects the backend for the next start. Switching backends leaves existing users, messages and attachment records in the original database. There is no automatic data migration. Keep the server data directory with its blobs and channels.json when moving a deployment.
+
+A typed database password lives in the server process for this session. For restarts use libpq's password file at `%APPDATA%\postgresql\pgpass.conf` under the server account. The verification switch enables libpq verify-full. The default prefer mode allows an unencrypted fallback. The Windows runtime needs the matching Qt SQL driver, libpq and its dependencies.
 
 ## Signing in
 
@@ -33,9 +44,38 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 - **Auto sign-in** enables Save login and signs in once when the app starts. It also reconnects after an unexpected disconnect. Signing out leaves the login screen open for the current launch.
 - Windows stores one encrypted record per client configuration under the local data folder. Linux builds with libsecret use the desktop secret service. The client checks the saved server certificate before sending remembered credentials. If it changes, verify the server before entering the password again.
 - Temporary connection failures and unsuccessful meeting joins retry after 5, 10, 15 seconds and so on up to 60 seconds between attempts. Use **Retry now** or **Cancel**. Editing the login details or meeting code stops a pending retry. Incorrect passwords and accounts awaiting approval require manual action.
-- **Start with Windows** in Settings is a disabled preview for the installer release.
+- **Start with Windows** is available in Settings for installed Windows clients. The development build keeps this control disabled.
+
+For a local Windows x64 development build with PostgreSQL 17 installed, run the following with the matching Qt kit on PATH. The normal Qt, MinGW and OpenSSL runtime files must also be available.
+
+~~~powershell
+.\config\Install-PostgresRuntime.ps1 -Destination build\check\bin
+~~~
+
+## Administration and automations
+
+- Use **Users → Post news** to publish a message to **Admin news**. The server automatically subscribes all approved human accounts. Subscribers cannot post, leave or take ownership of this system channel. The administrator can change its picture in **Groups & channels**.
+- **Users** and **Automations** show the last 60 seconds of requests per account. The human count excludes media transport, media feedback, chat actions such as typing, and individual file chunks. This measures request volume, not time spent working. Choose **Access** to block, restrict for six hours or restore. Restrictions persist across restarts. Blocking disconnects active clients and revokes media tokens.
+- **Automations** issues and rotates bot keys. The [developer guide](docs/BotAPI.md) includes the approval flow and PowerShell examples for messages, history and binary file transfers.
+
+## Compact calls and meetings
+
+Use the small window icon in an active call or meeting title bar. The window stays on top and keeps the microphone, camera or stop-sharing control and leave button. Use the restore icon to return to the previous size. Double-click a participant for fullscreen. On Windows, the apps extend the client area into the native title bar and use system window movement, caption buttons and snapping.
+
+Speaking rings derive from captured and decoded audio frames, with a noise gate, twelve display levels and a maximum of ten updates per second per active source. They use existing streams and do not transmit additional audio or level telemetry.
 
 ## Chat, transfers and playback
+
+In **Chats → Groups & channels**, choose **Create** or search by name or owner. Everyone signed in can discover names, owners and counts. A join request stays **Pending** until the owner approves it under **Requests**. An applicant can cancel, and a declined user can apply again. Approved members get the conversation history and attachments.
+
+- In a group, all members can post. In a channel, the owner can grant or revoke writing permission under **Members**. Other subscribers can read, copy and download. Read receipts still work.
+- Use the people icon in a conversation to manage membership or leave. Use **Add picture** or **Change picture** as the owner. An 80 × 80 crop is visible in the directory, chat header and conversation list. The small speaker or group glyph identifies the type independently of its picture. Owners can transfer the chat directly or choose **Step down**. With a pending departure, transferring to another approved human member also removes the previous owner. Otherwise the previous owner remains a regular member.
+- In the server app, open **Users → Groups & channels** while the service is running. Admins can inspect owners, members and applications, rename, remove members, transfer ownership, archive or restore. Only the owner approves join requests and grants writing access. Archiving hides a conversation and blocks further access until restored. Admins can also permanently delete ordinary groups and channels after confirmation. This removes their membership, history and attachment references. Files still referenced elsewhere, local copies and backups remain. A locked file can remain on disk if cleanup fails.
+- These chat channels are separate from live media channels. Send a video with the attachment button. Tap its thumbnail to play, pause, seek or mute it inline, or expand it into the full player. Only the selected video plays in a thread. The client prepares cached still frames one video at a time.
+
+Type a colon and part of an emoji name or @ and part of a username. Choose with the arrow keys and Enter or Tab, or dismiss with Escape. Mentions insert text. Right-click a message to reply, copy or pin it. The pin bar jumps to the latest pinned message in loaded history. Authors can delete their own messages. One check indicates server confirmation. Two indicate that at least one other participant viewed the conversation through that message.
+
+Right-click to pick a reaction or double-click to react with a heart. Pick the same reaction to remove it. Drag vertically across messages to select a range, then start a drag on a selected message to deselect a range. Ctrl-click toggles one message. Ctrl+C copies the selection in conversation order. Escape clears it. The history stays in place while you read older messages.
 
 Click the smiley or press **Ctrl+.** in a direct chat, call or meeting. Browse a category or search by keyword. Select an emoji or press Enter to insert the first search result at the cursor. Press Escape to dismiss the picker. Recent choices are kept in memory while the chat panel is loaded.
 
@@ -44,6 +84,27 @@ Press **Ctrl+V** in the composer to preview a copied image. Press Enter to send 
 - Each client account has a directory under the application’s local data folder, keyed by server address, port and user ID. Set `QTMEET_DATA_DIR` to override the base folder. The SQLite index stores attachment metadata and shared links. Derived PNG previews are cached separately with a 256 MiB budget. Image and first-page PDF previews accept sources up to 32 MiB.
 - Pasted images use a temporary outgoing folder. Uploads are staged under the server blob directory in `.partial`. The server verifies size and SHA-256 before publishing the file and its database record. Cancelling a transfer or disconnecting releases its partial file.
 - Downloads use a temporary file in the destination directory. The client publishes a completed download under a unique name. Saved downloads are independent of the preview cache. Use **Transfers** to track or cancel simultaneous transfers.
+
+### Concurrent calls and media windows
+
+Calls, meetings, channels, videos and images open in separate windows. Pin a window to keep it on top, drag its title bar to snap it, or use F11 for full screen. Closing a call or meeting window leaves that session. Additional live calls and meetings start with the camera and microphone off. Check the media controls in each window before unmuting.
+
+Double-click the video in a call for fullscreen. Double-click a participant in a meeting to focus that tile in fullscreen. Double-click again or press Escape to return to the grid.
+
+### Share a screen in a call or meeting
+
+Select **Share screen**. Pick a source, review it, then confirm **Start sharing**. The picker itself sends no video.
+
+| Source | What gets shared |
+| --- | --- |
+| **Area** | Choose **Draw area** and drag on the desktop. Release to review the rectangle and its pixel size. Press Esc or right-click to cancel drawing. **Draw again** replaces the selection. A green click-through border marks the fixed area during sharing. Anything moved into the area can be seen. |
+| **Window** | Select an open window to see a local preview. Refresh to find newly opened windows. Closing the shared window ends sharing. |
+| **Display** | Choose one display in the layout or list. Its resolution and primary status help identify it. |
+| **All displays** | Send the entire desktop as one video, including visible notifications on all connected displays. |
+
+Use the arrow beside **Stop sharing** to change priority without changing the selected source. **Balanced** is the default, **Quality** favors legible documents and code, and **Responsive** favors scrolling and interactive work. Changing the display layout stops desktop sharing. Select a new source to resume. The Windows build uses the bundled gdigrab device for rectangular screen capture. See [FFmpeg screen capture options](https://ffmpeg.org/ffmpeg-devices.html#gdigrab).
+
+On Windows, use **Media settings → Audio input → Computer audio** to capture the default playback output or choose a specific device. Unmute that input to share it. This replaces the microphone and shares everything playing on the selected output, including notifications and other participants. Route meeting audio to another output to prevent echo. Computer audio selection resets when the call ends. Server channels can also use computer audio.
 
 ### PDF previews on Windows x64
 
@@ -68,22 +129,24 @@ flowchart LR
   subgraph serverApp [Server]
     ConnMgr["ConnectionManager (N network threads)"] --> Dispatcher["Dispatcher (handler pool)"]
     Dispatcher --> Services
-    Services --> Storage["StorageManager (SQLite thread)"]
+    Services --> Storage["StorageManager (SQLite or PostgreSQL)"]
     Services --> Sfu["SFU"]
     HttpMedia["HttpMediaServer"]
   end
   NetClient -->|"TLS + protobuf"| ConnMgr
   CallEngine -->|"WebRTC UDP"| Sfu
+  Sfu -->|"Optional SRTP multicast video"| CallEngine
   Player -->|"HTTP range"| HttpMedia
 ```
 
-All media goes through the server, so clients never connect to each other directly. Between subnets only these server ports need to be reachable:
+All media goes through the server, so clients never connect to each other directly. Clients use the following server ports across subnets. Provider feeds require separate reachability from the server.
 
 | Port | Purpose |
 |---|---|
 | TCP 7400 | control channel (login, chat, signaling, file upload) |
 | TCP 7401 | HTTP media (hosted folder, attachments) |
 | UDP 40000-40100 | WebRTC media |
+| UDP 40101 | Optional server-to-client multicast video and path checks |
 
 ## Project layout
 
@@ -99,7 +162,7 @@ server/                 QtMeetServer
   net/                  ConnectionManager, NetWorker, Connection, SessionRegistry
   dispatch/             Dispatcher, IHandler, RequestContext
   services/             Auth, User, Chat, File, Meeting, Folder services
-  storage/              StorageManager (single SQLite owner)
+  storage/              StorageManager (dedicated database thread)
   streaming/            Sfu, HttpMediaServer
   admin/, qml/          admin window (hosted folder, online users)
 client/                 QtMeetClient
@@ -111,6 +174,8 @@ Reference/              design plan (local only, git-ignored)
 ```
 
 ## Building
+
+For the Windows x64 kits, use the [offline publish guide](docs/Publishing.md). The project contains the non-Qt libraries and setup tools in `vendor/win64`. A matching Qt SDK and MinGW toolchain are required.
 
 **Full install guide (FFmpeg, libdatachannel, env vars, 1-PC test):** see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
@@ -182,7 +247,7 @@ See [automated tests](docs/DEVELOPMENT.md#automated-tests-on-windows) for the he
 
 ### Phase 2 quick test
 
-Users are stored in SQLite at `<dataDir>/qtmeet.db` (default on Windows: `%APPDATA%/QtMeet/QtMeetServer/data/qtmeet.db`). Passwords are PBKDF2-SHA256 hashed. Delete the file to reset all accounts.
+By default users are stored in SQLite at `<dataDir>/qtmeet.db` (default on Windows: `%APPDATA%/QtMeet/QtMeetServer/data/qtmeet.db`). Passwords are PBKDF2-SHA256 hashed.
 
 1. Register users A and B, then stop and restart the server.
 2. Sign in as A. On the main page, open **People** (or type in **Search people...**): every registered user is listed; typing `b` filters to B, shown with a grey (offline) dot.

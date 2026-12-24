@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QVariantMap>
 #include <QSslConfiguration>
 
 #include <memory>
@@ -9,6 +10,7 @@
 
 namespace qm {
 
+class ActivityHistory;
 class AuthService;
 class ChannelService;
 class ChatService;
@@ -36,13 +38,18 @@ public:
     bool start();
     void stop();
     bool isRunning() const;
+    QVariantMap activity(int days);
 
     void    setHostedFolder(const QString &absolutePath);
     QString hostedFolder() const;
     bool    httpMediaListening() const;
 
     void setAutoAccept(bool enabled);
+    bool restrictAccount(quint64 user, qint64 until);
+    bool postNews(const QString &message);
     bool resetPassword(quint64 user, const QString &password);
+    void          setMulticastVideo(bool enabled, int ttl);
+    QVariantMap   multicastStats() const;
     void          setTransportMode(TransportMode mode);
     TransportMode transportMode() const;
     void          setDefaultChannelBitrateKbps(int kbps);
@@ -57,6 +64,13 @@ public:
     ChannelService    *channels() const;
     StorageManager    *storage() const;
     const ServerSettings &settings() const;
+    void setPorts(quint16 tcp, quint16 http, quint16 low, quint16 high) {
+        if (m_running) return;
+        m_settings.tcpPort=tcp;
+        m_settings.httpPort=http;
+        m_settings.rtcPortMin=low;
+        m_settings.rtcPortMax=high;
+    }
     void setDatabase(const DatabaseSettings &db) { if (!m_running) m_settings.database = db; }
 
 Q_SIGNALS:
@@ -72,8 +86,10 @@ private:
     QString           databasePath() const;
 
     ServerSettings m_settings;
+    std::unique_ptr<ActivityHistory> m_activity;
     bool           m_running = false;
 
+    QPair<quint64,quint64> m_news;
     std::unique_ptr<StorageManager>    m_storage;
     std::unique_ptr<SessionRegistry>   m_sessions;
     std::unique_ptr<Dispatcher>        m_dispatcher;

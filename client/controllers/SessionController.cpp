@@ -132,7 +132,7 @@ int SessionController::transportMode() const
 
 QString SessionController::transportModeLabel() const
 {
-    return m_transportMode == 1 ? QStringLiteral("Multicast") : QStringLiteral("Direct");
+    return m_transportMode == 1 ? tr("Automatic LAN delivery") : tr("WebRTC");
 }
 
 int SessionController::defaultCallBitrateKbps() const
@@ -384,7 +384,7 @@ void SessionController::onLoginReply(const proto::Envelope &reply)
     const auto &res = reply.login_res();
     if (!res.ok()) {
         switch (res.error()) {
-        case proto::ERR_FORBIDDEN: failLogin(tr("Your account is awaiting administrator approval. Sign in once approved.")); break;
+        case proto::ERR_FORBIDDEN: failLogin(tr("Access is restricted or awaiting approval. Contact your administrator.")); break;
         case proto::ERR_UNAUTHORIZED:
             if (m_usingSaved) forgetLogin();
             failLogin(tr("Incorrect username or password."));

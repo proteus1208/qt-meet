@@ -7,8 +7,8 @@ ComboBox {
     readonly property Theme theme: Theme {}
     implicitWidth: 180
     implicitHeight: 42
-    padding: 12
-    spacing: 8
+    padding: control.theme.gap
+    spacing: control.theme.gapSm
     opacity: enabled ? 1 : 0.6
     HoverHandler { enabled: control.enabled; cursorShape: Qt.PointingHandCursor }
     indicator: Glyph {

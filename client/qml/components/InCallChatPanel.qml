@@ -6,10 +6,12 @@ import "../theme"
 
 Rectangle {
     id: panel
+    required property var sessionCall
+    required property var conversation
     property bool open: false
     property string title
     readonly property Theme theme: Theme {}
-    readonly property real widthHint: open ? Math.min(368, parent.width * 0.39) : 0
+    readonly property real widthHint: open ? Math.min(368, Math.max(310, parent.width * 0.39)) : 0
     anchors.right: parent.right
     anchors.top: parent.top
     anchors.bottom: parent.bottom
@@ -23,7 +25,7 @@ Rectangle {
         anchors.fill: parent
         RowLayout {
             Layout.fillWidth: true
-            Layout.margins: 12
+            Layout.margins: panel.theme.gap
             Label {
                 Layout.fillWidth: true
                 text: panel.title
@@ -35,12 +37,12 @@ Rectangle {
             ActionButton { glyph: "close"; kind: "quiet"; hint: qsTr("Close chat"); onClicked: panel.open = false }
         }
         Label {
-            visible: Call.state === 4
+            visible: panel.sessionCall.state === 4
             text: qsTr("Visible to everyone in this meeting")
             color: panel.theme.textMuted
             font.pixelSize: 13
             Layout.leftMargin: 14
         }
-        ChatThread { id: thread; compact: true; Layout.fillWidth: true; Layout.fillHeight: true }
+        ChatThread { conversation: panel.conversation; id: thread; compact: true; Layout.fillWidth: true; Layout.fillHeight: true }
     }
 }

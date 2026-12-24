@@ -55,7 +55,7 @@ Item {
         width: parent ? parent.width * 0.92 : 0
         height: parent ? parent.height * 0.91 : 0
         modal: true
-        background: Rectangle { color: "#ee0a0e17"; radius: 16 }
+        background: Rectangle { color: "#ee0a0e17"; radius: photo.theme.radius }
         Image {
             anchors.fill: parent
             source: zoom.opened ? picture.source : ""

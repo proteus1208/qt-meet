@@ -6,12 +6,13 @@ import "../theme"
 
 Popup {
     id: panel
+    required property var sessionCall
     objectName: "qualityPanel"
     property bool watching: false
     readonly property Theme theme: Theme {}
-    readonly property var stats: Call.quality
+    readonly property var stats: panel.sessionCall.quality
     readonly property bool busy: stats.valid && (stats.loss >= 3 || stats.jitter >= 35 || stats.delay >= 60)
-    readonly property bool limited: !watching && Call.automaticQuality && stats.target < Call.bandwidthKbps
+    readonly property bool limited: !watching && panel.sessionCall.automaticQuality && stats.target < panel.sessionCall.bandwidthKbps
     readonly property color tone: !stats.valid ? theme.textMuted : busy ? theme.danger
                                   : limited || stats.deviceLimited ? "#ffc783" : theme.success
     readonly property string stateLabel: !stats.valid ? qsTr("Waiting for media")
@@ -28,7 +29,7 @@ Popup {
 
     width: 392
     padding: 20
-    background: Rectangle { color: panel.theme.surface; radius: 16; border.color: panel.theme.border }
+    background: Rectangle { color: panel.theme.surface; radius: panel.theme.radius; border.color: panel.theme.border }
     contentItem: ColumnLayout {
         spacing: 10
         RowLayout {
@@ -46,19 +47,19 @@ Popup {
             }
         }
         RowLayout {
-            spacing: 7
+            spacing: panel.theme.gapSm
             Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 4; color: panel.tone }
             Label { text: panel.stateLabel; color: panel.tone; font.weight: Font.DemiBold }
             Item { Layout.fillWidth: true }
             Label {
                 visible: panel.stats.valid
                 color: panel.theme.textMuted
-                text: panel.stats.outbound ? qsTr("Receiver feedback") : qsTr("Incoming media")
+                text: panel.stats.multicast ? qsTr("Multicast video") : qsTr("WebRTC")
                 font.pixelSize: 12
             }
         }
         RowLayout {
-            spacing: 8
+            spacing: panel.theme.gapSm
             Metric { label: qsTr("Packet loss"); reading: Number(panel.stats.loss).toFixed(1) + "%" }
             Metric { label: qsTr("Jitter"); reading: panel.stats.jitter + " ms" }
             Metric { label: qsTr("Received"); reading: panel.stats.delivered > 0 ? panel.stats.delivered + " kbps" : "—" }
@@ -95,9 +96,9 @@ Popup {
             Toggle {
                 id: automatic
                 objectName: "autoQuality"
-                checked: Call.automaticQuality
+                checked: panel.sessionCall.automaticQuality
                 Accessible.name: qsTr("Automatic quality")
-                onClicked: Call.automaticQuality = checked
+                onClicked: panel.sessionCall.automaticQuality = checked
             }
         }
         Label {
@@ -106,7 +107,7 @@ Popup {
             color: panel.theme.textMuted
             font.pixelSize: 13
             text: panel.watching ? qsTr("The server adjusts this shared stream using viewer feedback.")
-                : Call.automaticQuality ? qsTr("Adjust video to network conditions and the processing speed of both devices.")
+                : panel.sessionCall.automaticQuality ? qsTr("Adjust video to network conditions and the processing speed of both devices.")
                 : qsTr("Keep a fixed video target even when the connection is busy.")
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: panel.theme.border }
@@ -114,19 +115,19 @@ Popup {
             Label {
                 Layout.fillWidth: true
                 font.weight: Font.DemiBold
-                text: panel.watching ? qsTr("Viewer limit") : Call.automaticQuality ? qsTr("Video limit") : qsTr("Video target")
+                text: panel.watching ? qsTr("Viewer limit") : panel.sessionCall.automaticQuality ? qsTr("Video limit") : qsTr("Video target")
             }
-            Label { text: Call.bandwidthKbps + " kbps"; color: panel.theme.accent; font.weight: Font.DemiBold }
+            Label { text: panel.sessionCall.bandwidthKbps + " kbps"; color: panel.theme.accent; font.weight: Font.DemiBold }
         }
         ValueSlider {
             id: limit
             objectName: "videoLimit"
             Layout.fillWidth: true
-            from: Call.bandwidthMinKbps
-            to: Call.bandwidthMaxKbps
-            value: Call.bandwidthKbps
+            from: panel.sessionCall.bandwidthMinKbps
+            to: panel.sessionCall.bandwidthMaxKbps
+            value: panel.sessionCall.bandwidthKbps
             stepSize: 100
-            onMoved: Call.bandwidthKbps = value
+            onMoved: panel.sessionCall.bandwidthKbps = value
             Accessible.name: qsTr("Video bitrate in kilobits per second")
         }
         Label {
@@ -146,7 +147,7 @@ Popup {
         Layout.fillWidth: true
         Layout.preferredWidth: 106
         implicitHeight: 74
-        radius: 10
+        radius: panel.theme.radiusSm
         color: panel.theme.surfaceAlt
         Column {
             anchors.centerIn: parent

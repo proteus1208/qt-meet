@@ -1,6 +1,7 @@
 # FFmpeg (LGPL, shared build). FFMPEG_DIR = install prefix containing include/, lib/, bin/.
 
 FFMPEG_DIR = $$(FFMPEG_DIR)
+win32:exists($$QM_ROOT/vendor/win64/ffmpeg/include): FFMPEG_DIR = $$QM_ROOT/vendor/win64/ffmpeg
 win32:isEmpty(FFMPEG_DIR): FFMPEG_DIR = D:/Apps/FFmpeg_9_Mingw/install_mingw
 
 # Native DirectShow input discovery distinguishes an empty list from a failed scan.

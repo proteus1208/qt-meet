@@ -5,6 +5,7 @@
 # Reject known UCRT install paths. Prefer *-mingw64 / *-qtmingw only.
 
 DATACHANNEL_DIR = $$(DATACHANNEL_DIR)
+win32:exists($$QM_ROOT/vendor/win64/rtc/include): DATACHANNEL_DIR = $$QM_ROOT/vendor/win64/rtc
 
 # Strip accidental UCRT prefixes even if set in the environment.
 win32:!isEmpty(DATACHANNEL_DIR) {
@@ -52,8 +53,20 @@ isEmpty(DATACHANNEL_DIR) {
     }
 }
 
+# Static libSRTP is used for opt-in LAN video groups. A build without this
+# dependency keeps normal per-peer WebRTC and never sends plaintext group media.
+win32:exists($$DATACHANNEL_DIR/lib/libsrtp2.a) {
+    DEFINES += QM_HAVE_GROUP_SRTP
+    !contains(TEMPLATE, lib): LIBS += -lsrtp2 -lcrypto -lws2_32
+}
+unix:packagesExist(libsrtp2) {
+    CONFIG += link_pkgconfig
+    PKGCONFIG += libsrtp2
+    DEFINES += QM_HAVE_GROUP_SRTP
+}
+
 # The TLS control channel also needs OpenSSL in builds without WebRTC.
 win32:!contains(TEMPLATE, lib):!isEmpty(DESTDIR) {
-    QMAKE_POST_LINK += $$quote(cmd /c "if exist C:\\msys64\\mingw64\\bin\\libssl-3-x64.dll copy /y C:\\msys64\\mingw64\\bin\\libssl-3-x64.dll $$shell_quote($$shell_path($$DESTDIR)\\) >nul & exit /b 0") $$escape_expand(\\n\\t)
-    QMAKE_POST_LINK += $$quote(cmd /c "if exist C:\\msys64\\mingw64\\bin\\libcrypto-3-x64.dll copy /y C:\\msys64\\mingw64\\bin\\libcrypto-3-x64.dll $$shell_quote($$shell_path($$DESTDIR)\\) >nul & exit /b 0") $$escape_expand(\\n\\t)
+    QMAKE_POST_LINK += $$quote(cmd /c "if exist $$shell_quote($$shell_path($$QM_ROOT/vendor/win64/rtc/bin/libssl-3-x64.dll)) copy /y $$shell_quote($$shell_path($$QM_ROOT/vendor/win64/rtc/bin/libssl-3-x64.dll)) $$shell_quote($$shell_path($$DESTDIR)\\) >nul & exit /b 0") $$escape_expand(\\n\\t)
+    QMAKE_POST_LINK += $$quote(cmd /c "if exist $$shell_quote($$shell_path($$QM_ROOT/vendor/win64/rtc/bin/libcrypto-3-x64.dll)) copy /y $$shell_quote($$shell_path($$QM_ROOT/vendor/win64/rtc/bin/libcrypto-3-x64.dll)) $$shell_quote($$shell_path($$DESTDIR)\\) >nul & exit /b 0") $$escape_expand(\\n\\t)
 }

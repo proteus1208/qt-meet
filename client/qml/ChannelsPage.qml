@@ -7,7 +7,7 @@ import "components"
 SectionPage {
     id: page
     title: qsTr("Live channels")
-    subtitle: qsTr("Server broadcasts   ·   %1").arg(Session.transportModeLabel)
+    subtitle: qsTr("Server broadcasts")
     symbol: "live"
     emptyTitle: qsTr("No channels available")
     emptyBody: qsTr("Camera and screen broadcasts will appear here when the server publishes them.")
@@ -23,7 +23,7 @@ SectionPage {
         RowLayout {
             anchors.fill: parent
             anchors.margins: 20
-            spacing: 16
+            spacing: page.theme.gapLg
             Glyph { name: "live"; size: 28; color: row.modelData.running ? page.theme.success : page.theme.textDim }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -48,7 +48,7 @@ SectionPage {
                 kind: "primary"
                 glyph: "play"
                 text: row.modelData.running ? qsTr("Watch") : qsTr("Offline")
-                enabled: !Call.joining && row.modelData.running && Call.state === 0
+                enabled: !Call.joining && row.modelData.running
                 onClicked: Call.joinChannel(row.modelData.id)
             }
         }

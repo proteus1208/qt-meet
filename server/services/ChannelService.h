@@ -32,11 +32,14 @@ public:
 
     void handle(const RequestContext &context, const proto::Envelope &envelope) override;
 
+    void startConfigured();
     void setTransportMode(TransportMode mode);
     void setDefaultBitrateKbps(int kbps);
 
     /// Admin APIs (called from AdminController on the GUI thread).
     QVariantList listForAdmin() const;
+    bool saveGroup(const QString &anchor, const SourceSpec &input, const QVariantList &rows,
+                   QString *error);
     QString      addChannel(const QString &name, const SourceSpec &video, const SourceSpec &audio,
                             int bitrateKbps = 0, QString *error = nullptr);
     bool         updateChannel(const QString &channelId, const QString &name, const SourceSpec &video,
@@ -65,6 +68,7 @@ private:
         std::unique_ptr<ChannelPublisher> publisher;
         QSet<UserId> viewers;
         QHash<UserId, int> viewerBandwidthKbps;
+        QHash<UserId, int> audioChoices;
     };
 
     void onList(const RequestContext &context, const proto::Envelope &envelope);
@@ -80,7 +84,7 @@ private:
     void applyChannelBitrateLocked(Channel &channel);
     int  targetBitrateKbpsLocked(const Channel &channel) const;
     void loadStore();
-    void saveStore() const;
+    bool saveStore(QString *error = nullptr) const;
     static UserId makePublisherId(const QString &channelId);
     static QVariantMap sourceToMap(const SourceSpec &spec);
     static SourceSpec  sourceFromMap(const QVariantMap &map);
@@ -93,6 +97,7 @@ private:
     int                         m_defaultBitrateKbps = 1200;
     mutable QMutex              m_mutex;
     QHash<QString, Channel *>   m_channels;
+    QList<Channel *> m_order;
 };
 
 } // namespace qm

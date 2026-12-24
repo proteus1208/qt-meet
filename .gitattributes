@@ -1,0 +1,2 @@
+vendor/win64/** -text
+packaging/art/*.bmp -text

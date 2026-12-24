@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QCapturableWindow>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -28,6 +29,7 @@ class Encoder;
 class NetworkClient;
 class ResourceMonitor;
 class RtcPeer;
+class MulticastVideoReceiver;
 class VideoSender;
 
 /// Aim: the media pipeline of one call / meeting session.
@@ -81,7 +83,10 @@ public:
     void setMicrophone(const SourceSpec &microphone);
     void setSpeakerId(const QString &deviceId);
     void setScreenSharing(bool enabled);
+    void shareWindow(const QCapturableWindow &window);
+    void setScreenMode(BandwidthProfile::ScreenMode mode);
     bool isScreenSharing() const;
+    bool receivingMulticast() const;
 
     SourceSpec camera() const;
     SourceSpec microphone() const;
@@ -94,6 +99,7 @@ public:
 Q_SIGNALS:
     void connectedChanged(bool connected);
     void qualityChanged();
+    void voiceLevel(qm::UserId user, int level, bool local);
     void remoteVideoActive(qm::UserId user, bool active);
     void audioLevel(qm::UserId user, float level);
     void screenSharingChanged(bool sharing);
@@ -102,6 +108,10 @@ Q_SIGNALS:
 private:
     struct RemoteStream;
     QTimer m_mixTimer;
+    QTimer m_levelTimer;
+    QHash<UserId,int> m_levels;
+    int m_localPeak = 0;
+    bool m_localActive = false;
     QTimer m_qualityTimer;
     QElapsedTimer m_reportClock;
     AdaptiveBitrate m_bitrate;
@@ -138,6 +148,10 @@ private:
     SourceSpec                       m_camera;
     SourceSpec                       m_microphone;
     SourceSpec                       m_screen;
+    BandwidthProfile::ScreenMode     m_screenMode = BandwidthProfile::ScreenMode::Balanced;
+    BandwidthProfile targetProfile() const;
+    void onVideoFailure(const QString &message);
+    void updateScreenRate();
     QString                          m_speakerId;
     bool                             m_screenSharing = false;
     bool                             m_wantAudio = false;
@@ -148,7 +162,9 @@ private:
     int                              m_audioTrack = -1;
     int                              m_videoTrack = -1;
     int                              m_videoLowTrack = -1;
-    QHash<int, RemoteStream *>       m_remoteByTrack;
+    std::unique_ptr<MulticastVideoReceiver> m_groupReceiver;
+    QHash<qint64, RemoteStream *>    m_remoteByTrack;
+    QHash<quint32, int>              m_videoTrackForSsrc;
     QHash<quint32, UserId>           m_ssrcToUser;
     QHash<UserId, QPointer<QVideoSink>> m_remoteSinks;
     QPointer<QVideoSink>             m_localPreview;

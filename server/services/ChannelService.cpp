@@ -1,6 +1,7 @@
 #include "ChannelService.h"
 
 #include <QFile>
+#include <QSaveFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -13,6 +14,7 @@
 #include "net/SessionRegistry.h"
 #include "streaming/ChannelPublisher.h"
 #include "streaming/Sfu.h"
+#include "streaming/NetworkFeed.h"
 
 namespace qm {
 
@@ -62,9 +64,15 @@ ChannelService::ChannelService(SessionRegistry *sessions, Sfu *sfu, const QStrin
     , m_storePath(storePath)
 {
     loadStore();
+}
+
+void ChannelService::startConfigured()
+{
+    QMutexLocker guard(&m_mutex);
     for (Channel *channel : m_channels) {
-        if (m_sfu && channel->wantRunning)
-            startLocked(*channel, nullptr);
+        QString error;
+        if (channel->wantRunning && !startLocked(*channel, &error))
+            qCWarning(lcApp) << "Cannot start channel" << channel->name << error;
     }
 }
 
@@ -118,7 +126,7 @@ QVariantList ChannelService::listForAdmin() const
 {
     QMutexLocker locker(&m_mutex);
     QVariantList out;
-    for (const Channel *channel : m_channels) {
+    for (const Channel *channel : m_order) {
         QVariantMap row;
         row.insert(QStringLiteral("id"), channel->id);
         row.insert(QStringLiteral("name"), channel->name);
@@ -146,6 +154,7 @@ QVariantList ChannelService::listForAdmin() const
             row["format"] = source.format;
             row["videoTrack"] = channel->video.options.value("qt_stream","-1").toInt();
             row["audioTrack"] = channel->audio.options.value("qt_stream","-1").toInt();
+            row["audioTracks"] = NetworkFeed::audioTracks(channel->audio);
             row["status"] = channel->publisher ? channel->publisher->inputStatus() : QString();
         }
         row.insert(QStringLiteral("videoLocation"), channel->video.location);
@@ -153,6 +162,143 @@ QVariantList ChannelService::listForAdmin() const
         out.append(row);
     }
     return out;
+}
+
+bool ChannelService::saveGroup(const QString &anchor, const SourceSpec &input,
+                               const QVariantList &rows, QString *error)
+{
+    QMutexLocker guard(&m_mutex);
+    auto reject = [&](const QString &reason) { if (error) *error = reason; return false; };
+    if (input.location.isEmpty() || rows.isEmpty())
+        return reject(tr("Enter an endpoint and add at least one channel."));
+    auto endpoint = [](const Channel *c) -> const SourceSpec & {
+        return c->video.location.isEmpty() ? c->audio : c->video;
+    };
+    auto matches = [&](const Channel *c, const SourceSpec &spec) {
+        const auto &s = endpoint(c);
+        return s.kind == SourceKind::Url && s.location == spec.location && s.format == spec.format;
+    };
+    const auto *first = m_channels.value(anchor);
+    if (!anchor.isEmpty() && (!first || endpoint(first).kind != SourceKind::Url))
+        return reject(tr("The group changed. Close the editor and reopen it."));
+    QHash<QString,Channel *> existing;
+    auto order = m_order;
+    int insertion = int(order.size());
+    for (auto *item : m_order) {
+        if (first && matches(item,endpoint(first))) {
+            insertion = qMin(insertion,int(order.indexOf(item)));
+            existing.insert(item->id,item);
+            order.removeOne(item);
+        } else if (matches(item,input)) {
+            return reject(tr("This endpoint already exists. Use Edit group to add a channel."));
+        }
+    }
+
+    // Stage everything before touching a publisher or writing the JSON file.
+    std::vector<std::unique_ptr<Channel>> staged;
+    QSet<QString> ids;
+    for (const auto &value : rows) {
+        const auto row = value.toMap();
+        const auto id = row["id"].toString();
+        const auto *old = existing.value(id);
+        if (!id.isEmpty() && (!old || ids.contains(id)))
+            return reject(tr("The channel list changed. Reopen the group."));
+        auto c = std::make_unique<Channel>();
+        c->id = old ? id : Ids::uuid();
+        c->publisherId = makePublisherId(c->id);
+        c->wantRunning = old ? old->wantRunning : true;
+        c->name = row["name"].toString().trimmed();
+        c->adminBitrateKbps = clampBitrateKbps(row["bitrateKbps"].toInt());
+        if (c->name.isEmpty()) return reject(tr("Every channel needs a name."));
+        const int video = row.value("videoTrack",-1).toInt();
+        auto track = [&](int key, const QString &label) {
+            auto spec = input;
+            spec.options["qt_stream"] = QString::number(key);
+            spec.displayName = label.isEmpty() ? tr("Track %1").arg(key) : label;
+            return spec;
+        };
+        if (video >= 0) c->video = track(video,row["videoLabel"].toString());
+        QSet<int> seen{video};
+        QVariantList audios;
+        for (const auto &item : row["audioTracks"].toList()) {
+            const auto audio = item.toMap();
+            const int key = audio.value("index",-1).toInt();
+            if (key < 0 || seen.contains(key))
+                return reject(tr("Choose distinct video and audio tracks for %1.").arg(c->name));
+            seen.insert(key);
+            const auto source = track(key,audio["label"].toString());
+            if (audios.isEmpty()) c->audio = source;
+            audios.append(QVariantMap{{"index",key},{"label",source.displayName}});
+        }
+        if (video < 0 && audios.isEmpty())
+            return reject(tr("Choose video or audio for %1.").arg(c->name));
+        if (!audios.isEmpty()) {
+            c->audio.options["qt_audio"] = QString::fromUtf8(
+                QJsonDocument::fromVariant(audios).toJson(QJsonDocument::Compact));
+            if (audios.size() > 1) c->audio.displayName = tr("%1 audio tracks").arg(audios.size());
+        }
+        ids.insert(c->id);
+        order.insert(insertion++,c.get());
+        staged.push_back(std::move(c));
+    }
+
+    const auto previousIds = existing.keys();
+    QList<Channel *> changed;
+    const auto rollback = [&] {
+        for (auto *old : changed)
+            old->publisher->replaceInput(old->video,old->audio);
+        return false;
+    };
+    for (const auto &next : staged) {
+        auto *old = existing.value(next->id);
+        if (old && old->publisher) {
+            if (sourceToMap(old->audio) != sourceToMap(next->audio)
+                || sourceToMap(old->video) != sourceToMap(next->video)) {
+                changed.append(old);
+                if (!old->publisher->replaceInput(next->video,next->audio)) {
+                    if (error) *error = tr("Could not open %1. Check available codecs.").arg(next->name);
+                    return rollback();
+                }
+            }
+        } else if (!old && m_sfu && !startLocked(*next,error)) {
+            return rollback();
+        }
+    }
+    m_order.swap(order);
+    if (!saveStore(error)) {
+        m_order.swap(order);
+        return rollback();
+    }
+    for (auto &next : staged) {
+        auto *c = next.release();
+        if (auto *old = existing.take(c->id)) {
+            c->publisher = std::move(old->publisher);
+            c->viewers = old->viewers;
+            c->viewerBandwidthKbps = old->viewerBandwidthKbps;
+            if (NetworkFeed::audioTracks(old->audio) == NetworkFeed::audioTracks(c->audio))
+                c->audioChoices = old->audioChoices;
+            else if (m_sfu)
+                for (auto user : c->viewers) m_sfu->selectChannelAudio(c->id,user,0);
+            delete old;
+            applyChannelBitrateLocked(*c);
+        }
+        m_channels.insert(c->id,c);
+    }
+    for (auto *old : existing) {
+        m_channels.remove(old->id);
+        stopLocked(*old);
+        if (m_sfu)
+            for (auto user : old->viewers) m_sfu->removeParticipant(old->id,user);
+        broadcastEvent(proto::ChannelEvt::REMOVED,*old);
+        delete old;
+    }
+    // Other groups may shift when this one gains or loses a channel.
+    for (auto *c : m_order)
+        broadcastEvent(previousIds.contains(c->id) || !ids.contains(c->id) ? proto::ChannelEvt::UPDATED
+                                                                : proto::ChannelEvt::ADDED,*c);
+    guard.unlock();
+    Q_EMIT channelsChanged();
+    return true;
 }
 
 QString ChannelService::addChannel(const QString &name, const SourceSpec &video,
@@ -182,12 +328,13 @@ QString ChannelService::addChannel(const QString &name, const SourceSpec &video,
     {
         QMutexLocker locker(&m_mutex);
         m_channels.insert(channel->id, channel);
-        if (m_sfu && !startLocked(*channel, error)) {
+        m_order.append(channel);
+        if ((m_sfu && !startLocked(*channel, error)) || !saveStore(error)) {
             m_channels.remove(channel->id);
+            m_order.removeLast();
             delete channel;
             return {};
         }
-        saveStore();
     }
 
     broadcastEvent(proto::ChannelEvt::ADDED, *channel);
@@ -222,22 +369,29 @@ bool ChannelService::updateChannel(const QString &channelId, const QString &name
             return false;
         }
         const bool wasRunning = channel->publisher && channel->publisher->isRunning();
+        const auto oldName = channel->name;
+        const auto oldVideo = channel->video;
+        const auto oldAudio = channel->audio;
+        const int oldBitrate = channel->adminBitrateKbps;
+        const bool restart = wasRunning && (sourceToMap(video) != sourceToMap(oldVideo)
+                                            || sourceToMap(audio) != sourceToMap(oldAudio));
         channel->name = trimmed;
         channel->video = video;
         channel->audio = audio;
         channel->adminBitrateKbps = bitrateKbps > 0 ? clampBitrateKbps(bitrateKbps) : 0;
-        if (wasRunning) {
-            stopLocked(*channel);
-            if (!startLocked(*channel, error)) {
-                channel->wantRunning = false;
-                saveStore();
-                return false;
+        if (restart) stopLocked(*channel);
+        if ((restart && !startLocked(*channel, error)) || !saveStore(error)) {
+            channel->name = oldName;
+            channel->video = oldVideo;
+            channel->audio = oldAudio;
+            channel->adminBitrateKbps = oldBitrate;
+            if (restart) {
+                stopLocked(*channel);
+                startLocked(*channel, nullptr);
             }
-            channel->wantRunning = true;
-        } else {
-            applyChannelBitrateLocked(*channel);
+            return false;
         }
-        saveStore();
+        if (!restart) applyChannelBitrateLocked(*channel);
     }
 
     broadcastEvent(proto::ChannelEvt::UPDATED, *channel);
@@ -257,12 +411,18 @@ bool ChannelService::removeChannel(const QString &channelId, QString *error)
                 *error = QStringLiteral("Unknown channel");
             return false;
         }
+        const auto position = m_order.indexOf(channel);
+        m_order.removeAt(position);
+        if (!saveStore(error)) {
+            m_order.insert(position,channel);
+            m_channels.insert(channelId,channel);
+            return false;
+        }
         const QSet<UserId> viewers = channel->viewers;
         stopLocked(*channel);
         removedInfo = toInfo(*channel);
         removedInfo.set_running(false);
         delete channel;
-        saveStore();
 
         if (m_sfu) {
             for (UserId viewer : viewers)
@@ -290,10 +450,14 @@ bool ChannelService::startChannel(const QString &channelId, QString *error)
             *error = QStringLiteral("Unknown channel");
         return false;
     }
+    if (!startLocked(*channel, error)) return false;
+    const bool wanted = channel->wantRunning;
     channel->wantRunning = true;
-    if (!startLocked(*channel, error))
+    if (!saveStore(error)) {
+        channel->wantRunning = wanted;
+        if (!wanted) stopLocked(*channel);
         return false;
-    saveStore();
+    }
     locker.unlock();
     broadcastEvent(proto::ChannelEvt::UPDATED, *channel);
     Q_EMIT channelsChanged();
@@ -309,9 +473,13 @@ bool ChannelService::stopChannel(const QString &channelId, QString *error)
             *error = QStringLiteral("Unknown channel");
         return false;
     }
+    const bool wanted = channel->wantRunning;
     channel->wantRunning = false;
+    if (!saveStore(error)) {
+        channel->wantRunning = wanted;
+        return false;
+    }
     stopLocked(*channel);
-    saveStore();
     locker.unlock();
     broadcastEvent(proto::ChannelEvt::UPDATED, *channel);
     Q_EMIT channelsChanged();
@@ -327,9 +495,13 @@ bool ChannelService::setChannelBitrateKbps(const QString &channelId, int kbps, Q
             *error = QStringLiteral("Unknown channel");
         return false;
     }
+    const int previous = channel->adminBitrateKbps;
     channel->adminBitrateKbps = clampBitrateKbps(kbps);
+    if (!saveStore(error)) {
+        channel->adminBitrateKbps = previous;
+        return false;
+    }
     applyChannelBitrateLocked(*channel);
-    saveStore();
     // Intentionally skip channelsChanged — admin UI updates the slider locally
     // without rebuilding the list mid-drag.
     return true;
@@ -354,7 +526,7 @@ void ChannelService::onList(const RequestContext &context, const proto::Envelope
     proto::Envelope reply = EnvelopeFactory::reply(envelope);
     auto *out = reply.mutable_channel_list_res();
     QMutexLocker locker(&m_mutex);
-    for (const Channel *channel : m_channels)
+    for (const Channel *channel : m_order)
         *out->add_channels() = toInfo(*channel);
     m_sessions->sendToConn(context.conn, reply);
 }
@@ -382,6 +554,7 @@ void ChannelService::onJoin(const RequestContext &context, const proto::Envelope
             return;
         }
         channel->viewers.insert(context.user);
+        channel->audioChoices.remove(context.user);
         if (bw > 0)
             channel->viewerBandwidthKbps.insert(context.user, bw);
         applyChannelBitrateLocked(*channel);
@@ -390,6 +563,7 @@ void ChannelService::onJoin(const RequestContext &context, const proto::Envelope
         if (m_sfu) {
             m_sfu->openRoom(channelId);
             m_sfu->addParticipant(channelId, context.user);
+            m_sfu->selectChannelAudio(channelId,context.user,0);
         }
 
         auto *joined = reply.mutable_channel_joined();
@@ -397,6 +571,8 @@ void ChannelService::onJoin(const RequestContext &context, const proto::Envelope
         joined->set_name(channel->name.toStdString());
         joined->set_session_id(channelId.toStdString());
         joined->set_publisher_id(channel->publisherId);
+        for (const auto &track : NetworkFeed::audioTracks(channel->audio))
+            joined->add_audio_choices(track.toMap()["label"].toString().toStdString());
         if (m_sfu) {
             for (const proto::TrackInfo &track : m_sfu->tracksOf(channelId, channel->publisherId))
                 *joined->add_tracks() = track;
@@ -419,14 +595,19 @@ void ChannelService::onBandwidth(const RequestContext &context, const proto::Env
     const auto &req = envelope.channel_bandwidth();
     const QString channelId = QString::fromStdString(req.channel_id()).trimmed();
     const int bw = clampBitrateKbps(int(req.bandwidth_kbps()));
-    if (channelId.isEmpty() || bw <= 0)
+    if (channelId.isEmpty() || (!req.audio_choice() && bw <= 0))
         return;
 
     QMutexLocker locker(&m_mutex);
     Channel *channel = m_channels.value(channelId);
     if (!channel || !channel->viewers.contains(context.user))
         return;
-    channel->viewerBandwidthKbps.insert(context.user, bw);
+    if (bw > 0) channel->viewerBandwidthKbps.insert(context.user, bw);
+    if (req.audio_choice() && req.audio_choice() <= NetworkFeed::audioTracks(channel->audio).size()) {
+        const int choice = int(req.audio_choice()) - 1;
+        channel->audioChoices.insert(context.user,choice);
+        if (m_sfu) m_sfu->selectChannelAudio(channelId,context.user,choice);
+    }
     applyChannelBitrateLocked(*channel);
 }
 
@@ -438,6 +619,7 @@ void ChannelService::leaveViewer(const QString &channelId, UserId user)
         if (!channel || !channel->viewers.remove(user))
             return;
         channel->viewerBandwidthKbps.remove(user);
+        channel->audioChoices.remove(user);
         applyChannelBitrateLocked(*channel);
     }
     if (m_sfu)
@@ -459,6 +641,9 @@ proto::ChannelInfo ChannelService::toInfo(const Channel &channel) const
 {
     proto::ChannelInfo info;
     info.set_id(channel.id.toStdString());
+    info.set_position(m_order.indexOf(&channel) + 1);
+    for (const auto &track : NetworkFeed::audioTracks(channel.audio))
+        info.add_audio_choices(track.toMap()["label"].toString().toStdString());
     info.set_name(channel.name.toStdString());
     const bool running = channel.publisher && channel.publisher->isRunning();
     info.set_running(running);
@@ -494,13 +679,13 @@ bool ChannelService::startLocked(Channel &channel, QString *error)
             [this](const QString &message) {
                 qCWarning(lcApp) << "ChannelPublisher:" << message;
             });
+    channel.publisher->setAudienceActive(m_transportMode == TransportMode::Direct || !channel.viewers.isEmpty());
     if (!channel.publisher->start()) {
         if (error)
             *error = QStringLiteral("Cannot start capture for this channel");
         channel.publisher.reset();
         return false;
     }
-    channel.publisher->setAudienceActive(m_transportMode == TransportMode::Direct || !channel.viewers.isEmpty());
     return true;
 }
 
@@ -513,9 +698,14 @@ void ChannelService::applyChannelBitrateLocked(Channel &channel)
     auto *publisher = channel.publisher.get();
     const int cap = targetBitrateKbpsLocked(channel) * 1000;
     const bool active = m_transportMode == TransportMode::Direct || !channel.viewers.isEmpty();
-    QMetaObject::invokeMethod(publisher, [publisher, cap, active] {
-        publisher->setAudienceActive(active);
+    QSet<int> choices;
+    for (auto viewer : channel.viewers) choices.insert(channel.audioChoices.value(viewer,0));
+    if (choices.isEmpty()) choices.insert(0);
+    QMetaObject::invokeMethod(publisher, [publisher, cap, active, choices] {
+        if (!active) publisher->setAudienceActive(false);
+        publisher->setAudioChoices(choices);
         publisher->setVideoBitrate(cap);
+        if (active) publisher->setAudienceActive(true);
     }, Qt::QueuedConnection);
 }
 
@@ -570,13 +760,14 @@ void ChannelService::loadStore()
         }
         channel->publisherId = makePublisherId(channel->id);
         m_channels.insert(channel->id, channel);
+        m_order.append(channel);
     }
 }
 
-void ChannelService::saveStore() const
+bool ChannelService::saveStore(QString *error) const
 {
     QJsonArray array;
-    for (const Channel *channel : m_channels) {
+    for (const Channel *channel : m_order) {
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), channel->id);
         obj.insert(QStringLiteral("name"), channel->name);
@@ -589,12 +780,14 @@ void ChannelService::saveStore() const
                    QJsonObject::fromVariantMap(sourceToMap(channel->audio)));
         array.append(obj);
     }
-    QFile file(m_storePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QSaveFile file(m_storePath);
+    const auto data = QJsonDocument(array).toJson(QJsonDocument::Indented);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+        if (error) *error = tr("Cannot save channels. %1").arg(file.errorString());
         qCWarning(lcApp) << "Cannot write channel store" << m_storePath;
-        return;
+        return false;
     }
-    file.write(QJsonDocument(array).toJson(QJsonDocument::Indented));
+    return true;
 }
 
 UserId ChannelService::makePublisherId(const QString &channelId)

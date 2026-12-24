@@ -4,6 +4,7 @@
 #include <QPointer>
 #include <QThread>
 #include <QVideoSink>
+#include <QCapturableWindow>
 
 #include "MediaTypes.h"
 
@@ -29,6 +30,9 @@ public:
     /// Hot-swap the live video device (camera ↔ screen) without touching audio.
     /// If \a enableVideo is set, video capture is turned on before (re)start.
     bool reopenVideo(const SourceSpec &video, bool enableVideo = false);
+    bool reopenWindow(const QCapturableWindow &window, int fps);
+    bool capturingWindow() const { return bool(m_window); }
+    void setWindowFrameRate(int fps);
     /// Hot-swap the live microphone.
     bool reopenAudio(const SourceSpec &audio);
 
@@ -45,6 +49,7 @@ Q_SIGNALS:
     void videoFrame(const qm::FrameRef &frame);
     void audioFrame(const qm::FrameRef &frame);
     void errorOccurred(const QString &message);
+    void videoFailed(const QString &message);
 
 private:
     void stopVideo();
@@ -53,6 +58,8 @@ private:
     void startAudio();
     void joinThread(QThread *&thread, CaptureWorker *&worker, const char *label);
 
+    struct WindowStream;
+    std::unique_ptr<WindowStream> m_window;
     SourceSpec           m_videoSpec;
     SourceSpec           m_audioSpec;
     QThread             *m_videoThread = nullptr;

@@ -3,6 +3,7 @@ include(../config/libs.pri)
 
 TEMPLATE = app
 TARGET   = QtMeetServer
+win32: LIBS += -liphlpapi
 win32: RC_ICONS = $$PWD/AppIcon.ico
 DESTDIR  = $$QM_BIN_DIR
 QT      += core gui widgets network sql concurrent quick qml multimedia quickcontrols2
@@ -22,6 +23,10 @@ INCLUDEPATH += $$PWD
 
 HEADERS += \
     ServerApp.h \
+    ../client/core/SoftwareVideo.h \
+    admin/ChannelPreview.h \
+    admin/ActivityHistory.h \
+    admin/NetworkHistory.h \
     admin/AdminController.h \
     dispatch/Dispatcher.h \
     dispatch/IHandler.h \
@@ -41,15 +46,21 @@ HEADERS += \
     services/ChannelService.h \
     services/MeetingService.h \
     services/UserService.h \
+    storage/ChatSpaces.h \
     storage/StorageManager.h \
     storage/StorageTypes.h
 
 SOURCES += \
     main.cpp \
     ServerApp.cpp \
+    ../client/core/SoftwareVideo.cpp \
+    admin/ChannelPreview.cpp \
+    admin/ActivityHistory.cpp \
+    admin/NetworkHistory.cpp \
     admin/AdminController.cpp \
     dispatch/Dispatcher.cpp \
     streaming/HttpMediaServer.cpp \
+    streaming/BotApi.cpp \
     streaming/Sfu.cpp \
     streaming/NetworkFeed.cpp \
     streaming/ChannelPublisher.cpp \
@@ -64,6 +75,7 @@ SOURCES += \
     services/ChannelService.cpp \
     services/MeetingService.cpp \
     services/UserService.cpp \
+    storage/ChatSpaces.cpp \
     storage/StorageManager.cpp
 
 RESOURCES += server.qrc

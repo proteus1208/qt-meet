@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractItemModel>
+#include <QCapturableWindow>
 #include <QList>
 #include <QObject>
 #include <QStringList>
@@ -9,6 +10,7 @@
 #include <QVideoSink>
 
 #include "common/Ids.h"
+#include "core/DesktopShare.h"
 #include "media/MediaTypes.h"
 #include "messages.pb.h"
 
@@ -25,19 +27,26 @@ class SessionController;
 class CallController : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(bool joining MEMBER m_joining NOTIFY joiningChanged)
+    Q_PROPERTY(bool joining READ joining NOTIFY joiningChanged)
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
     Q_PROPERTY(QAbstractItemModel *participants READ participants CONSTANT)
     Q_PROPERTY(QString meetingCode READ meetingCode NOTIFY meetingChanged)
     Q_PROPERTY(QString meetingTitle READ meetingTitle NOTIFY meetingChanged)
     Q_PROPERTY(qint64 meetingConversationId READ meetingConversationId NOTIFY meetingChanged)
+    Q_PROPERTY(QStringList channelAudioChoices MEMBER m_channelAudioChoices NOTIFY channelChanged)
+    Q_PROPERTY(int channelAudioIndex MEMBER m_channelAudioIndex NOTIFY channelChanged)
     Q_PROPERTY(QString channelName READ channelName NOTIFY channelChanged)
     Q_PROPERTY(QVariantList channels READ channels NOTIFY channelsChanged)
     Q_PROPERTY(QString peerName READ peerName NOTIFY stateChanged)
     Q_PROPERTY(qint64 peerId READ peerId NOTIFY stateChanged)
+    Q_PROPERTY(int localLevel MEMBER m_localLevel NOTIFY localLevelChanged)
     Q_PROPERTY(bool micEnabled READ micEnabled WRITE setMicEnabled NOTIFY micEnabledChanged)
+    Q_PROPERTY(bool videoCall READ videoCall NOTIFY stateChanged)
     Q_PROPERTY(bool cameraEnabled READ cameraEnabled WRITE setCameraEnabled NOTIFY cameraEnabledChanged)
     Q_PROPERTY(bool speakerEnabled READ speakerEnabled WRITE setSpeakerEnabled NOTIFY speakerEnabledChanged)
+    Q_PROPERTY(qm::DesktopShare *desktopShare READ desktopShare CONSTANT)
+    Q_PROPERTY(int shareMode READ shareMode WRITE setShareMode NOTIFY shareModeChanged)
+    Q_PROPERTY(QString shareTarget READ shareTarget NOTIFY screenSharingChanged)
     Q_PROPERTY(bool screenSharing READ screenSharing WRITE setScreenSharing NOTIFY screenSharingChanged)
     Q_PROPERTY(qreal micVolume READ micVolume WRITE setMicVolume NOTIFY micVolumeChanged)
     Q_PROPERTY(qreal speakerVolume READ speakerVolume WRITE setSpeakerVolume NOTIFY speakerVolumeChanged)
@@ -82,12 +91,21 @@ public:
     void                setSpeakerEnabled(bool enabled);
     bool                screenSharing() const;
     void                setScreenSharing(bool enabled);
+    int shareMode() const { return m_shareMode; }
+    void setShareMode(int mode);
+    QString shareTarget() const { return m_shareTarget; }
+    Q_INVOKABLE QStringList listShareWindows();
+    Q_INVOKABLE QCapturableWindow shareWindowAt(int source) const;
+    DesktopShare *desktopShare() { return &m_desktop; }
+    Q_INVOKABLE void startSharing(int source);
+    Q_INVOKABLE void startDesktopSharing(const QString &type, int index);
     qreal               micVolume() const;
     void                setMicVolume(qreal volume);
     qreal               speakerVolume() const;
     void                setSpeakerVolume(qreal volume);
 
     QStringList videoDevices() const;
+    bool        videoCall() const { return m_video; }
     bool        hasMicrophone() const;
     QStringList microphoneDevices() const;
     QStringList speakerDevices() const;
@@ -109,6 +127,7 @@ public:
     int     bandwidthIndex() const;
     void    setBandwidthIndex(int index);
 
+    bool joining() const;
     Q_INVOKABLE void refreshDevices();
     Q_INVOKABLE void callUser(qint64 userId, const QString &displayName, bool video);
     Q_INVOKABLE void acceptCall();
@@ -122,6 +141,7 @@ public:
     Q_INVOKABLE void refreshChannels();
     Q_INVOKABLE void joinChannel(const QString &channelId);
     Q_INVOKABLE void leaveChannel();
+    Q_INVOKABLE void selectChannelAudio(int index);
     Q_INVOKABLE void setChannelBandwidth(int bandwidthKbps);
 
     Q_INVOKABLE void attachVideoSink(qint64 userId, QVideoSink *sink);
@@ -129,16 +149,19 @@ public:
     Q_INVOKABLE void attachLocalPreview(QVideoSink *sink);
 
 Q_SIGNALS:
+    void windowRequested(QObject *session);
     void stateChanged();
     void joiningChanged();
     void meetingJoinFailed(const QString &code);
     void meetingChanged();
     void channelChanged();
     void channelsChanged();
+    void localLevelChanged();
     void micEnabledChanged();
     void cameraEnabledChanged();
     void speakerEnabledChanged();
     void screenSharingChanged();
+    void shareModeChanged();
     void micVolumeChanged();
     void speakerVolumeChanged();
     void devicesChanged();
@@ -150,6 +173,9 @@ Q_SIGNALS:
     void errorOccurred(const QString &message);
 
 private:
+    CallController *createSession();
+    CallController *m_owner = nullptr;
+    bool m_creating = false;
     void onEvent(const proto::Envelope &envelope);
     void onCallInvite(const proto::CallInvite &invite);
     void onCallAnswer(const proto::CallAnswer &answer);
@@ -184,19 +210,27 @@ private:
     QString            m_meetingTitle;
     ConversationId     m_meetingConversationId = 0;
     QString            m_channelName;
+    QStringList        m_channelAudioChoices;
+    int                m_channelAudioIndex = 0;
     QVariantList       m_channels;
     UserId             m_channelPublisher = 0;
     QString            m_peerName;
     UserId             m_peer = 0;
     bool               m_video = true;
+    int                m_localLevel = 0;
     bool               m_micEnabled = true;
     bool               m_cameraEnabled = true;
     bool               m_speakerEnabled = true;
     bool               m_screenSharing = false;
+    int                m_shareMode = 0;
+    QString            m_shareTarget;
+    QList<QCapturableWindow> m_shareWindows;
+    DesktopShare m_desktop;
     qreal              m_micVolume = 1.0;
     qreal              m_speakerVolume = 1.0;
     QList<SourceSpec>  m_videoSources;   // cameras + optional screen capture
     QList<SourceSpec>  m_microphones;
+    int                m_loopbackStart = 0;
     QStringList        m_speakerIds;
     QStringList        m_speakerNames;
     int                m_videoIndex = 0;

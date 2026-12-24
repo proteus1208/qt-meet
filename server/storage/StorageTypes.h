@@ -1,4 +1,5 @@
 #pragma once
+#include <QMap>
 
 #include <QByteArray>
 #include <QList>
@@ -17,11 +18,13 @@ struct UserRecord
     QByteArray salt;
     qint64     createdMs = 0;
     bool       approved = true;
+    QString    service;
+    qint64     restrictedUntil = 0;
 };
 
 struct ConversationRecord
 {
-    enum class Kind { Direct, Meeting };
+    enum class Kind { Direct, Meeting, Group, Channel };
 
     ConversationId id = 0;
     Kind           kind = Kind::Direct;
@@ -40,6 +43,9 @@ struct MessageRecord
     qint64         timestampMs = 0;
     MessageId      replyTo = 0;
     QString        replyPreview;
+    QString        fromName;
+    QString        spaceTitle;
+    QMap<UserId, QString> reactions, reactionNames;
     bool           pinned = false;
     bool           deleted = false;
     bool           seen = false;
@@ -52,6 +58,8 @@ struct RecentChatRecord
     ConversationId conversation;
     QString preview;
     qint64 timestampMs;
+    int unread = 0;
+    MessageId lastId = 0;
 };
 
 struct FileRecord

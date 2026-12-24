@@ -34,8 +34,7 @@ enum MediaKind {
 }
 
 // How the server delivers live media on the LAN.
-// DIRECT    = unicast SFU relay to each viewer / participant
-// MULTICAST = shared feed optimized for many viewers (one encode, SFU fan-out)
+// Login hint only. Per-session delivery is negotiated with group_video.
 enum TransportMode {
   TRANSPORT_DIRECT    = 0;
   TRANSPORT_MULTICAST = 1;
@@ -66,6 +65,7 @@ message LoginReq {
 message RecentChat {
   UserInfo peer = 1;
   ChatEvt last_message = 2;
+  uint32 unread = 3;
 }
 
 message LoginRes {
@@ -133,17 +133,90 @@ message ChatEvt {
   string reply_preview = 11;
   bool pinned = 12;
   bool deleted = 13;
+  map<uint64, string> reactions = 15;
   bool seen = 14; // opened by at least one other member
+  map<uint64, string> reaction_names = 17;
+  string space_title = 16; // nonempty for persistent groups and chat channels
+}
+
+message PersonalRequest {
+  enum Action { LIST = 0; BIRTHDAY = 1; BLOCK = 2; UNBLOCK = 3; CLEAR = 4; DELETE_CHAT = 5; }
+  Action action = 1;
+  uint64 peer = 2;
+  bool both = 3;
+  string birthday = 4; // optional month and day, never sent to peers
+}
+
+message PersonalState {
+  string birthday = 1;
+  repeated uint64 birthdays_today = 2;
+  repeated uint64 blocked = 3;
+  message Cutoff { uint64 conversation = 1; uint64 through = 2; bool removed = 3; }
+  repeated Cutoff cleared = 4;
 }
 
 message ChatAction {
-  enum Kind { UNKNOWN = 0; TYPING = 1; STOP_TYPING = 2; READ = 3; PIN = 4; UNPIN = 5; DELETE_MESSAGE = 6; }
+  enum Kind { UNKNOWN = 0; TYPING = 1; STOP_TYPING = 2; READ = 3; PIN = 4; UNPIN = 5; DELETE_MESSAGE = 6; REACT = 7; }
   Kind kind = 1;
   uint64 conversation_id = 2;
   uint64 message_id = 3;
   uint64 actor_id = 4;
   string actor_name = 5;
+  string reaction = 6;
 }
+
+// These are chat conversations, independent of IPTV channels and meetings.
+message SpaceRequest {
+  enum Action {
+    LIST = 0; CREATE = 1; APPLY = 2; CANCEL = 3; APPROVE = 4; REJECT = 5;
+    GRANT = 6; REVOKE = 7; REMOVE = 8; LEAVE = 9; RENAME = 10;
+    TRANSFER = 11; ARCHIVE = 12; RESTORE = 13;
+    DELETE_SPACE = 14; STEP_DOWN = 15; STAY = 16; PHOTO = 17;
+  }
+  Action action = 1;
+  uint64 id = 2;
+  string title = 3;
+  bool channel = 4;
+  uint64 target = 5;
+  bytes photo = 6;
+}
+
+message SpacePerson {
+  uint64 id = 1;
+  string name = 2;
+  string username = 3;
+  bool writer = 4;
+  bool bot = 5;
+}
+
+message ChatSpace {
+  uint64 id = 1;
+  string title = 2;
+  bool channel = 3;
+  uint64 owner = 4;
+  string owner_name = 5;
+  bool member = 6;
+  bool pending = 7;
+  bool writable = 8;
+  bool archived = 9;
+  uint32 count = 10;
+  // Only the owner and local server administration get the roster.
+  repeated SpacePerson members = 11;
+  repeated SpacePerson applicants = 12;
+  string preview = 13;
+  int64 last_ms = 14;
+  uint32 unread = 15;
+  bool news = 16;
+  bool departing = 17;
+  string picture = 18;
+}
+
+message SpaceList {
+  repeated ChatSpace spaces = 1;
+  uint64 created = 2;
+  string error = 3;
+}
+message SpacesChanged {}
 
 message ChatHistoryReq {
   uint64 conversation_id   = 1;
@@ -245,6 +318,15 @@ message ReceptionReport {
   uint32 decode_limit_kbps = 10; // Receiver processing limit, 0 when unconstrained.
 }
 
+// Sent only by the server to authenticated room members over the TLS channel.
+// An empty message withdraws a previous offer. Never persist or log the key.
+message GroupVideo {
+  uint32 address = 1;       // IPv4 host order, organization-local scope
+  uint32 ssrc = 2;          // server's outer SRTP stream
+  bytes master_key = 3;     // libSRTP key plus salt for this membership epoch
+  uint32 ignore_ssrc = 4;   // the recipient's own inner video stream
+}
+
 // The session may be a direct call, a meeting or a live channel.
 message RtcSignal {
   string session_id = 1;
@@ -252,6 +334,8 @@ message RtcSignal {
     SessionDescription sdp       = 2;
     IceCandidate       candidate = 3;
     ReceptionReport    reception = 4;
+    GroupVideo         group_video = 5;
+    bytes              group_receipt = 6; // echo a recent multicast probe via TLS
   }
 }
 
@@ -349,6 +433,8 @@ message ChannelInfo {
   string audio_label   = 7;
   uint32 viewer_count  = 8;  // current visitors watching
   uint32 bitrate_kbps  = 9;  // current / configured channel bitrate
+  uint32 position      = 10; // one-based display order
+  repeated string audio_choices = 11;
 }
 
 message ChannelListReq {}
@@ -368,6 +454,7 @@ message ChannelJoined {
   string               session_id   = 3;  // SFU room id (== channel_id)
   uint64               publisher_id = 4;  // synthetic SFU publisher
   repeated TrackInfo   tracks       = 5;
+  repeated string      audio_choices = 6;
 }
 
 message ChannelLeave {
@@ -377,6 +464,7 @@ message ChannelLeave {
 message ChannelBandwidth {
   string channel_id     = 1;
   uint32 bandwidth_kbps = 2;
+  uint32 audio_choice   = 3; // one-based, zero leaves the selection unchanged
 }
 
 message ChannelEvt {
@@ -409,6 +497,11 @@ message Envelope {
     ChatHistoryReq chat_history_req = 32;
     ChatHistoryRes chat_history_res = 33;
     ChatAction chat_action = 34;
+    SpaceRequest space_request = 35;
+    SpaceList space_list = 36;
+    SpacesChanged spaces_changed = 37;
+    PersonalRequest personal_request = 38;
+    PersonalState personal_state = 39;
 
     FileOffer      file_offer       = 40;
     FileAccept     file_accept      = 41;

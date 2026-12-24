@@ -1,8 +1,12 @@
 #include "LocalStore.h"
+#include <QJsonDocument>
 #include "PdfPreview.h"
 #include "common/Ids.h"
 
 #include <QBuffer>
+#include <QVideoSink>
+#include <QVideoFrame>
+#include <QTimer>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFutureWatcher>
@@ -21,6 +25,8 @@ QString digest(const QString &key)
     return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+QUrl savePreview(const QImage &image, const QString &path);
+
 QUrl render(const QByteArray &data, const QString &path, bool pdf)
 {
     QImage image;
@@ -38,6 +44,11 @@ QUrl render(const QByteArray &data, const QString &path, bool pdf)
             reader.setScaledSize(size.scaled(1440, 1440, Qt::KeepAspectRatio));
         image = reader.read();
     }
+    return savePreview(image,path);
+}
+
+QUrl savePreview(const QImage &image, const QString &path)
+{
     QSaveFile output(path);
     if (image.isNull() || !output.open(QIODevice::WriteOnly) || !image.save(&output, "PNG")
         || !output.commit()) return {};
@@ -61,6 +72,11 @@ void LocalStore::close()
 {
     ++m_epoch;
     m_pending.clear();
+    m_posters.clear();
+    if (m_decoder) {
+        m_decoder->deleteLater();
+        m_decoder = nullptr;
+    }
     for (auto *reply : m_http.findChildren<QNetworkReply *>())
         if (reply->isRunning()) reply->abort();
     m_drafts.clear();
@@ -91,8 +107,47 @@ void LocalStore::open(const QString &server, quint64 user)
     if (!m_db.open()) return;
     QSqlQuery q(m_db);
     q.exec("PRAGMA journal_mode=WAL");
+    q.exec("CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value BLOB NOT NULL)");
     q.exec("CREATE TABLE IF NOT EXISTS shared (conversation INTEGER, message INTEGER, kind TEXT,"
            " value TEXT, name TEXT, bytes INTEGER, PRIMARY KEY(conversation,kind,message,value))");
+}
+
+QVariantMap LocalStore::preferences(const QString &key) const
+{
+    if (!m_db.isOpen()) return {};
+    QSqlQuery q(m_db);
+    q.prepare("SELECT value FROM preferences WHERE key=?");
+    q.addBindValue(key);
+    if (!q.exec() || !q.next()) return {};
+    return QJsonDocument::fromJson(q.value(0).toByteArray()).toVariant().toMap();
+}
+
+bool LocalStore::savePreferences(const QString &key, const QVariantMap &data)
+{
+    if (!m_db.isOpen()) return false;
+    QSqlQuery q(m_db);
+    q.prepare("INSERT OR REPLACE INTO preferences(key,value) VALUES(?,?)");
+    q.addBindValue(key);
+    q.addBindValue(QJsonDocument::fromVariant(data).toJson(QJsonDocument::Compact));
+    return q.exec();
+}
+
+void LocalStore::clearShared(quint64 conversation, quint64 through)
+{
+    if (!m_db.isOpen()) return;
+    QSqlQuery q(m_db);
+    q.prepare("DELETE FROM shared WHERE conversation=? AND message<=?");
+    q.addBindValue(qint64(conversation));
+    q.addBindValue(qint64(through));
+    if (q.exec() && q.numRowsAffected()) Q_EMIT indexChanged();
+}
+
+QUrl LocalStore::voiceDraft()
+{
+    if (!m_staging || !m_staging->isValid()) return {};
+    auto url=QUrl::fromLocalFile(m_staging->filePath("Voice-"+Ids::uuid().left(12)+".m4a"));
+    m_drafts.insert(url);
+    return url;
 }
 
 void LocalStore::index(const QList<proto::ChatEvt> &messages)
@@ -167,6 +222,55 @@ bool LocalStore::isDraft(const QUrl &url) const { return m_drafts.contains(url);
 void LocalStore::discard(const QUrl &url)
 {
     if (m_drafts.remove(url)) QFile::remove(url.toLocalFile());
+}
+
+QUrl LocalStore::videoPoster(const QString &key, const QUrl &source)
+{
+    if (m_root.isEmpty() || source.isEmpty() || key.isEmpty()) return {};
+    const auto path = m_root + "/previews/" + digest("video/" + key) + ".png";
+    if (QFileInfo::exists(path)) return QUrl::fromLocalFile(path);
+    if (m_pending.contains(key)) return {};
+    // Favor the current viewport if the user scrolls faster than the decoder.
+    if (m_posters.size() >= 8) m_pending.remove(m_posters.dequeue().key);
+    m_pending.insert(key);
+    m_posters.enqueue({key,source,path});
+    nextPoster();
+    return {};
+}
+
+void LocalStore::nextPoster()
+{
+    if (m_decoder || m_posters.isEmpty()) return;
+    const auto task = m_posters.dequeue();
+    auto *player = m_decoder = new QMediaPlayer(this);
+    auto *sink = new QVideoSink(player);
+    player->setVideoSink(sink); // No audio output while producing covers.
+    auto finish = [this,player,task,epoch=m_epoch](const QVideoFrame &frame) {
+        if (epoch != m_epoch || player != m_decoder) return;
+        m_decoder = nullptr;
+        player->stop();
+        player->deleteLater();
+        auto *job = new QFutureWatcher<QUrl>(this);
+        connect(job,&QFutureWatcherBase::finished,this,[this,job,epoch,key=task.key] {
+            job->deleteLater();
+            if (epoch != m_epoch) return;
+            m_pending.remove(key);
+            Q_EMIT previewReady(key,job->result());
+            nextPoster();
+        });
+        const auto image = frame.toImage();
+        job->setFuture(QtConcurrent::run([path=task.path,image] {
+            if (image.isNull()) return QUrl{};
+            return savePreview(image.scaled(512,384,Qt::KeepAspectRatio,Qt::SmoothTransformation),path);
+        }));
+    };
+    connect(sink,&QVideoSink::videoFrameChanged,player,[finish](const QVideoFrame &frame) {
+        if (frame.isValid()) finish(frame);
+    },Qt::QueuedConnection);
+    connect(player,&QMediaPlayer::errorOccurred,player,[finish] { finish({}); },Qt::QueuedConnection);
+    QTimer::singleShot(8000,player,[finish] { finish({}); });
+    player->setSource(task.source);
+    player->play();
 }
 
 QUrl LocalStore::preview(const QString &key, const QUrl &source, bool pdf)

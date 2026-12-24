@@ -1,4 +1,5 @@
 #include "SessionRegistry.h"
+#include <QDateTime>
 
 #include "NetWorker.h"
 #include "common/Logger.h"
@@ -119,6 +120,24 @@ QList<UserId> SessionRegistry::onlineUsers() const
 {
     QReadLocker locker(&m_lock);
     return m_userConns.uniqueKeys();
+}
+
+// Aggregate per second so memory stays bounded even during large transfers.
+int SessionRegistry::activity(UserId user, bool record)
+{
+    QWriteLocker lock(&m_lock);
+    if (!record && !m_requests.contains(user)) return 0;
+    auto &buckets = m_requests[user];
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    while (!buckets.isEmpty() && buckets.first().first <= now-60) buckets.removeFirst();
+    if (record) {
+        if (buckets.isEmpty() || buckets.last().first!=now) buckets.append({now,0});
+        ++buckets.last().second;
+    }
+    int total = 0;
+    for (const auto &b : buckets) total += b.second;
+    if (!total) m_requests.remove(user);
+    return total;
 }
 
 void SessionRegistry::disconnectUser(UserId user)

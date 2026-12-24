@@ -9,6 +9,10 @@ import "components"
 
 ApplicationWindow {
     id: window
+    readonly property bool nativeCaption: Qt.platform.os === "windows" && !!Qt.ExpandedClientAreaHint
+    flags: Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
+           | (nativeCaption ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : 0)
+    header: DesktopHeader { host: window; admin: true; visible: window.nativeCaption }
     width: 1120
     height: 740
     minimumWidth: 960
@@ -16,6 +20,69 @@ ApplicationWindow {
     visible: true
     title: qsTr("QtMeet Server")
     DatabaseDialog { id: databaseDialog }
+    ActivityDialog { id: activityDialog }
+    Dialog {
+        id: portsDialog
+        objectName: "portsDialog"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        title: qsTr("Server ports")
+        padding: 22
+        width: 416
+        background: Rectangle { radius: window.theme.radius; color: window.theme.surface; border.color: window.theme.border }
+        onOpened: {
+            const values = Admin.ports()
+            for (let i=0; i<4; ++i) portFields.itemAt(i).editor.text = String(values[i])
+            portError.text = ""
+        }
+        contentItem: ColumnLayout {
+            spacing: window.theme.gap
+            Repeater {
+                id: portFields
+                model: [qsTr("Signaling · TCP"), qsTr("Media · HTTP"), qsTr("First media port · UDP"), qsTr("Last media port · UDP")]
+                delegate: RowLayout {
+                    required property string modelData
+                    property alias editor: field
+                    Layout.fillWidth: true
+                    Label { text: parent.modelData; color: window.theme.text; Layout.fillWidth: true }
+                    Field {
+                        id: field
+                        Layout.preferredWidth: 115
+                        enabled: !Admin.running
+                        validator: IntValidator { bottom: 1; top: 65535 }
+                        Accessible.name: parent.modelData
+                    }
+                }
+            }
+            Label {
+                id: portError
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                visible: text.length > 0
+                color: window.theme.danger
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: window.theme.textMuted
+                text: Admin.running ? qsTr("Stop the service to edit these ports.") :
+                    qsTr("Changes apply on the next start. Clients connect using the signaling port.")
+            }
+            RowLayout {
+                Item { Layout.fillWidth: true }
+                ActionButton { text: qsTr("Close"); kind: "quiet"; onClicked: portsDialog.close() }
+                ActionButton {
+                    text: qsTr("Save ports")
+                    enabled: !Admin.running
+                    onClicked: {
+                        const val = i => Number(portFields.itemAt(i).editor.text)
+                        portError.text = Admin.configurePorts(val(0),val(1),val(2),val(3))
+                        if (!portError.text) portsDialog.close()
+                    }
+                }
+            }
+        }
+    }
     color: theme.bg
 
     readonly property Theme theme: Theme {}
@@ -38,12 +105,12 @@ ApplicationWindow {
         anchors.centerIn: parent
         modal: true
         width: 404
-        padding: 24
+        padding: window.theme.inset
         property var userId
         property string account
         onClosed: { password.clear(); confirmPassword.clear() }
         onOpened: password.forceActiveFocus()
-        background: Rectangle { radius: 16; color: window.theme.surface; border.color: window.theme.border }
+        background: Rectangle { radius: window.theme.radius; color: window.theme.surface; border.color: window.theme.border }
         contentItem: ColumnLayout {
             spacing: 14
             Label { text: qsTr("Reset password"); font.pixelSize: 22; font.bold: true }
@@ -119,7 +186,7 @@ ApplicationWindow {
 
         // ── Sidebar ──────────────────────────────────────────────────
         Rectangle {
-            Layout.preferredWidth: 220
+            Layout.preferredWidth: 208
             Layout.fillHeight: true
             color: window.theme.surface
             border.color: window.theme.border
@@ -127,8 +194,8 @@ ApplicationWindow {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 16
-                spacing: 8
+                anchors.margins: window.theme.gapLg
+                spacing: window.theme.gapSm
 
                 Brand { Layout.margins: 9 }
                 Label {
@@ -168,7 +235,7 @@ ApplicationWindow {
                 Item { Layout.preferredHeight: 8 }
 
                 Repeater {
-                    model: [qsTr("Service"), qsTr("Library"), qsTr("Channels"), qsTr("Users"), qsTr("Settings")]
+                    model: [qsTr("Service"), qsTr("Library"), qsTr("Channels"), qsTr("Users"), qsTr("Settings"), qsTr("Automations")]
                     ActionButton {
                         required property string modelData
                         required property int index
@@ -177,7 +244,7 @@ ApplicationWindow {
                         alignLeft: true
                         kind: window.currentPage === index ? "selected" : "quiet"
                         text: modelData
-                        glyph: ["server", "folder", "live", "people", "settings"][index]
+                        glyph: ["server", "folder", "live", "people", "settings", "bolt"][index]
                         onClicked: {
                             window.currentPage = index
                             if (index === 2)
@@ -214,7 +281,7 @@ ApplicationWindow {
 
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 78
+                Layout.preferredHeight: 59
                 color: window.theme.bg
                 Label {
                     anchors.left: parent.left
@@ -225,7 +292,7 @@ ApplicationWindow {
                             qsTr("Library"),
                             qsTr("Live channels"),
                             qsTr("Users"),
-                            qsTr("Settings")
+                            qsTr("Settings"), qsTr("Automations")
                           ][window.currentPage]
                     color: window.theme.text
                     font.pixelSize: 26
@@ -243,34 +310,54 @@ ApplicationWindow {
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.margins: 24
+                Layout.margins: window.theme.gapLg
                 currentIndex: window.currentPage
 
                 // Service
                 ColumnLayout {
-                    spacing: 22
+                    spacing: 12
                     Item {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.min(266, window.height * 0.30)
+                        Layout.preferredHeight: Math.min(196, Math.max(144, window.height * 0.22))
                         clip: true
-                        Image {
-                            anchors.fill: parent
-                            source: "theme/Dusk.svg"
-                            fillMode: Image.PreserveAspectCrop
-                        }
                         Rectangle {
                             anchors.fill: parent
+                            radius: 16
+                            border.color: "#215374"
                             gradient: Gradient {
                                 orientation: Gradient.Horizontal
-                                GradientStop { position: 0; color: "#f0111226" }
-                                GradientStop { position: 1; color: "transparent" }
+                                GradientStop { position: 0; color: "#071b34" }
+                                GradientStop { position: 1; color: "#073450" }
+                            }
+                            Canvas {
+                                anchors.fill: parent
+                                anchors.margins: 4
+                                onPaint: {
+                                    const c=getContext("2d")
+                                    c.clearRect(0,0,width,height)
+                                    const brush=c.createLinearGradient(width*.27,0,width,0)
+                                    brush.addColorStop(0,"#0000b8ff")
+                                    brush.addColorStop(.72,"#16e6ef")
+                                    brush.addColorStop(1,"#0385ba")
+                                    c.strokeStyle=brush
+                                    for (let i=0;i<19;i++) {
+                                        c.lineWidth = i===0 ? 2.3 : 0.8
+                                        c.globalAlpha = i===0 ? 1 : .59-i*.023
+                                        c.beginPath()
+                                        c.moveTo(width*.24,height*.85)
+                                        c.bezierCurveTo(width*.49,height*(-.28+i*.043),width*.51,height*(1.71-i*.06),width*.71,height*(.36+i*.017))
+                                        c.bezierCurveTo(width*.84,height*(-.38+i*.047),width*.84,height*(.72-i*.03),width*.995,height*(.32+i*.012))
+                                        c.stroke()
+                                    }
+                                }
                             }
                         }
                         Column {
                             x: 30
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 14
+                            spacing: 10
                             Label {
+                                color: "white"
                                 text: Admin.running ? qsTr("Server is running") : qsTr("Server is stopped")
                                 font.pixelSize: 28
                                 font.weight: Font.DemiBold
@@ -290,20 +377,21 @@ ApplicationWindow {
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 16
+                        spacing: window.theme.gapLg
                         Repeater {
                             model: [qsTr("Connections"), qsTr("Channels"), qsTr("Registered users")]
                             Rectangle {
                                 required property string modelData
                                 required property int index
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 114
+                                Layout.preferredHeight: window.height < 690 ? 78 : 92
                                 radius: window.theme.radius
                                 color: window.theme.surface
+                                border.color: window.theme.border
                                 Column {
-                                    x: 20
+                                    x: 74
                                     anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 9
+                                    spacing: 4
                                     Label { text: modelData; color: window.theme.textMuted }
                                     Label {
                                         text: Admin.running ? [Admin.connectionCount, Admin.channels.length,
@@ -312,19 +400,30 @@ ApplicationWindow {
                                         font.weight: Font.DemiBold
                                     }
                                 }
-                                Glyph {
-                                    x: parent.width - 46
-                                    y: 23
-                                    name: ["server", "live", "people"][index]
-                                    color: window.theme.accent
+                                Rectangle {
+                                    x: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 44; height: 44; radius: 12
+                                    color: window.theme.accentSoft
+                                    Glyph {
+                                        anchors.centerIn: parent
+                                        name: ["server", "live", "people"][index]
+                                        color: window.theme.accent
+                                        size: 24
+                                    }
                                 }
                             }
                         }
                     }
+                    NetworkChart {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.minimumHeight: 124
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.margins: 6
-                        spacing: 16
+                        spacing: window.theme.gapLg
                         Glyph { name: "folder"; color: window.theme.textMuted; size: 24 }
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -337,14 +436,14 @@ ApplicationWindow {
                                 color: window.theme.textMuted
                             }
                         }
+                        ActionButton { objectName: "openActivity"; text: qsTr("Server activity"); kind: "selected"; onClicked: activityDialog.open() }
                         ActionButton { text: qsTr("Choose folder"); onClicked: folderDialog.open() }
                     }
-                    Item { Layout.fillHeight: true }
                 }
 
                 // 1 — Library
                 ColumnLayout {
-                    spacing: 16
+                    spacing: window.theme.gapLg
 
                     Label {
                         Layout.fillWidth: true
@@ -365,7 +464,7 @@ ApplicationWindow {
                         ColumnLayout {
                             anchors.fill: parent
                             anchors.margins: 18
-                            spacing: 12
+                            spacing: window.theme.gap
 
                             Label {
                                 text: qsTr("Hosted folder")
@@ -387,7 +486,7 @@ ApplicationWindow {
                                     border.width: 1
                                     Label {
                                         anchors.fill: parent
-                                        anchors.margins: 12
+                                        anchors.margins: window.theme.gap
                                         verticalAlignment: Text.AlignVCenter
                                         elide: Text.ElideMiddle
                                         text: Admin.hostedFolder.length
@@ -415,15 +514,15 @@ ApplicationWindow {
 
                 // 2 — Channels
                 ColumnLayout {
-                    spacing: 16
+                    spacing: window.theme.gapLg
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 12
+                        spacing: window.theme.gap
                         Label {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
-                            text: qsTr("Live IPTV channels. Preview status at a glance — create or edit in the dialog.")
+                            text: qsTr("Group video and audio tracks from a single network input.")
                             color: window.theme.textMuted
                             font.pixelSize: 13
                         }
@@ -432,11 +531,17 @@ ApplicationWindow {
                             onClicked: Admin.refreshChannels()
                         }
                         ActionButton {
+                            objectName: "addFeedGroup"
+                            text: qsTr("Add endpoint")
+                            glyph: "live"
+                            onClicked: channelEditor.openCreate(true)
+                        }
+                        ActionButton {
                             objectName: "addChannel"
                             text: qsTr("Add channel")
                             kind: "primary"
                             glyph: "plus"
-                            onClicked: channelEditor.openCreate()
+                            onClicked: channelEditor.openCreate(false)
                         }
                     }
 
@@ -444,7 +549,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
-                        spacing: 12
+                        spacing: window.theme.gap
                         model: Admin.channels
 
                         delegate: Rectangle {
@@ -463,13 +568,13 @@ ApplicationWindow {
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.top: parent.top
-                                anchors.margins: 16
+                                anchors.margins: window.theme.gapLg
                                 spacing: 10
 
                                 // Title row — channel name as hero
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 12
+                                    spacing: window.theme.gap
                                     Label {
                                         Layout.fillWidth: true
                                         text: chDelegate.modelData.name || qsTr("Channel")
@@ -541,7 +646,7 @@ ApplicationWindow {
                                 }
 
                                 RowLayout {
-                                    spacing: 8
+                                    spacing: window.theme.gapSm
                                     ActionButton {
                                         text: chDelegate.modelData.running ? qsTr("Stop") : qsTr("Start")
                                         enabled: Admin.running
@@ -553,7 +658,7 @@ ApplicationWindow {
                                         }
                                     }
                                     ActionButton {
-                                        text: qsTr("Edit")
+                                        text: chDelegate.modelData.url ? qsTr("Edit group") : qsTr("Edit")
                                         onClicked: channelEditor.openEdit(chDelegate.modelData)
                                     }
                                     Item { Layout.fillWidth: true }
@@ -579,7 +684,7 @@ ApplicationWindow {
 
                 // 3 — Users
                 ColumnLayout {
-                    spacing: 12
+                    spacing: window.theme.gap
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -598,17 +703,31 @@ ApplicationWindow {
                         }
                     }
 
-                    Field {
-                        id: userSearch
-                        glyph: "search"
+                    RowLayout {
                         Layout.fillWidth: true
-                        placeholderText: qsTr("Search by name or username…")
-                        color: window.theme.text
-                        background: Rectangle {
-                            radius: window.theme.radiusSm
-                            color: window.theme.surfaceAlt
-                            border.color: window.theme.border
-                            border.width: 1
+                        Field {
+                            id: userSearch
+                            glyph: "search"
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Search by name or username…")
+                            color: window.theme.text
+                            background: Rectangle {
+                                radius: window.theme.radiusSm
+                                color: window.theme.surfaceAlt
+                                border.color: window.theme.border
+                                border.width: 1
+                            }
+                        }
+                        ActionButton {
+                            text: qsTr("Post news"); glyph: "announce"; enabled: Admin.running
+                            onClicked: newsDialog.open()
+                        }
+                        ActionButton {
+                            objectName: "adminSpaces"
+                            text: qsTr("Groups & channels")
+                            glyph: "chat"
+                            enabled: Admin.running
+                            onClicked: spaces.showDirectory(0)
                         }
                     }
 
@@ -639,7 +758,7 @@ ApplicationWindow {
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.margins: 10
-                                spacing: 12
+                                spacing: window.theme.gap
                                 Rectangle {
                                     Layout.preferredWidth: 36
                                     Layout.preferredHeight: 36
@@ -676,6 +795,7 @@ ApplicationWindow {
                                         font.pixelSize: 11
                                     }
                                 }
+                                AccountAccess { account: userDelegate.modelData }
                                 Rectangle {
                                     visible: !!userDelegate.modelData.approved
                                     Layout.preferredHeight: 22
@@ -736,6 +856,11 @@ ApplicationWindow {
                             Toggle { text: qsTr("Dark theme"); checked: Shell.darkMode; onToggled: Shell.darkMode = checked }
                             Item { Layout.fillWidth: true }
                             ActionButton {
+                                objectName: "openPorts"
+                                text: qsTr("Server ports")
+                                onClicked: portsDialog.open()
+                            }
+                            ActionButton {
                                 objectName: "openDatabase"
                                 glyph: "server"
                                 text: qsTr("Database settings")
@@ -746,7 +871,7 @@ ApplicationWindow {
                         Label {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
-                            text: qsTr("Delivery and default bitrates. Saved automatically and sent to clients on login.")
+                            text: qsTr("Streaming changes apply immediately. Stop the service to change its ports or database.")
                             color: window.theme.textMuted
                             font.pixelSize: 13
                         }
@@ -768,7 +893,7 @@ ApplicationWindow {
                                 spacing: 14
 
                                 Label {
-                                    text: qsTr("Delivery mode")
+                                    text: qsTr("Channel processing")
                                     color: window.theme.text
                                     font.pixelSize: 14
                                     font.bold: true
@@ -776,7 +901,7 @@ ApplicationWindow {
                                 ChoiceBox {
                                     Layout.fillWidth: true
                                     objectName: "deliveryMode"
-                                    Accessible.name: qsTr("Delivery mode")
+                                    Accessible.name: qsTr("Channel processing")
                                     model: Admin.transportModeLabels
                                     currentIndex: Admin.transportMode
                                     onActivated: index => Admin.transportMode = index
@@ -785,12 +910,88 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     text: Admin.transportMode === 1
-                                          ? qsTr("Pause channel processing with no viewers. Each viewer receives a separate WebRTC stream.")
-                                          : qsTr("Keep channels active. Each viewer receives a separate WebRTC stream.")
+                                          ? qsTr("Pause channel processing when there are no viewers.")
+                                          : qsTr("Keep channels active even when there are no viewers.")
                                     color: window.theme.textMuted
                                     font.pixelSize: 12
                                 }
 
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: multicastBox.implicitHeight + 28
+                                    color: window.theme.surfaceAlt
+                                    radius: window.theme.radiusSm
+                                    ColumnLayout {
+                                        id: multicastBox
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 14
+                                        spacing: 8
+                                        readonly property var stats: Admin.multicastStats
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: qsTr("Multicast video on this LAN")
+                                                color: window.theme.text
+                                                font.pixelSize: 15
+                                                font.weight: Font.DemiBold
+                                            }
+                                            Toggle {
+                                                objectName: "multicastVideo"
+                                                Accessible.name: qsTr("Enable multicast video")
+                                                enabled: Admin.multicastSupported || checked
+                                                checked: Admin.multicastVideo
+                                                onToggled: Admin.multicastVideo = checked
+                                            }
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            font.pixelSize: 13
+                                            color: window.theme.textMuted
+                                            text: !Admin.multicastSupported ? qsTr("Encrypted multicast is unavailable in this build.")
+                                                : Admin.multicastVideo
+                                                ? qsTr("Share one encrypted video stream between confirmed receivers in meetings and live channels. Other viewers, voice and direct calls use WebRTC.")
+                                                : qsTr("Use separate WebRTC streams. Enable multicast if your switches and routers support it.")
+                                        }
+                                        RowLayout {
+                                            visible: Admin.multicastVideo
+                                            Layout.fillWidth: true
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 3
+                                                Label { text: qsTr("Hop limit (TTL)"); color: window.theme.text; font.weight: Font.DemiBold }
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: qsTr("Use 1 within a subnet. Routed subnets need multicast routing and a higher limit.")
+                                                    wrapMode: Text.Wrap
+                                                    color: window.theme.textMuted
+                                                    font.pixelSize: 12
+                                                }
+                                            }
+                                            SpinBox {
+                                                objectName: "multicastTtl"
+                                                Accessible.name: qsTr("Multicast hop limit")
+                                                from: 1; to: 32
+                                                value: Admin.multicastTtl
+                                                onValueModified: Admin.multicastTtl = value
+                                            }
+                                        }
+                                        Label {
+                                            visible: Admin.multicastVideo && Admin.running
+                                            Layout.fillWidth: true
+                                            font.pixelSize: 12
+                                            font.weight: Font.DemiBold
+                                            wrapMode: Text.Wrap
+                                            color: multicastBox.stats.error ? window.theme.danger : window.theme.accent
+                                            text: multicastBox.stats.error || qsTr("%1 of %2 receivers confirmed  ·  %3 groups  ·  %4 duplicate sends saved")
+                                                .arg(multicastBox.stats.ready || 0).arg(multicastBox.stats.offered || 0)
+                                                .arg(multicastBox.stats.groups || 0).arg(multicastBox.stats.saved || 0)
+                                        }
+                                    }
+                                }
                                 Label {
                                     Layout.topMargin: 8
                                     text: qsTr("Default channel bitrate")
@@ -889,275 +1090,58 @@ ApplicationWindow {
 
                     }
                 }
+                Automations {}
             }
         }
     }
-
     Dialog {
-        id: channelEditor
-        objectName: "channelEditor"
-        property string editId: ""
-        readonly property bool network: sourceType.currentIndex === 1
-        readonly property var formats: ["", "mpegts", "sdp", "mov", "flv", "hls"]
-        property var videos: []
-        property var audios: []
-        property bool analyzing: false
-        function clearTracks() {
-            videos = []
-            audios = []
-            feedStatus.text = qsTr("Analyze the feed to choose tracks.")
-        }
-        Connections {
-            target: Admin
-            function onFeedAnalyzed(location, format, info) {
-                channelEditor.analyzing = false
-                if (location !== address.text || format !== channelEditor.formats[demux.currentIndex]) return
-                const tracks = info.tracks || []
-                const chosenVideo = channelEditor.videos[videoBox.currentIndex - 1]
-                const chosenAudio = channelEditor.audios[audioBox.currentIndex - 1]
-                channelEditor.videos = tracks.filter(t => t.video && t.supported)
-                channelEditor.audios = tracks.filter(t => !t.video && t.supported)
-                videoBox.currentIndex = Math.max(chosenVideo ? 0 : Math.min(1, channelEditor.videos.length),
-                    channelEditor.videos.findIndex(t => chosenVideo && t.index === chosenVideo.index) + 1)
-                audioBox.currentIndex = Math.max(chosenAudio ? 0 : Math.min(1, channelEditor.audios.length),
-                    channelEditor.audios.findIndex(t => chosenAudio && t.index === chosenAudio.index) + 1)
-                feedStatus.text = info.error || qsTr("%1 · %2 video · %3 audio · %4 unsupported")
-                    .arg(info.format).arg(channelEditor.videos.length).arg(channelEditor.audios.length)
-                    .arg(tracks.filter(t => !t.supported).length)
-            }
-        }
-        property bool isEdit: editId.length > 0
-
+        id: newsDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
+        width: Math.min(parent.width - 60,560)
         modal: true
-        focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        title: isEdit ? qsTr("Edit channel") : qsTr("Create channel")
-        width: Math.min(558, window.width - 48)
-        padding: 20
-
-        background: Rectangle {
-            radius: window.theme.radius
-            color: window.theme.surface
-            border.color: window.theme.border
-            border.width: 1
-        }
-
-        Overlay.modal: Rectangle {
-            color: "#99000000"
-        }
-
-        function openCreate() {
-            editId = ""
-            sourceType.currentIndex = 0
-            address.clear()
-            demux.currentIndex = 0
-            clearTracks()
-            nameField.text = ""
-            Admin.refreshSources()
-            videoBox.currentIndex = 0
-            audioBox.currentIndex = 0
-            bitrateSlider.value = Admin.defaultChannelBitrateKbps
-            open()
-            nameField.forceActiveFocus()
-        }
-
-        function openEdit(row) {
-            editId = row.id || ""
-            nameField.text = row.name || ""
-            sourceType.currentIndex = row.url ? 1 : 0
-            if (row.url) {
-                address.text = row.url
-                demux.currentIndex = Math.max(0, formats.indexOf(row.format))
-                videos = row.videoTrack >= 0 ? [{index: row.videoTrack, label: row.videoLabel}] : []
-                audios = row.audioTrack >= 0 ? [{index: row.audioTrack, label: row.audioLabel}] : []
-                videoBox.currentIndex = videos.length
-                audioBox.currentIndex = audios.length
-                feedStatus.text = qsTr("Saved tracks. Analyze to refresh.")
-            } else {
-                Admin.refreshSources()
-                videoBox.currentIndex = Admin.videoSourceIndexForLocation(row.videoLocation || "")
-                audioBox.currentIndex = Admin.audioSourceIndexForLocation(row.audioLocation || "")
-            }
-            bitrateSlider.value = row.bitrateKbps || Admin.defaultChannelBitrateKbps
-            open()
-            nameField.forceActiveFocus()
-        }
-
-        function save() {
-            const name = nameField.text.trim()
-            if (name.length === 0)
-                return
-            if (network) {
-                const v = videos[videoBox.currentIndex - 1]
-                const a = audios[audioBox.currentIndex - 1]
-                if (Admin.saveFeed(editId, name, address.text, formats[demux.currentIndex],
-                                   v ? v.index : -1, a ? a.index : -1, Math.round(bitrateSlider.value))) close()
-                return
-            }
-            const ok = isEdit
-                       ? Admin.updateChannel(editId, name, videoBox.currentIndex,
-                                             audioBox.currentIndex, Math.round(bitrateSlider.value))
-                       : Admin.addChannel(name, videoBox.currentIndex, audioBox.currentIndex,
-                                          Math.round(bitrateSlider.value))
-            if (ok)
-                close()
-        }
-
+        title: qsTr("Post to Admin news")
         contentItem: ColumnLayout {
-            spacing: window.theme.gapSm
-            ChoiceBox {
-                id: sourceType
-                objectName: "sourceType"
+            spacing: 14
+            Label { text: qsTr("All approved users will receive this announcement."); color: window.theme.textMuted }
+            ScrollView {
                 Layout.fillWidth: true
-                model: [qsTr("Camera, screen or microphone"), qsTr("Network stream")]
-                onActivated: {
-                    if (currentIndex === 0 && !Admin.videoSourceLabels.length) Admin.refreshSources()
-                    videoBox.currentIndex = 0
-                    audioBox.currentIndex = 0
+                Layout.preferredHeight: 160
+                TextArea {
+                    id: newsText
+                    placeholderText: qsTr("Write an announcement…")
+                    wrapMode: TextEdit.Wrap
+                    selectByMouse: true
+                    color: window.theme.text
                 }
-            }
-            Field {
-                id: address
-                objectName: "feedUrl"
-                Layout.fillWidth: true
-                visible: channelEditor.network
-                placeholderText: qsTr("udp://239.1.1.1:5000, RTSP, HTTP or .sdp path")
-                onTextEdited: channelEditor.clearTracks()
             }
             RowLayout {
-                visible: channelEditor.network
-                Layout.fillWidth: true
-                ChoiceBox {
-                    id: demux
-                    Layout.fillWidth: true
-                    model: [qsTr("Auto detect"), "MPEG-TS", "SDP / RTP", "MP4 / ISO BMFF", "FLV", "HLS"]
-                    onActivated: channelEditor.clearTracks()
-                }
-                ActionButton {
-                    objectName: "analyzeFeed"
-                    enabled: !!address.text.trim() && !channelEditor.analyzing
-                    text: channelEditor.analyzing ? qsTr("Analyzing…") : qsTr("Analyze")
-                    glyph: "search"
-                    onClicked: {
-                        channelEditor.analyzing = true
-                        Admin.analyzeFeed(address.text, channelEditor.formats[demux.currentIndex])
-                    }
-                }
-            }
-            Label {
-                id: feedStatus
-                Layout.fillWidth: true
-                visible: channelEditor.network
-                textFormat: Text.PlainText
-                color: window.theme.textMuted
-                wrapMode: Text.Wrap
-                font.pixelSize: 12
-            }
-            Label {
-                visible: !channelEditor.network
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                text: Admin.audioSourceLabels.length < 2 && Admin.videoSourceLabels.length < 2
-                    ? qsTr("No capture sources found. Connect a device and refresh the list.")
-                    : Admin.audioSourceLabels.length < 2
-                    ? qsTr("No audio inputs found. You can create a video-only channel.")
-                    : Admin.videoSourceLabels.length < 2
-                    ? qsTr("No video inputs found. You can create an audio-only channel.")
-                    : qsTr("Choose a video source, an audio source, or both.")
-                color: window.theme.textMuted
-                font.pixelSize: 12
-            }
-
-            Field {
-                id: nameField
-                Layout.fillWidth: true
-                placeholderText: qsTr("Channel name")
-                color: window.theme.text
-                background: Rectangle {
-                    radius: window.theme.radiusSm
-                    color: window.theme.surfaceAlt
-                    border.color: window.theme.border
-                    border.width: 1
-                }
-            }
-
-            Label {
-                text: qsTr("Video source")
-                color: window.theme.textMuted
-                font.pixelSize: 11
-            }
-            ChoiceBox {
-                id: videoBox
-                Accessible.name: qsTr("Video source")
-                enabled: count > 1
-                Layout.fillWidth: true
-                model: channelEditor.network ? [qsTr("No video")].concat(channelEditor.videos.map(t => t.label)) : Admin.videoSourceLabels
-            }
-
-            Label {
-                text: channelEditor.network ? qsTr("Audio track") : qsTr("Audio source (mic or system output)")
-                color: window.theme.textMuted
-                font.pixelSize: 11
-            }
-            ChoiceBox {
-                id: audioBox
-                Accessible.name: qsTr("Audio source")
-                enabled: count > 1
-                Layout.fillWidth: true
-                model: channelEditor.network ? [qsTr("No audio")].concat(channelEditor.audios.map(t => t.label)) : Admin.audioSourceLabels
-            }
-
-            Label {
-                text: qsTr("Bitrate: %1 kbps").arg(Math.round(bitrateSlider.value))
-                color: window.theme.textMuted
-                font.pixelSize: 11
-            }
-            ValueSlider {
-                id: bitrateSlider
-                Accessible.name: qsTr("Channel bitrate")
-                Layout.fillWidth: true
-                from: 200
-                to: 4000
-                stepSize: 50
-                value: Admin.defaultChannelBitrateKbps
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                ActionButton {
-                    objectName: "refreshDevices"
-                    visible: !channelEditor.network
-                    text: qsTr("Refresh devices")
-                    onClicked: {
-                        Admin.refreshSources()
-                    }
-                }
                 Item { Layout.fillWidth: true }
+                ActionButton { text: qsTr("Cancel"); onClicked: newsDialog.close() }
                 ActionButton {
-                    text: qsTr("Cancel")
-                    onClicked: channelEditor.close()
-                }
-                ActionButton {
-                    text: channelEditor.isEdit ? qsTr("Save") : qsTr("Create")
-                    enabled: !channelEditor.analyzing && nameField.text.trim().length > 0
-                             && (videoBox.currentIndex > 0 || audioBox.currentIndex > 0)
-                    onClicked: channelEditor.save()
+                    text: qsTr("Publish"); kind: "primary"
+                    enabled: !!newsText.text.trim() && newsText.length<=8192 && Admin.running
+                    onClicked: if (Admin.postNews(newsText.text)) { newsText.clear(); newsDialog.close() }
                 }
             }
         }
     }
+    SpaceDirectory {
+        id: spaces
+        controller: Admin
+        admin: true
+        Connections { target: Admin; function onRunningChanged() { if (!Admin.running) spaces.close() } }
+    }
+    ChannelEditor { id: channelEditor }
 
     Rectangle {
         id: toast
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.margins: 24
+        anchors.margins: window.theme.inset
         width: Math.min(toastLabel.implicitWidth + 72, parent.width - 48)
         height: 48
-        radius: 10
+        radius: window.theme.radiusSm
         color: window.theme.dangerSoft
         border.color: window.theme.danger
         border.width: 1

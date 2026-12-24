@@ -21,7 +21,6 @@ bool AppConfig::load(const QString &path)
             const QStringList candidates = {
                 appDir + QStringLiteral("/certs/server.crt"),
                 appDir + QStringLiteral("/../server/certs/server.crt"),
-                QStringLiteral("D:/New folder/server/certs/server.crt"),
             };
             for (const QString &crt : candidates) {
                 if (QFileInfo::exists(crt)) {
@@ -38,7 +37,6 @@ bool AppConfig::load(const QString &path)
             const QStringList candidates = {
                 appDir + QStringLiteral("/certs/ca.crt"),
                 appDir + QStringLiteral("/../server/certs/ca.crt"),
-                QStringLiteral("D:/New folder/server/certs/ca.crt"),
             };
             for (const QString &ca : candidates) {
                 if (QFileInfo::exists(ca)) {
@@ -64,6 +62,8 @@ bool AppConfig::load(const QString &path)
     m_server.keyFile = s.value(QStringLiteral("keyFile")).toString();
     m_server.netThreads = s.value(QStringLiteral("netThreads"), 0).toInt();
     m_server.handlerThreads = s.value(QStringLiteral("handlerThreads"), 0).toInt();
+    m_server.multicastVideo = s.value("multicastVideo", false).toBool();
+    m_server.multicastTtl = qBound(1,s.value("multicastTtl",1).toInt(),32);
     m_server.transportMode =
         s.value(QStringLiteral("transportMode"), 0).toInt() == 1 ? TransportMode::Multicast
                                                                  : TransportMode::Direct;
@@ -122,6 +122,8 @@ bool AppConfig::save(const QString &path) const
     s.setValue(QStringLiteral("keyFile"), m_server.keyFile);
     s.setValue(QStringLiteral("netThreads"), m_server.netThreads);
     s.setValue(QStringLiteral("handlerThreads"), m_server.handlerThreads);
+    s.setValue("multicastVideo",m_server.multicastVideo);
+    s.setValue("multicastTtl",qBound(1,m_server.multicastTtl,32));
     s.setValue(QStringLiteral("transportMode"),
                m_server.transportMode == TransportMode::Multicast ? 1 : 0);
     s.setValue(QStringLiteral("defaultChannelBitrateKbps"), m_server.defaultChannelBitrateKbps);

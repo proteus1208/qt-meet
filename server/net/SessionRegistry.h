@@ -23,6 +23,7 @@ public:
     explicit SessionRegistry(QObject *parent = nullptr);
     ~SessionRegistry() override;
 
+    int activity(UserId user, bool record = false);
     void registerConnection(ConnId conn, NetWorker *worker);
     void unregisterConnection(ConnId conn);
 
@@ -48,6 +49,7 @@ Q_SIGNALS:
     void userOffline(qm::UserId user);
 
 private:
+    QHash<UserId,QList<QPair<qint64,int>>> m_requests;
     mutable QReadWriteLock      m_lock;
     QHash<ConnId, NetWorker *>  m_workers;
     QHash<ConnId, UserId>       m_connUser;
