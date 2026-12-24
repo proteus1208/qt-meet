@@ -60,7 +60,7 @@ bool ChannelPublisher::start()
     if (m_running || !m_sfu)
         return m_running;
 
-    m_sfu->openRoom(m_channelId);
+    m_sfu->openRoom(m_channelId,"channels");
     m_sfu->addLocalPublisher(m_channelId, m_publisherId);
 
     if (m_active && !startInput()) {

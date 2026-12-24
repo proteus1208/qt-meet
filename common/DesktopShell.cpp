@@ -13,12 +13,19 @@
 #include <QSettings>
 #include <QSystemTrayIcon>
 #include <QWindow>
+#include <QScreen>
 
 #if defined(Q_OS_WIN)
 #  ifndef NOMINMAX
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <commctrl.h>
+#  include <QPointer>
+#  include <QTimer>
+#  include <QScopedValueRollback>
+#  include <dwmapi.h>
+#  include <QLibrary>
 #endif
 
 namespace qm {
@@ -139,6 +146,243 @@ bool DesktopShell::trayAvailable() const
     return QSystemTrayIcon::isSystemTrayAvailable();
 }
 
+#ifdef Q_OS_WIN
+namespace {
+// Keep Qt's window procedure for client events. Windows owns the move/size
+// loop and Snap flyout, including on monitors with different scale factors.
+struct FrameApi {
+    QLibrary controls{QStringLiteral("comctl32")};
+    decltype(&SetWindowSubclass) install = reinterpret_cast<decltype(install)>(controls.resolve("SetWindowSubclass"));
+    decltype(&RemoveWindowSubclass) remove = reinterpret_cast<decltype(remove)>(controls.resolve("RemoveWindowSubclass"));
+    decltype(&DefSubclassProc) next = reinterpret_cast<decltype(next)>(controls.resolve("DefSubclassProc"));
+};
+FrameApi &frameApi() { static FrameApi api; return api; }
+
+class DesktopFrame final : public QObject {
+    QPointer<QWindow> window;
+    QPointer<QObject> header;
+    HWND hwnd = nullptr;
+    bool pressed = false;
+    bool updating = false;
+    QTimer hoverDelay;
+
+    void offerLayouts() {
+        if (!window || !header || !hwnd || pressed || IsZoomed(hwnd) || !IsWindowVisible(hwnd)) return;
+        POINT cursor{};
+        if (!GetCursorPos(&cursor) || WindowFromPoint(cursor)!=hwnd ||
+            hit(MAKELPARAM(cursor.x,cursor.y))!=HTMAXBUTTON) return;
+        // Give the system flyout priority. A separate window under the
+        // maximize button means the desktop already supplied its own picker.
+        POINT below{cursor.x,cursor.y+qRound(54*window->devicePixelRatio())};
+        if (WindowFromPoint(below)==hwnd) QMetaObject::invokeMethod(header,"showLayouts");
+    }
+
+    void detach() {
+        if (hwnd) frameApi().remove(hwnd, procedure, UINT_PTR(this));
+        hwnd = nullptr;
+    }
+    int hit(LPARAM coords) const {
+        POINT p{short(LOWORD(coords)), short(HIWORD(coords))};
+        RECT r{};
+        ScreenToClient(hwnd, &p);
+        GetClientRect(hwnd, &r);
+        const auto scale = window->devicePixelRatio();
+        if (!IsZoomed(hwnd)) {
+            const int grip = qRound(6 * scale);
+            const bool left = p.x < grip, right = p.x >= r.right - grip;
+            if (p.y < grip) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+            if (p.y >= r.bottom - grip) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+            if (left || right) return left ? HTLEFT : HTRIGHT;
+        }
+        if (p.y >= qRound(header->property("height").toReal() * scale)) return HTCLIENT;
+        const auto distance = (r.right - p.x) / scale;
+        const auto button = header->property("buttonWidth").toReal();
+        if (distance > button && distance <= 2 * button) return HTMAXBUTTON;
+        return distance > header->property("controlsWidth").toReal() ? HTCAPTION : HTCLIENT;
+    }
+    static LRESULT CALLBACK procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+        auto *self = reinterpret_cast<DesktopFrame *>(data);
+        if (msg == WM_NCDESTROY) self->detach();
+        if (self->hwnd && self->header && self->window && !(self->window->windowStates() & Qt::WindowFullScreen)) {
+            auto *bar = self->header.data();
+            switch (msg) {
+            case WM_NCCALCSIZE:
+                // The maximized frame overhangs the monitor. Keep controls in
+                // the work area without reserving a second caption or border.
+                if (IsZoomed(h) && !IsIconic(h)) {
+                    auto *rect = reinterpret_cast<RECT *>(lp);
+                    MONITORINFO info{};
+                    info.cbSize = sizeof(info);
+                    if (GetMonitorInfoW(MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST), &info))
+                        *rect = info.rcWork;
+                }
+                return 0;
+            case WM_NCHITTEST:
+                return self->hit(lp);
+            case WM_NCMOUSEMOVE:
+                if (wp == HTMAXBUTTON && !bar->property("maxHovered").toBool()) {
+                    TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_NONCLIENT | TME_LEAVE | TME_HOVER, h, HOVER_DEFAULT};
+                    TrackMouseEvent(&tracking);
+                    self->hoverDelay.start();
+                }
+                if (wp!=HTMAXBUTTON) self->hoverDelay.stop();
+                bar->setProperty("maxHovered", wp == HTMAXBUTTON);
+                return DefWindowProcW(h, msg, wp, lp);
+            case WM_NCMOUSELEAVE:
+                bar->setProperty("maxHovered", false);
+                return DefWindowProcW(h, msg, wp, lp);
+            case WM_NCMOUSEHOVER:
+                return DefWindowProcW(h, msg, wp, lp);
+            case WM_NCLBUTTONDBLCLK:
+            case WM_NCLBUTTONDOWN:
+                if (wp != HTMAXBUTTON) return DefWindowProcW(h, msg, wp, lp);
+                self->hoverDelay.stop();
+                self->pressed = true;
+                bar->setProperty("maxPressed", true);
+                SetCapture(h);
+                return 0;
+            case WM_CAPTURECHANGED:
+            case WM_LBUTTONUP:
+                if (self->pressed) {
+                    self->pressed = false;
+                    bar->setProperty("maxPressed", false);
+                    bar->setProperty("maxHovered", false);
+                    if (msg == WM_LBUTTONUP) {
+                        POINT p{short(LOWORD(lp)), short(HIWORD(lp))};
+                        ClientToScreen(h, &p);
+                        const bool toggle = self->hit(MAKELPARAM(p.x,p.y)) == HTMAXBUTTON;
+                        ReleaseCapture();
+                        if (toggle) PostMessageW(h, WM_SYSCOMMAND, IsZoomed(h) ? SC_RESTORE : SC_MAXIMIZE, 0);
+                        return 0;
+                    }
+                }
+                break;
+            }
+        }
+        return frameApi().next(h, msg, wp, lp);
+    }
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() == QEvent::Show || event->type() == QEvent::WindowStateChange)
+            QTimer::singleShot(0, this, [this] { refresh(); });
+        return false;
+    }
+public:
+    DesktopFrame(QWindow *w, QObject *bar) : QObject(bar), window(w), header(bar) {
+        hoverDelay.setInterval(850);
+        hoverDelay.setSingleShot(true);
+        connect(&hoverDelay,&QTimer::timeout,this,&DesktopFrame::offerLayouts);
+        window->installEventFilter(this);
+        refresh();
+    }
+    ~DesktopFrame() override { detach(); }
+    void refresh() {
+        if (!window || updating || (window->windowStates() & Qt::WindowFullScreen)) return;
+        QScopedValueRollback<bool> guard(updating, true);
+        auto h = reinterpret_cast<HWND>(window->winId());
+        auto &api = frameApi();
+        if (!h || !api.install || !api.remove || !api.next) return;
+        const bool first = hwnd != h;
+        if (first) {
+            detach();
+            if (!api.install(h, procedure, UINT_PTR(this), DWORD_PTR(this))) return;
+            hwnd = h;
+        }
+        const auto style = GetWindowLongPtrW(h, GWL_STYLE);
+        const auto desired = (style & ~LONG_PTR(WS_POPUP)) | WS_OVERLAPPEDWINDOW;
+        if (first || style != desired) {
+            SetWindowLongPtrW(h, GWL_STYLE, desired);
+            SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+};
+} // namespace
+#endif
+
+QRect DesktopShell::snapArea(QObject *object) const
+{
+    const auto *window=qobject_cast<QWindow *>(object);
+    return window && window->screen() ? window->screen()->availableGeometry() : QRect();
+}
+
+void DesktopShell::tileWindow(QObject *object, const QRectF &zone)
+{
+    auto *window=qobject_cast<QWindow *>(object);
+    const auto area=snapArea(object);
+    if (!window || area.isEmpty() || !QRectF(0,0,1,1).contains(zone)) return;
+    const int x1=qRound(zone.left()*area.width()), x2=qRound(zone.right()*area.width());
+    const int y1=qRound(zone.top()*area.height()), y2=qRound(zone.bottom()*area.height());
+    if (x2-x1<window->minimumWidth() || y2-y1<window->minimumHeight()) return;
+    setMaximized(window,false);
+    window->setGeometry(area.x()+x1,area.y()+y1,x2-x1,y2-y1);
+}
+
+void DesktopShell::setMaximized(QObject *object, bool maximized)
+{
+    auto *window = qobject_cast<QWindow *>(object);
+    if (!window) return;
+    if (window->windowStates() & Qt::WindowFullScreen) window->showNormal();
+#ifdef Q_OS_WIN
+    // Qt emulates maximization for frameless windows. Use the same native
+    // placement as a caption double click, drag to top or Snap operation.
+    if (QGuiApplication::platformName() == QStringLiteral("windows")) {
+        const auto hwnd = reinterpret_cast<HWND>(window->winId());
+        if (IsIconic(hwnd) || bool(IsZoomed(hwnd)) != maximized)
+            SendMessageW(hwnd, WM_SYSCOMMAND, maximized ? SC_MAXIMIZE : SC_RESTORE, 0);
+        return;
+    }
+#endif
+    if (maximized) window->showMaximized();
+    else window->showNormal();
+}
+
+void DesktopShell::installFrame(QObject *object, QObject *bar)
+{
+#ifdef Q_OS_WIN
+    auto *window = qobject_cast<QWindow *>(object);
+    if (!window || !bar || QGuiApplication::platformName() != QStringLiteral("windows")) return;
+    auto *frame = new DesktopFrame(window, bar);
+    auto refresh = [this,frame,window] {
+        frame->refresh();
+        applyWindowShadow(window);
+    };
+    connect(this, &DesktopShell::preferencesChanged, frame, refresh);
+    connect(window, &QWindow::flagsChanged, frame, refresh);
+    connect(window, &QWindow::activeChanged, frame, refresh);
+    connect(window, &QWindow::visibilityChanged, frame, refresh, Qt::QueuedConnection);
+    applyWindowShadow(window);
+#else
+    Q_UNUSED(object)
+    Q_UNUSED(bar)
+#endif
+}
+
+void DesktopShell::applyWindowShadow(QObject *object)
+{
+#ifdef Q_OS_WIN
+    auto *window=qobject_cast<QWindow *>(object);
+    if (!window || QGuiApplication::platformName()!=QStringLiteral("windows")) return;
+    // Preserve native hit testing, snapping and the user's desktop visual-effects settings.
+    static QLibrary dwm(QStringLiteral("dwmapi"));
+    static auto setAttribute=reinterpret_cast<decltype(&DwmSetWindowAttribute)>(dwm.resolve("DwmSetWindowAttribute"));
+    static auto extendFrame=reinterpret_cast<decltype(&DwmExtendFrameIntoClientArea)>(dwm.resolve("DwmExtendFrameIntoClientArea"));
+    const auto hwnd=reinterpret_cast<HWND>(window->winId());
+    if (!hwnd || !setAttribute || !extendFrame) return;
+    const DWMNCRENDERINGPOLICY policy=DWMNCRP_ENABLED;
+    setAttribute(hwnd,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));
+    const BOOL dark = m_dark;
+    const DWORD round = 2;
+    const DWORD border = window->isActive() && window->visibility()==QWindow::Windowed
+        ? (m_dark ? RGB(111,132,195) : RGB(105,97,196)) : 0xfffffffe;
+    setAttribute(hwnd,20,&dark,sizeof(dark)); // immersive dark mode
+    setAttribute(hwnd,33,&round,sizeof(round)); // DWMWCP_ROUND
+    setAttribute(hwnd,34,&border,sizeof(border)); // DWMWA_BORDER_COLOR
+    const MARGINS margins{0,0,1,0};
+    extendFrame(hwnd,&margins);
+#else
+    Q_UNUSED(object)
+#endif
+}
+
 void DesktopShell::attachWindow(QObject *windowObject)
 {
     auto *window = qobject_cast<QWindow *>(windowObject);
@@ -149,6 +393,7 @@ void DesktopShell::attachWindow(QObject *windowObject)
     if (m_window)
         m_window->removeEventFilter(this);
     m_window = window;
+    applyWindowShadow(window);
     // Close button hides to tray instead of quitting (avoids QQuickCloseEvent header).
     m_window->installEventFilter(this);
 }
@@ -169,7 +414,7 @@ void DesktopShell::showWindow()
 {
     if (!m_window)
         return;
-    if (m_window->visibility() == QWindow::Minimized) m_window->showNormal();
+    if (m_window->visibility() == QWindow::Minimized) setMaximized(m_window, false);
     m_window->show();
     m_window->raise();
     m_window->requestActivate();
@@ -184,6 +429,11 @@ void DesktopShell::hideToTray()
 {
     if (m_window)
         m_window->hide();
+}
+
+bool DesktopShell::quitModifier() const
+{
+    return bool(QGuiApplication::queryKeyboardModifiers() & (Qt::ControlModifier | Qt::ShiftModifier));
 }
 
 void DesktopShell::quitApp()

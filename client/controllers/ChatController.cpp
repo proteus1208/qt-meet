@@ -3,12 +3,10 @@
 #include <QFutureWatcher>
 #include <QDate>
 #include <QFileInfo>
-#include <QMediaCaptureSession>
-#include <QMediaDevices>
-#include <QMediaRecorder>
-#include <QAudioInput>
+#include <QAudioSource>
 #include <QAudioDevice>
-#include <QMediaFormat>
+#include <QMediaDevices>
+#include "core/VoiceWriter.h"
 #include <QStandardPaths>
 #include <QTimer>
 #include <QClipboard>
@@ -105,6 +103,7 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
         }
         finishVoice(false);
         ++m_spaceSession;
+        ++m_chatSearch;
         m_refreshSpaces->stop();
         m_spaces.clear();
         Q_EMIT spacesChanged();
@@ -312,7 +311,7 @@ void ChatController::setVisibleThread(QObject *thread)
     if (!thread) setTyping(false);
     m_thread = thread;
     acknowledge();
-    if (m_thread) m_conversations->markRead(m_activeConversation);
+    if (m_thread && !m_searchAnchor) m_conversations->markRead(m_activeConversation);
     Q_EMIT visibleThreadChanged();
     Q_EMIT unreadChanged();
 }
@@ -330,6 +329,11 @@ QUrl ChatController::pasteImage()
 void ChatController::discardDraft(const QUrl &url) { m_files->store()->discard(url); }
 
 QUrl ChatController::attachmentUrl(const QString &id) const { return m_files->attachmentUrl(id); }
+
+QUrl ChatController::voiceNote(const QString &id)
+{
+    return m_files->store()->voiceNote(id,attachmentUrl(id));
+}
 
 QUrl ChatController::videoPoster(const QString &id)
 {
@@ -358,71 +362,100 @@ void ChatController::cancelTransfer(const QString &id)
 
 int ChatController::voiceDuration() const
 {
-    return m_recorder ? int(m_recorder->duration()) : 0;
+    return m_writer ? m_writer->duration() : m_voiceLength;
+}
+
+QVariantList ChatController::voiceLevels() const
+{
+    return m_writer ? m_writer->waveform() : m_voicePeaks;
 }
 
 void ChatController::startVoice()
 {
-    if (!canSend() || m_capture) return;
-    if (QMediaDevices::defaultAudioInput().isNull()) {
+    if (!canSend() || m_writer || m_voiceReady) return;
+    const auto device=QMediaDevices::defaultAudioInput();
+    if (device.isNull()) {
         Q_EMIT errorOccurred(tr("No microphone found. Connect an input device to record a voice message."));
         return;
     }
     m_voiceDraft=m_files->store()->voiceDraft();
-    if (m_voiceDraft.isEmpty()) {
+    auto writer=std::make_shared<VoiceWriter>();
+    if (!writer->open(m_voiceDraft.toLocalFile(),device.preferredFormat())) {
+        writer.reset();
+        m_files->store()->discard(m_voiceDraft);
+        m_voiceDraft=QUrl();
         Q_EMIT errorOccurred(tr("Could not create an audio draft."));
         return;
     }
-    m_capture=new QMediaCaptureSession(this);
-    m_capture->setAudioInput(new QAudioInput(m_capture));
-    m_recorder=new QMediaRecorder(m_capture);
-    m_capture->setRecorder(m_recorder);
-    QMediaFormat format(QMediaFormat::Mpeg4Audio);
-    format.setAudioCodec(QMediaFormat::AudioCodec::AAC);
-    m_recorder->setMediaFormat(format);
-    m_recorder->setAudioChannelCount(1);
-    m_recorder->setAudioBitRate(64000);
-    m_recorder->setOutputLocation(m_voiceDraft);
-    m_sendVoice=false;
-    connect(m_recorder,&QMediaRecorder::durationChanged,this,[this](qint64 duration) {
-        Q_EMIT voiceChanged();
-        if (duration>=300000 && m_recorder && m_recorder->recorderState()==QMediaRecorder::RecordingState)
-            m_recorder->pause();
-    });
-    connect(m_recorder,&QMediaRecorder::errorOccurred,this,[this](auto,const QString &message) {
-        Q_EMIT errorOccurred(message);
+    m_writer=std::move(writer);
+    m_capture=new QAudioSource(device,device.preferredFormat(),this);
+    m_input=m_capture->start();
+    if (!m_input) {
         finishVoice(false);
+        Q_EMIT errorOccurred(tr("Check microphone permissions and the selected Windows input device."));
+        return;
+    }
+    connect(m_capture,&QAudioSource::stateChanged,this,[this](QtAudio::State state) {
+        if (state==QtAudio::StoppedState && m_capture && m_capture->error()!=QtAudio::NoError) {
+            finishVoice(false);
+            Q_EMIT errorOccurred(tr("Microphone disconnected or unavailable."));
+        }
     });
-    connect(m_recorder,&QMediaRecorder::recorderStateChanged,this,[this](auto state) {
-        if (state==QMediaRecorder::StoppedState) releaseVoice();
+    connect(m_input,&QIODevice::readyRead,this,[this] {
+        if (!m_input || !m_writer) return;
+        const auto previous=voiceDuration();
+        if (!m_writer->append(m_input->readAll())) {
+            finishVoice(false);
+            Q_EMIT errorOccurred(tr("Failed to write the voice message."));
+            return;
+        }
+        if (voiceDuration()>=VoiceWriter::limitMs) stopVoice();
+        else if (previous/50!=voiceDuration()/50) Q_EMIT voiceChanged();
     });
-    m_recorder->record();
     Q_EMIT voiceChanged();
+}
+
+void ChatController::stopVoice()
+{
+    if (!m_writer) return;
+    m_capture->disconnect(this);
+    if (m_input) m_input->disconnect(this);
+    m_input=nullptr;
+    m_capture->stop();
+    m_capture->deleteLater();
+    m_capture=nullptr;
+    m_voiceLength=m_writer->duration();
+    m_voicePeaks=m_writer->waveform();
+    m_voiceReady=m_voiceLength>=200 && m_writer->finish();
+    m_writer.reset();
+    if (!m_voiceReady) {
+        const bool tooShort=m_voiceLength<200;
+        finishVoice(false);
+        Q_EMIT errorOccurred(tooShort ? tr("Hold the microphone to record a voice message.") : tr("Could not finish the voice recording."));
+    } else Q_EMIT voiceChanged();
 }
 
 void ChatController::finishVoice(bool send)
 {
-    if (!m_recorder) return;
-    m_sendVoice=send && canSend();
-    if (m_recorder->recorderState()==QMediaRecorder::StoppedState) releaseVoice();
-    else m_recorder->stop();
-}
-
-void ChatController::releaseVoice()
-{
-    if (!m_capture) return;
-    const auto file=m_voiceDraft;
-    const bool send=m_sendVoice && canSend() && m_recorder->error()==QMediaRecorder::NoError;
-    m_recorder->disconnect(this);
-    m_capture->deleteLater();
-    m_capture=nullptr;
-    m_recorder=nullptr;
-    if (send && QFileInfo(file.toLocalFile()).size()>512) sendFile(file);
-    else {
-        m_files->store()->discard(file);
-        if (send) Q_EMIT errorOccurred(tr("No audio recorded. Check microphone permissions."));
+    if (m_voiceDraft.isEmpty()) return;
+    if (m_capture) {
+        m_capture->disconnect(this);
+        if (m_input) m_input->disconnect(this);
+        m_input=nullptr;
+        m_capture->stop();
+        m_capture->deleteLater();
+        m_capture=nullptr;
     }
+    m_writer.reset();
+    const auto draft=m_voiceDraft;
+    const bool ready=send && m_voiceReady && canSend();
+    m_voiceDraft=QUrl();
+    m_voiceReady=false;
+    m_voiceLength=0;
+    m_voicePeaks.clear();
     Q_EMIT voiceChanged();
+    if (ready) sendFile(draft);
+    else m_files->store()->discard(draft);
 }
 
 bool ChatController::saveContact(qint64 peer, const QVariantMap &details)
@@ -439,6 +472,7 @@ bool ChatController::saveContact(qint64 peer, const QVariantMap &details)
     }
     if (!m_files->store()->savePreferences("contacts",next)) return false;
     m_contacts=next;
+    searchUsers(m_searchQuery);
     Q_EMIT personalChanged();
     if (peer==qint64(m_activePeer)) {
         m_activePeerName=nameForUser(peer);
@@ -489,6 +523,7 @@ void ChatController::applyPersonal(const proto::PersonalState &state)
         QPair<MessageId,bool> value{cut.through(),cut.removed()};
         if (m_cutoffs.contains(id) && m_cutoffs.value(id)==value) continue;
         m_cutoffs.insert(id,value);
+        Q_EMIT searchInvalidated();
         m_files->store()->clearShared(id,cut.through());
         const bool applied=m_conversations->clearThrough(id,cut.through(),cut.removed());
         if (applied && cut.removed() && m_pins.contains(QString::number(id))) movePin(id,-1);
@@ -521,6 +556,100 @@ QString ChatController::nameForUser(qint64 id) const
     auto alias=m_contacts.value(QString::number(id)).toMap().value("name").toString();
     if (!alias.isEmpty()) return alias;
     return m_names.value(UserId(id), tr("User %1").arg(id));
+}
+
+QVariantList ChatController::matchingChats(const QString &term,bool channelsOnly) const
+{
+    auto query=term.trimmed();
+    if (query.startsWith('#')) query.remove(0,1);
+    QVariantList rows;
+    if (query.isEmpty() && !channelsOnly) return rows;
+    const auto number=query.toULongLong();
+    auto add=[&](QVariantMap map) {
+        const auto id=map["chat"].toULongLong();
+        if (number && id==number) rows.prepend(map);
+        else if (map["title"].toString().contains(query,Qt::CaseInsensitive)) rows.append(map);
+    };
+    for (const auto &entry : m_spaces) {
+        const auto room=entry.toMap();
+        if (channelsOnly && !room.value("channel").toBool()) continue;
+        add({{"chat",room.value("id")},{"title",room.value("title")},{"picture",room.value("picture")},
+             {"member",room.value("member")},{"pending",room.value("pending")},{"count",room.value("count")},
+             {"kind",room.value("channel").toBool() ? "channel" : "group"}});
+    }
+    if (!channelsOnly) {
+        for (int i=0;i<m_conversations->rowCount();++i) {
+            const auto index=m_conversations->index(i);
+            if (!index.data(ConversationModel::SpaceKindRole).toString().isEmpty()) continue;
+            const auto peer=index.data(ConversationModel::PeerUserIdRole).toLongLong();
+            add({{"chat",index.data(ConversationModel::ConversationIdRole)},{"peer",peer},
+                 {"title",peer ? nameForUser(peer) : index.data(ConversationModel::TitleRole).toString()},
+                 {"kind",peer ? "personal" : "meeting"},{"member",true}});
+        }
+    }
+    return rows;
+}
+
+void ChatController::searchMessages(const QString &term,qint64 room,bool mine,qint64 before)
+{
+    const auto serial=++m_chatSearch;
+    if (!m_session->loggedIn() || (term.trimmed().isEmpty() && !mine)) {
+        Q_EMIT matchesReady({},0,{});
+        return;
+    }
+    auto env=EnvelopeFactory::request();
+    auto *request=env.mutable_chat_search_req();
+    request->set_query(term.trimmed().left(128).toStdString());
+    request->set_conversation_id(room);
+    request->set_before_message_id(before);
+    request->set_mine(mine);
+    auto *watcher=new QFutureWatcher<proto::Envelope>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,serial] {
+        watcher->deleteLater();
+        if (serial!=m_chatSearch || !m_session->loggedIn()) return;
+        try {
+            const auto reply=watcher->result();
+            if (reply.has_chat_search_res()) {
+                const auto &res=reply.chat_search_res();
+                QVariantList hits;
+                for (const auto &h : res.hits()) {
+                    const auto peer=h.peer_id();
+                    QString title=QString::fromStdString(h.title());
+                    if (peer && m_contacts.contains(QString::number(peer))) title=nameForUser(peer);
+                    if (title.isEmpty()) title=m_meetings.value(h.conversation_id(),tr("Meeting chat"));
+                    hits.append(QVariantMap{{"id",qint64(h.message_id())},{"chat",qint64(h.conversation_id())},
+                        {"peer",qint64(peer)},{"title",title},{"kind",QString::fromStdString(h.kind())},
+                        {"author",QString::fromStdString(h.author())},{"body",QString::fromStdString(h.snippet())},
+                        {"sent",qint64(h.timestamp_ms())}});
+                }
+                Q_EMIT matchesReady(hits,qint64(res.next_before()),{});
+                return;
+            }
+        } catch (const std::exception &) {}
+        Q_EMIT matchesReady({},0,tr("Could not search messages. Try again."));
+    });
+    watcher->setFuture(m_network->request(env));
+}
+
+void ChatController::openMatch(const QVariantMap &hit)
+{
+    const auto room=hit.value("chat").toULongLong();
+    const auto message=hit.value("id").toULongLong();
+    if (!room || !message) return;
+    const auto current=space(room);
+    if (!current.isEmpty() && !current.value("member").toBool()) return;
+    m_activePeer=hit.value("peer").toULongLong();
+    const auto title=hit.value("title").toString();
+    if (m_activePeer && !m_names.contains(m_activePeer)) m_names[m_activePeer]=title;
+    if (hit.value("kind").toString()=="meeting") m_meetings[room]=title;
+    m_activePeerPresence=m_presence.value(m_activePeer,proto::PRESENCE_OFFLINE);
+    m_matchTerm=hit.value("term").toString().trimmed().left(128);
+    openHistory(room,title,message);
+}
+
+void ChatController::returnToLatest()
+{
+    if (m_searchAnchor) openHistory(m_activeConversation,m_activePeerName);
 }
 
 void ChatController::searchUsers(const QString &query)
@@ -572,6 +701,30 @@ void ChatController::sendSearch()
             }
             users.append(user);
         }
+        // Locally named contacts stay searchable even if the directory limit
+        // excludes the account or the conversation no longer has messages.
+        QSet<quint64> present;
+        for (const auto &user:users) present.insert(user.id());
+        for (auto it=m_contacts.cbegin();it!=m_contacts.cend();++it) {
+            const auto id=it.key().toULongLong();
+            const auto details=it.value().toMap();
+            const auto title=details["name"].toString();
+            if (!id || present.contains(id) || !(title+" "+details["address"].toString()).contains(m_searchQuery,Qt::CaseInsensitive)) continue;
+            proto::UserInfo user;
+            user.set_id(id);
+            user.set_display_name(title.toStdString());
+            user.set_presence(m_presence.value(id));
+            users.append(user);
+        }
+        QHash<quint64,qint64> recent;
+        for (int i=0;i<m_conversations->rowCount();++i) {
+            const auto idx=m_conversations->index(i);
+            const auto peer=idx.data(ConversationModel::PeerUserIdRole).toULongLong();
+            if (peer) recent.insert(peer,idx.data(ConversationModel::LastTimestampRole).toLongLong());
+        }
+        std::stable_sort(users.begin(),users.end(),[&recent](const auto &a,const auto &b){
+            return recent.value(a.id())>recent.value(b.id());
+        });
         m_searchResults->setUsers(users);
     });
     watcher->setFuture(m_network->request(env));
@@ -602,7 +755,7 @@ void ChatController::openConversation(qint64 conversationId, const QString &titl
     openHistory(ConversationId(conversationId), name);
 }
 
-void ChatController::openHistory(ConversationId conversation, const QString &title)
+void ChatController::openHistory(ConversationId conversation, const QString &title,MessageId anchor)
 {
     finishVoice(false);
     setTyping(false);
@@ -611,6 +764,9 @@ void ChatController::openHistory(ConversationId conversation, const QString &tit
     m_mentions.clear();
     Q_EMIT mentionsChanged();
     ++m_historyRequest;
+    m_searchAnchor=anchor;
+    m_hasNewer=bool(anchor);
+    if (!anchor) m_matchTerm.clear();
     m_activePeerName = title;
     m_activeConversation = conversation;
     m_messages->clear();
@@ -658,7 +814,11 @@ void ChatController::react(qint64 id, const QString &emoji)
 void ChatController::action(proto::ChatAction::Kind kind, MessageId id, const QString &reaction)
 {
     if (!m_activeConversation || !m_session->loggedIn()) return;
-    if (kind != proto::ChatAction::READ && !canSend()) return;
+    if (kind!=proto::ChatAction::READ && !canSend()) {
+        const auto room=activeSpace();
+        if (kind!=proto::ChatAction::REACT || !room.value("channel").toBool()
+            || !room.value("member").toBool() || room.value("archived").toBool()) return;
+    }
     auto env = EnvelopeFactory::request();
     auto *a = env.mutable_chat_action();
     a->set_conversation_id(m_activeConversation);
@@ -670,7 +830,7 @@ void ChatController::action(proto::ChatAction::Kind kind, MessageId id, const QS
 
 void ChatController::acknowledge()
 {
-    if (m_thread) {
+    if (m_thread && !m_searchAnchor) {
         const auto id = m_messages->newestIncoming();
         if (id) action(proto::ChatAction::READ, id);
     }
@@ -710,6 +870,7 @@ void ChatController::sendText(const QString &text, qint64 replyId)
     const QString trimmed = text.trimmed();
     if (trimmed.isEmpty() || !canSend())
         return;
+    returnToLatest();
 
     const QString clientMsgId = Ids::uuid();
     m_messages->appendLocal(clientMsgId, trimmed, {});
@@ -733,6 +894,7 @@ void ChatController::sendFile(const QUrl &localFile)
     const QString path = localFile.isLocalFile() ? localFile.toLocalFile() : localFile.toString();
     if (path.isEmpty())
         return;
+    returnToLatest();
     m_files->upload(path, m_activeConversation, m_activePeer);
 }
 
@@ -744,18 +906,27 @@ void ChatController::loadMore()
     requestHistory(m_messages->oldestMessageId());
 }
 
-void ChatController::requestHistory(MessageId before)
+void ChatController::loadNewer()
+{
+    if (!m_hasNewer || !m_messages->rowCount()) return;
+    const auto last=m_messages->index(m_messages->rowCount()-1).data(ChatModel::MessageIdRole).toULongLong();
+    if (last) requestHistory(0,last);
+}
+
+void ChatController::requestHistory(MessageId before, MessageId after)
 {
     proto::Envelope env = EnvelopeFactory::request();
     auto *req = env.mutable_chat_history_req();
     req->set_conversation_id(m_activeConversation);
     req->set_peer_user_id(m_activePeer);
     req->set_before_message_id(before);
+    if (after) req->set_after_message_id(after);
+    else if (!before && m_searchAnchor) req->set_around_message_id(m_searchAnchor);
     req->set_limit(50);
 
     auto *watcher = new QFutureWatcher<proto::Envelope>(this);
     connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this,
-            [this, watcher, request = ++m_historyRequest, before] {
+            [this, watcher, request = ++m_historyRequest, before, after] {
         watcher->deleteLater();
         if (request != m_historyRequest)
             return;
@@ -774,9 +945,21 @@ void ChatController::requestHistory(MessageId before)
                     m_names[message.from_user_id()] = QString::fromStdString(message.from_display_name());
                 messages.append(message);
             }
+            if (!before && !after && m_searchAnchor && std::none_of(messages.cbegin(),messages.cend(),
+                    [this](const auto &m){ return !m.deleted() && m.message_id()==m_searchAnchor; })) {
+                Q_EMIT errorOccurred(tr("This message is no longer available."));
+                returnToLatest();
+                return;
+            }
             m_files->store()->index(messages);
+            if (!before) m_hasNewer=res.has_newer();
+            if (after) {
+                for (const auto &message:messages) m_messages->appendOrConfirm(message);
+                Q_EMIT activeConversationChanged();
+                return;
+            }
             m_messages->prependHistory(messages, res.has_more());
-            if (m_thread) {
+            if (m_thread && !m_searchAnchor) {
                 m_conversations->markRead(m_activeConversation);
                 if (!before) acknowledge();
                 Q_EMIT unreadChanged();
@@ -821,6 +1004,7 @@ void ChatController::onEvent(const proto::Envelope &envelope)
             deleted.set_deleted(true);
             if (!m_primary) m_files->store()->index({deleted});
             m_conversations->deleted(a.conversation_id(), a.message_id());
+            Q_EMIT searchInvalidated();
         }
         if (a.conversation_id() != m_activeConversation) break;
         if (a.kind() == A::TYPING && a.actor_id() != m_session->userId()) {
@@ -832,6 +1016,7 @@ void ChatController::onEvent(const proto::Envelope &envelope)
             clearTyping();
         } else {
             m_messages->apply(a);
+            if (a.kind()==A::PIN && a.actor_id()==m_session->userId()) Q_EMIT pinnedHere(a.message_id());
             if (a.kind() == A::DELETE_MESSAGE) Q_EMIT messageDeleted(a.message_id());
         }
         break;
@@ -862,8 +1047,8 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
         m_names[from] = QString::fromStdString(message.from_display_name());
     const bool multi = !message.space_title().empty() || m_meetings.contains(conv);
     const UserId peer = multi ? 0 : (fromMe ? message.to_user_id() : from);
-    const bool inActive = conv == m_activeConversation
-                          || (!m_activeConversation && m_activePeer && peer == m_activePeer);
+    const bool inActive = !m_hasNewer && (conv == m_activeConversation
+                          || (!m_activeConversation && m_activePeer && peer == m_activePeer));
     if (m_primary && !inActive) return;
     const QString title = inActive ? m_activePeerName
                                    : !message.space_title().empty() ? QString::fromStdString(message.space_title())
@@ -889,6 +1074,8 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
                 || (!panel->m_activeConversation && peer && panel->m_activePeer == peer));
     }
     const bool unread = !fromMe && !readElsewhere && !(inActive && m_thread);
+    if (!m_primary && peer && !m_searchResults->moveToFront(peer) && m_searchQuery.isEmpty())
+        m_searchDebounce->start();
     m_conversations->upsertFromMessage(message, peer ? m_names.value(peer,title) : title, peer, unread);
 
     if (inActive) Q_EMIT unreadChanged();

@@ -20,6 +20,9 @@ struct UserRecord
     bool       approved = true;
     QString    service;
     qint64     restrictedUntil = 0;
+    QString    roleName = QStringLiteral("Member");
+    bool       canCreateGroup = true;
+    bool       canCreateChannel = true;
 };
 
 struct ConversationRecord
@@ -48,6 +51,7 @@ struct MessageRecord
     QMap<UserId, QString> reactions, reactionNames;
     bool           pinned = false;
     bool           deleted = false;
+    QString        error;
     bool           seen = false;
 };
 
@@ -73,6 +77,7 @@ struct FileRecord
     quint64 received = 0;
     UserId  owner = 0;
     bool    complete = false;
+    ConversationId adminRoom = 0;
     qint64  createdMs = 0;
 };
 

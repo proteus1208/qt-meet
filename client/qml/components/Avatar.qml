@@ -11,7 +11,15 @@ Rectangle {
     implicitWidth: size
     implicitHeight: size
     radius: size / 2
-    color: ["#514c87", "#376372", "#914a68", "#4b539b", "#376f68", "#935844"][Math.abs(seed) % 6]
+    readonly property var shades: [
+        ["#b799ff","#7155df"], ["#70c9ff","#2982df"], ["#ffad93","#eb536b"],
+        ["#65dfb0","#18a785"], ["#ffca76","#ef8039"], ["#ff99cf","#d54da2"],
+        ["#68dcea","#2099bf"]
+    ][Math.abs(seed) % 7]
+    gradient: Gradient {
+        GradientStop { position: 0; color: root.shades[0] }
+        GradientStop { position: 1; color: root.shades[1] }
+    }
     Text {
         font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
         anchors.centerIn: parent
@@ -20,7 +28,7 @@ Rectangle {
         color: "white"
         textFormat: Text.PlainText
         text: {
-            const parts = root.name.trim().split(/\s+/)
+            const parts = root.name.replace(/\s*\[bot\]$/i,"").trim().split(/\s+/)
             return ((parts[0][0] || "?") + (parts.length > 1 ? parts[parts.length-1][0] : "")).toUpperCase()
         }
     }

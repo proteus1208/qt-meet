@@ -22,7 +22,7 @@ ApplicationWindow {
         if (!compactable || full) return
         if (!mini) {
             wasMaximized = visibility === Window.Maximized
-            if (wasMaximized) showNormal()
+            if (wasMaximized) Shell.setMaximized(win,false)
             regularBounds = Qt.rect(x,y,width,height)
             mini = true
             width = 384
@@ -35,7 +35,7 @@ ApplicationWindow {
             y = regularBounds.y
             width = regularBounds.width
             height = regularBounds.height
-            if (wasMaximized) showMaximized()
+            if (wasMaximized) Shell.setMaximized(win,true)
         }
         bringForward()
     }
@@ -43,12 +43,11 @@ ApplicationWindow {
     readonly property Theme theme: Theme {}
     readonly property bool full: visibility === Window.FullScreen
     readonly property bool multimedia: kind === "PlayerPage" || kind === "ImageView"
-    readonly property bool extended: Qt.platform.os === "windows" && !!Qt.ExpandedClientAreaHint
+    readonly property bool extended: Qt.platform.os === "windows"
     property int previousMode: Window.Windowed
     transientParent: null
-    // Keep Windows' native caption buttons, border, snap layout and DWM shadow.
-    flags: Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
-           | (extended ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : 0)
+    flags: Qt.Window | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
+           | (extended ? Qt.FramelessWindowHint : 0)
            | (pinned || mini ? Qt.WindowStaysOnTopHint : 0)
     width: kind === "CallView" ? 880 : 1050
     height: 700
@@ -69,7 +68,7 @@ ApplicationWindow {
     palette.placeholderText: theme.textDim
 
     function bringForward() {
-        if (visibility === Window.Minimized) showNormal()
+        if (visibility === Window.Minimized) Shell.setMaximized(win,false)
         show()
         if (Qt.platform.pluginName !== "offscreen") raise()
         requestActivate()
@@ -77,9 +76,11 @@ ApplicationWindow {
     function toggleFull() {
         if (mini) switchSize()
         if (kind === "PlayerPage" && view.item) { view.item.toggleFull(); return }
-        if (!full) { previousMode = visibility; showFullScreen() }
-        else if (previousMode === Window.Maximized) showMaximized()
-        else showNormal()
+        if (!full) {
+            previousMode = visibility
+            if (previousMode === Window.Maximized) Shell.setMaximized(win,false)
+            showFullScreen()
+        } else Shell.setMaximized(win,previousMode === Window.Maximized)
     }
     Component.onCompleted: {
         if (!multimedia && kind !== "ChannelWatchView") conversation = Chat.createPanel(win)
@@ -109,29 +110,13 @@ ApplicationWindow {
     }
     Shortcut { sequence: "F11"; onActivated: win.toggleFull() }
     Shortcut { enabled: win.kind !== "PlayerPage" && win.full; sequence: "Escape"; onActivated: win.toggleFull() }
-    header: Rectangle {
+    header: DesktopHeader {
+        host: win
         visible: !win.full
-        height: visible ? 42 : 0
-        color: win.multimedia ? "#181b23" : win.theme.surface
-        MouseArea {
-            anchors.fill: parent
-            onPressed: win.startSystemMove()
-            onDoubleClicked: win.visibility === Window.Maximized ? win.showNormal() : win.showMaximized()
-        }
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 16
-            anchors.rightMargin: win.extended ? 150 : 10
-            spacing: win.theme.gapSm
-            Glyph { name: win.kind === "ImageView" ? "image" : win.multimedia ? "play" : "video"; size: 18; color: win.multimedia ? "#c3c9df" : win.theme.accent }
-            Label {
-                Layout.fillWidth: true
-                text: win.title
-                elide: Text.ElideMiddle
-                textFormat: Text.PlainText
-                font.weight: Font.DemiBold
-                color: win.multimedia ? "white" : win.theme.text
-            }
+        session: true
+        multimedia: win.multimedia
+        symbol: win.kind === "ImageView" ? "image" : win.multimedia ? "play" : "video"
+        tools: [
             ActionButton {
                 objectName: "miniMode"
                 visible: win.compactable
@@ -140,24 +125,23 @@ ApplicationWindow {
                 kind: win.mini ? "selected" : "quiet"
                 hint: win.mini ? qsTr("Restore full controls") : qsTr("Compact floating window")
                 onClicked: win.switchSize()
-            }
+            },
             ActionButton {
                 visible: !win.mini
                 implicitHeight: 32; iconSize: 16; glyph: "pin"
                 hint: win.pinned ? qsTr("Unpin window") : qsTr("Always on top")
                 kind: win.pinned ? "selected" : "quiet"
-                ink: win.multimedia && !hovered && !win.pinned ? "white" : win.theme.text
+                ink: win.multimedia && win.theme.dark && !hovered && !win.pinned ? "white" : win.theme.text
                 onClicked: { win.pinned = !win.pinned; win.show() }
-            }
+            },
             ActionButton {
                 visible: !win.mini
                 implicitHeight: 32; iconSize: 16; glyph: "expand"; kind: "quiet"
-                ink: win.multimedia && !hovered ? "white" : win.theme.text
+                ink: win.multimedia && win.theme.dark && !hovered ? "white" : win.theme.text
                 hint: qsTr("Fullscreen (F11)")
                 onClicked: win.toggleFull()
             }
-        }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.theme.border }
+        ]
     }
     Loader {
         id: view

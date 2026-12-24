@@ -5,20 +5,33 @@
         <file>qml/AdminMain.qml</file>
         <file>qml/ActivityDialog.qml</file>
         <file>qml/Automations.qml</file>
+        <file>qml/AuditPage.qml</file>
+        <file>qml/PlansPage.qml</file>
+        <file>qml/AllowanceDialog.qml</file>
+        <file>qml/BulkUsers.qml</file>
+        <file>qml/ManageWallet.qml</file>
         <file>qml/AccountAccess.qml</file>
         <file alias="qml/components/DesktopHeader.qml">../client/qml/components/DesktopHeader.qml</file>
-        <file alias="qml/components/SpaceDirectory.qml">../client/qml/components/SpaceDirectory.qml</file>
+        <file>qml/AdminChat.qml</file>
+        <file>qml/PermissionsDialog.qml</file>
         <file>qml/ChannelEditor.qml</file>
         <file alias="qml/components/VideoSurface.qml">../client/qml/components/VideoSurface.qml</file>
         <file>qml/NetworkChart.qml</file>
         <file>qml/DatabaseDialog.qml</file>
         <file alias="qml/theme/Theme.qml">../client/qml/theme/Theme.qml</file>
         <file alias="qml/theme/Dusk.svg">../client/qml/theme/Dusk.svg</file>
+        <file alias="qml/components/PanelSurface.qml">../client/qml/components/PanelSurface.qml</file>
         <file alias="qml/components/PressFeedback.qml">../client/qml/components/PressFeedback.qml</file>
         <file alias="qml/components/Toggle.qml">../client/qml/components/Toggle.qml</file>
         <file alias="qml/components/ValueSlider.qml">../client/qml/components/ValueSlider.qml</file>
         <file alias="qml/components/ChoiceBox.qml">../client/qml/components/ChoiceBox.qml</file>
+        <file alias="qml/components/Coin.qml">../client/qml/components/Coin.qml</file>
+        <file alias="qml/components/WindowLayouts.qml">../client/qml/components/WindowLayouts.qml</file>
+        <file alias="qml/components/AppMenu.qml">../client/qml/components/AppMenu.qml</file>
+        <file alias="qml/components/AppMenuItem.qml">../client/qml/components/AppMenuItem.qml</file>
+        <file alias="qml/components/SpacePanel.qml">../client/qml/components/SpacePanel.qml</file>
         <file alias="qml/components/ActionButton.qml">../client/qml/components/ActionButton.qml</file>
+        <file alias="qml/components/Avatar.qml">../client/qml/components/Avatar.qml</file>
         <file alias="qml/components/Glyph.qml">../client/qml/components/Glyph.qml</file>
         <file alias="qml/components/Brand.qml">../client/qml/components/Brand.qml</file>
         <file alias="qml/components/Field.qml">../client/qml/components/Field.qml</file>

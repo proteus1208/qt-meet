@@ -1,4 +1,6 @@
 #include "ChannelService.h"
+#include "storage/StorageManager.h"
+#include <QFutureWatcher>
 
 #include <QFile>
 #include <QSaveFile>
@@ -531,6 +533,25 @@ void ChannelService::onList(const RequestContext &context, const proto::Envelope
     m_sessions->sendToConn(context.conn, reply);
 }
 
+void ChannelService::setStorage(StorageManager *storage)
+{
+    m_storage=storage;
+    connect(m_sfu,&Sfu::mediaUsage,this,[this](const QString &room,quint64 user,const QString &kind,qint64 bytes) {
+        if (kind!="channels") return;
+        auto *watcher=new QFutureWatcher<bool>(this);
+        connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,room,user] {
+            watcher->deleteLater();
+            if (watcher->result()) return;
+            leaveViewer(room,user);
+            auto e=EnvelopeFactory::event();
+            e.mutable_call_hangup()->set_call_id(room.toStdString());
+            e.mutable_call_hangup()->set_reason("Network allowance reached.");
+            m_sessions->sendTo(user,e);
+        });
+        watcher->setFuture(m_storage->meter(user,kind,0,bytes));
+    });
+}
+
 void ChannelService::onJoin(const RequestContext &context, const proto::Envelope &envelope)
 {
     const auto &req = envelope.channel_join();
@@ -542,6 +563,11 @@ void ChannelService::onJoin(const RequestContext &context, const proto::Envelope
         return;
     }
 
+    if (m_storage && !m_storage->meter(context.user,"channels",1,0,true).result()) {
+        m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+                               tr("Network allowance reached.")));
+        return;
+    }
     const int bw = clampBitrateKbps(int(req.bandwidth_kbps()));
     proto::Envelope reply = EnvelopeFactory::reply(envelope);
     {

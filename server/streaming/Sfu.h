@@ -31,7 +31,7 @@ public:
 
     void setMulticastVideo(bool enabled, int ttl = 1);
     QVariantMap multicastStats() const;
-    void openRoom(const QString &roomId);
+    void openRoom(const QString &roomId,const QString &usageKind={});
     void closeRoom(const QString &roomId);
 
     void addParticipant(const QString &roomId, UserId user);
@@ -51,6 +51,7 @@ public:
     void setPreferredLayer(const QString &roomId, UserId subscriber, UserId publisher, int layer);
 
 Q_SIGNALS:
+    void mediaUsage(const QString &roomId,quint64 user,const QString &kind,qint64 bytes);
     void localReception(const qm::proto::RtcSignal &signal);
     void signalForUser(qm::UserId user, const qm::proto::RtcSignal &signal);
     void tracksChanged(const QString &roomId, qm::UserId publisher);
@@ -67,6 +68,8 @@ private:
     void renegotiate(Room &room, UserId subscriber);
 
     QTimer                  m_groupTimer;
+    QTimer                  m_meterTimer;
+    QHash<QPair<QString,UserId>,QPair<QString,qint64>> m_usage;
     QElapsedTimer           m_clock;
     QUdpSocket              m_groupSocket;
     bool                    m_multicast = false;

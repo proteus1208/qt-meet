@@ -1,4 +1,6 @@
 #pragma once
+#include <QVariantMap>
+#include <QUrl>
 
 #include <QObject>
 #include <functional>
@@ -18,6 +20,8 @@ class NetworkClient;
 class SessionController : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap account READ account NOTIFY accountChanged)
+    Q_PROPERTY(bool accountBusy READ accountBusy NOTIFY accountChanged)
     Q_PROPERTY(bool loggedIn READ loggedIn NOTIFY sessionChanged)
     Q_PROPERTY(bool canRemember READ canRemember NOTIFY savedLoginChanged)
     Q_PROPERTY(QString savedUsername READ savedUsername NOTIFY savedLoginChanged)
@@ -39,6 +43,11 @@ public:
     explicit SessionController(NetworkClient *network, QObject *parent = nullptr);
 
     bool    loggedIn() const;
+    QVariantMap account() const { return m_account; }
+    bool accountBusy() const { return m_accountBusy; }
+    Q_INVOKABLE void requestGifts(qint64 peer);
+    Q_INVOKABLE void accountAction(const QVariantMap &request);
+    Q_INVOKABLE QUrl collectibleUrl(const QString &asset) const;
     bool    busy() const;
     UserId  userId() const;
     qint64  userIdForQml() const;
@@ -83,6 +92,9 @@ public:
 Q_SIGNALS:
     void recentChat(const qm::proto::RecentChat &chat);
     void sessionChanged();
+    void giftsReady(qint64 peer,const QVariantList &items,const QVariantList &receipts);
+    void accountChanged();
+    void accountResult(const QString &message,bool error);
     void busyChanged();
     void serverHostChanged();
     void connectedChanged();
@@ -112,6 +124,10 @@ private:
     quint64 m_attempt = 0;
     void onLoginReply(const proto::Envelope &reply);
 
+    QVariantMap m_account;
+    bool m_accountBusy=false;
+    bool m_refreshAccount=false;
+    quint64 m_accountSession=0;
     NetworkClient  *m_network = nullptr;
     proto::UserInfo m_me;
     QString         m_serverHost;

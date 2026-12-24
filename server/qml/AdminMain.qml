@@ -9,14 +9,14 @@ import "components"
 
 ApplicationWindow {
     id: window
-    readonly property bool nativeCaption: Qt.platform.os === "windows" && !!Qt.ExpandedClientAreaHint
-    flags: Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
-           | (nativeCaption ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : 0)
+    readonly property bool nativeCaption: Qt.platform.os === "windows"
+    flags: Qt.Window | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
+           | (nativeCaption ? Qt.FramelessWindowHint : 0)
     header: DesktopHeader { host: window; admin: true; visible: window.nativeCaption }
     width: 1120
     height: 740
-    minimumWidth: 960
-    minimumHeight: 620
+    minimumWidth: 490
+    minimumHeight: 460
     visible: true
     title: qsTr("QtMeet Server")
     DatabaseDialog { id: databaseDialog }
@@ -29,7 +29,7 @@ ApplicationWindow {
         title: qsTr("Server ports")
         padding: 22
         width: 416
-        background: Rectangle { radius: window.theme.radius; color: window.theme.surface; border.color: window.theme.border }
+        background: PanelSurface { radius: window.theme.radius; color: window.theme.surface; border.color: window.theme.border }
         onOpened: {
             const values = Admin.ports()
             for (let i=0; i<4; ++i) portFields.itemAt(i).editor.text = String(values[i])
@@ -86,7 +86,20 @@ ApplicationWindow {
     color: theme.bg
 
     readonly property Theme theme: Theme {}
-    property int currentPage: 0 // 0 Service, 1 Library, 2 Channels, 3 Users, 4 Settings
+    property int currentPage: 0
+    readonly property bool narrow: width < 970
+    readonly property var pages: [qsTr("Service"), qsTr("Library"), qsTr("Live streams"), qsTr("Users"),
+        qsTr("Settings"), qsTr("Automations"), qsTr("Audit"), qsTr("Plans & gifts"), qsTr("Groups & channels"), qsTr("Messages")]
+    function messageUser(id) {
+        currentPage = 9
+        direct.selectPeer(id)
+    }
+    function resetUser(user) {
+        resetDialog.userId = user.id
+        resetDialog.account = user.username
+        resetDialog.open()
+    }
+    PermissionsDialog { id: permissions }
 
     font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
     font.pixelSize: 14
@@ -110,7 +123,7 @@ ApplicationWindow {
         property string account
         onClosed: { password.clear(); confirmPassword.clear() }
         onOpened: password.forceActiveFocus()
-        background: Rectangle { radius: window.theme.radius; color: window.theme.surface; border.color: window.theme.border }
+        background: PanelSurface { radius: window.theme.radius; color: window.theme.surface; border.color: window.theme.border }
         contentItem: ColumnLayout {
             spacing: 14
             Label { text: qsTr("Reset password"); font.pixelSize: 22; font.bold: true }
@@ -150,6 +163,8 @@ ApplicationWindow {
             }
         }
     }
+    ManageWallet { id: wallet }
+    AllowanceDialog { id: allowances; onClosed:plans.sync() }
     FolderDialog {
         id: folderDialog
         title: qsTr("Select folder to host")
@@ -186,7 +201,7 @@ ApplicationWindow {
 
         // ── Sidebar ──────────────────────────────────────────────────
         Rectangle {
-            Layout.preferredWidth: 208
+            Layout.preferredWidth: window.narrow ? 72 : 218
             Layout.fillHeight: true
             color: window.theme.surface
             border.color: window.theme.border
@@ -194,11 +209,12 @@ ApplicationWindow {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: window.theme.gapLg
-                spacing: window.theme.gapSm
+                anchors.margins: window.narrow ? 12 : window.theme.gapLg
+                spacing: window.height < 600 ? 3 : 7
 
-                Brand { Layout.margins: 9 }
+                Brand { visible: !window.nativeCaption && !window.narrow && window.height > 680; Layout.margins: 9 }
                 Label {
+                    visible: !window.nativeCaption && !window.narrow && window.height > 680
                     Layout.leftMargin: 10
                     Layout.bottomMargin: 16
                     text: qsTr("Server administration")
@@ -224,6 +240,7 @@ ApplicationWindow {
                         }
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
+                            visible: !window.narrow
                             text: Admin.running ? qsTr("Running") : qsTr("Stopped")
                             color: Admin.running ? window.theme.success : window.theme.textMuted
                             font.pixelSize: 11
@@ -235,19 +252,20 @@ ApplicationWindow {
                 Item { Layout.preferredHeight: 8 }
 
                 Repeater {
-                    model: [qsTr("Service"), qsTr("Library"), qsTr("Channels"), qsTr("Users"), qsTr("Settings"), qsTr("Automations")]
+                    model: [0,1,2,3,8,9,7,5,6,4]
                     ActionButton {
-                        required property string modelData
-                        required property int index
+                        required property int modelData
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 46
-                        alignLeft: true
-                        kind: window.currentPage === index ? "selected" : "quiet"
-                        text: modelData
-                        glyph: ["server", "folder", "live", "people", "settings", "bolt"][index]
+                        Layout.preferredHeight: window.height < 535 ? 29 : window.height < 685 ? 35 : 42
+                        alignLeft: !window.narrow
+                        font.pixelSize: 13
+                        kind: window.currentPage === modelData ? "selected" : "quiet"
+                        text: window.narrow ? "" : window.pages[modelData]
+                        hint: window.narrow ? window.pages[modelData] : ""
+                        glyph: ["server", "folder", "live", "people", "settings", "bolt", "search", "gift", "announce", "chat"][modelData]
                         onClicked: {
-                            window.currentPage = index
-                            if (index === 2)
+                            window.currentPage = modelData
+                            if (modelData === 2)
                                 Admin.refreshChannels()
                         }
                     }
@@ -258,6 +276,7 @@ ApplicationWindow {
                 Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
+                    visible: !window.narrow && window.height >= 600
                     text: Admin.listenInfo
                     color: window.theme.textDim
                     font.pixelSize: 10
@@ -283,17 +302,22 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 59
                 color: window.theme.bg
+                ActionButton {
+                    anchors.right: parent.right
+                    anchors.rightMargin: window.narrow ? 12 : 24
+                    anchors.verticalCenter: parent.verticalCenter
+                    objectName: "postNews"
+                    text: qsTr("Post news")
+                    glyph: "announce"
+                    kind: "primary"
+                    hint: qsTr("Publish a message to everyone in Admin news")
+                    onClicked: newsDialog.open()
+                }
                 Label {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.leftMargin: 28
-                    text: [
-                            qsTr("Service"),
-                            qsTr("Library"),
-                            qsTr("Live channels"),
-                            qsTr("Users"),
-                            qsTr("Settings"), qsTr("Automations")
-                          ][window.currentPage]
+                    text: window.pages[window.currentPage]
                     color: window.theme.text
                     font.pixelSize: 26
                     font.bold: true
@@ -307,10 +331,26 @@ ApplicationWindow {
                 }
             }
 
-            StackLayout {
+            Flickable {
+                id: viewport
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.margins: window.theme.gapLg
+                Layout.minimumWidth: 0
+                Layout.minimumHeight: 0
+                Layout.margins: window.narrow ? 10 : window.theme.gapLg
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                contentWidth: Math.max(716,width)
+                contentHeight: Math.max(468,height)
+                ScrollBar.horizontal: ScrollBar {}
+                ScrollBar.vertical: ScrollBar {}
+                Connections {
+                    target: window
+                    function onCurrentPageChanged() { viewport.contentX = 0; viewport.contentY = 0 }
+                }
+                StackLayout {
+                width: viewport.contentWidth
+                height: viewport.contentHeight
                 currentIndex: window.currentPage
 
                 // Service
@@ -710,34 +750,22 @@ ApplicationWindow {
                             glyph: "search"
                             Layout.fillWidth: true
                             placeholderText: qsTr("Search by name or username…")
-                            color: window.theme.text
-                            background: Rectangle {
-                                radius: window.theme.radiusSm
-                                color: window.theme.surfaceAlt
-                                border.color: window.theme.border
-                                border.width: 1
-                            }
-                        }
-                        ActionButton {
-                            text: qsTr("Post news"); glyph: "announce"; enabled: Admin.running
-                            onClicked: newsDialog.open()
-                        }
-                        ActionButton {
-                            objectName: "adminSpaces"
-                            text: qsTr("Groups & channels")
-                            glyph: "chat"
-                            enabled: Admin.running
-                            onClicked: spaces.showDirectory(0)
                         }
                     }
 
+                    BulkUsers {
+                        id:bulk
+                        objectName:"bulkUsers"
+                        Layout.fillWidth:true
+                        rows:Admin.onlineUsers.filter(user=>window.userMatches(user,userSearch.text))
+                    }
                     ListView {
                         id: usersList
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
                         spacing: 6
-                        model: Admin.onlineUsers
+                        model: bulk.rows
 
                         delegate: Rectangle {
                             id: userDelegate
@@ -746,32 +774,47 @@ ApplicationWindow {
                             readonly property string displayName: String(modelData.name || "")
                             readonly property string userName: String(modelData.username || "")
                             readonly property bool isOnline: !!modelData.online
-                            readonly property var avatarColors: ["#3B82F6", "#14B8A6", "#8B5CF6", "#F59E0B", "#EF4444"]
                             width: ListView.view.width
-                            height: window.userMatches(modelData, userSearch.text) ? 56 : 0
+                            height: 72
                             visible: height > 0
                             radius: window.theme.radiusSm
-                            color: window.theme.surface
-                            border.color: window.theme.border
-                            border.width: 1
-
+                            readonly property bool selected:bulk.selected.includes(modelData.id)
+                            color: selected ? window.theme.accentSoft : userHover.hovered ? window.theme.surfaceHover : window.theme.surface
+                            border.color: selected ? window.theme.accent : window.theme.border
+                            HoverHandler { id:userHover }
+                            TapHandler {
+                                acceptedButtons: Qt.RightButton
+                                onTapped: point => userMenu.popup(userDelegate,point.position.x,point.position.y)
+                            }
+                            AppMenu {
+                                id: userMenu
+                                objectName: "userMenu-" + userDelegate.modelData.id
+                                AppMenuItem {
+                                    text: qsTr("Send message"); glyph: "chat"
+                                    enabled: !!userDelegate.modelData.approved
+                                    onTriggered: window.messageUser(userDelegate.modelData.id)
+                                }
+                                AppMenuItem {
+                                    text: qsTr("Edit permissions"); glyph: "lock"
+                                    onTriggered: permissions.edit(userDelegate.modelData)
+                                }
+                                AppMenuItem { text: qsTr("Manage account"); glyph: "gift"; onTriggered: wallet.showUser(userDelegate.modelData) }
+                                AppMenuItem { glyph:"lock"; visible:userDelegate.width<=620; text:qsTr("Restore access"); onTriggered:Admin.moderate(userDelegate.modelData.id,0) }
+                                AppMenuItem { glyph:"lock"; visible:userDelegate.width<=620; text:qsTr("Restrict for 6 hours"); onTriggered:Admin.moderate(userDelegate.modelData.id,6) }
+                                AppMenuItem { glyph:"lock"; visible:userDelegate.width<=620; text:qsTr("Block indefinitely"); onTriggered:Admin.moderate(userDelegate.modelData.id,-1) }
+                                AppMenuItem { text: qsTr("Reset password"); glyph: "refresh"; onTriggered: window.resetUser(userDelegate.modelData) }
+                            }
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.margins: 10
-                                spacing: window.theme.gap
-                                Rectangle {
-                                    Layout.preferredWidth: 36
-                                    Layout.preferredHeight: 36
-                                    radius: 18
-                                    color: userDelegate.avatarColors[userDelegate.index % userDelegate.avatarColors.length]
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: window.userInitials(userDelegate.displayName)
-                                        color: "white"
-                                        font.bold: true
-                                        font.pixelSize: 12
-                                    }
+                                spacing: window.theme.gapSm
+                                CheckBox {
+                                    objectName:"selectUser-"+userDelegate.modelData.id
+                                    checked:userDelegate.selected
+                                    enabled:!bulk.busy
+                                    onClicked:bulk.toggle(userDelegate.modelData.id)
                                 }
+                                Avatar { name: userDelegate.displayName; seed: Number(userDelegate.modelData.id); size: 42 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
@@ -780,6 +823,7 @@ ApplicationWindow {
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                         text: userDelegate.displayName
+                                        font.letterSpacing:0.12
                                         color: window.theme.text
                                         font.pixelSize: 14
                                         font.bold: true
@@ -789,15 +833,23 @@ ApplicationWindow {
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                         text: userDelegate.userName.length
-                                              ? ("@" + userDelegate.userName)
+                                              ? ("@" + userDelegate.userName + "  ·  " + userDelegate.modelData.roleName)
                                               : qsTr("Registered user")
                                         color: window.theme.textMuted
-                                        font.pixelSize: 11
+                                        font.pixelSize: 13
                                     }
                                 }
-                                AccountAccess { account: userDelegate.modelData }
+                                ActionButton {
+                                    visible:userDelegate.width>480
+                                    objectName: "manageUser-"+userDelegate.modelData.id
+                                    text: qsTr("Account")
+                                    implicitHeight: 34
+                                    kind: "selected"
+                                    onClicked: wallet.showUser(userDelegate.modelData)
+                                }
+                                AccountAccess { visible:userDelegate.width>620; account: userDelegate.modelData }
                                 Rectangle {
-                                    visible: !!userDelegate.modelData.approved
+                                    visible: userDelegate.width>540 && !!userDelegate.modelData.approved
                                     Layout.preferredHeight: 22
                                     Layout.preferredWidth: statusLabel.implicitWidth + 16
                                     radius: 11
@@ -821,13 +873,17 @@ ApplicationWindow {
                                     onClicked: Admin.approveUser(userDelegate.modelData.id)
                                 }
                                 ActionButton {
-                                    text: qsTr("Reset password")
+                                    visible:userDelegate.width>760
+                                    objectName: "permissions-" + userDelegate.modelData.id
+                                    text: qsTr("Permissions")
                                     implicitHeight: 34
-                                    onClicked: {
-                                        resetDialog.userId = userDelegate.modelData.id
-                                        resetDialog.account = userDelegate.userName
-                                        resetDialog.open()
-                                    }
+                                    onClicked: permissions.edit(userDelegate.modelData)
+                                }
+                                ActionButton {
+                                    glyph: "more"
+                                    hint: qsTr("More actions")
+                                    implicitHeight: 34
+                                    onClicked: userMenu.popup(this,0,height + 4)
                                 }
                             }
                         }
@@ -855,6 +911,10 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Toggle { text: qsTr("Dark theme"); checked: Shell.darkMode; onToggled: Shell.darkMode = checked }
                             Item { Layout.fillWidth: true }
+                            ActionButton {
+                                objectName:"openAllowance"; text:qsTr("Network allowance")
+                                enabled:Admin.running; onClicked:allowances.open()
+                            }
                             ActionButton {
                                 objectName: "openPorts"
                                 text: qsTr("Server ports")
@@ -1091,24 +1151,57 @@ ApplicationWindow {
                     }
                 }
                 Automations {}
+                AuditPage {}
+                PlansPage { id: plans; onAllowanceRequested:allowances.open() }
+                Item {
+                    SpacePanel {
+                        id: spaces
+                        anchors.fill: parent
+                        controller: Admin
+                        admin: true
+                        visible: Admin.running
+                        onVisibleChanged: if (visible && Admin.running) Admin.spaceAction("LIST")
+                    }
+                    Label {
+                        visible: !Admin.running
+                        anchors.centerIn: parent
+                        text: qsTr("Start the service to manage groups and channels.")
+                        color: window.theme.textMuted
+                    }
+                }
+                AdminChat { id: direct }
+                }
             }
         }
     }
     Dialog {
         id: newsDialog
+        objectName: "newsDialog"
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(parent.width - 60,560)
         modal: true
-        title: qsTr("Post to Admin news")
+        padding:22
+        background:PanelSurface {}
+        header:Label {
+            text:qsTr("Post to Admin news")
+            padding:22; bottomPadding:0; font.pixelSize:21; font.weight:Font.DemiBold
+        }
+        onOpened:newsText.forceActiveFocus()
         contentItem: ColumnLayout {
             spacing: 14
-            Label { text: qsTr("All approved users will receive this announcement."); color: window.theme.textMuted }
+            Label {
+                Layout.fillWidth:true; wrapMode:Text.Wrap; color:window.theme.textMuted
+                text: Admin.running ? qsTr("All approved users will receive this announcement.") : qsTr("Start the server to publish your announcement.")
+            }
             ScrollView {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 160
                 TextArea {
                     id: newsText
+                    objectName:"newsText"
+                    padding:12
+                    background:Rectangle { radius:10; color:window.theme.surfaceAlt; border.color:newsText.activeFocus ? window.theme.accent:window.theme.border }
                     placeholderText: qsTr("Write an announcement…")
                     wrapMode: TextEdit.Wrap
                     selectByMouse: true
@@ -1119,18 +1212,13 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 ActionButton { text: qsTr("Cancel"); onClicked: newsDialog.close() }
                 ActionButton {
+                    objectName:"publishNews"
                     text: qsTr("Publish"); kind: "primary"
                     enabled: !!newsText.text.trim() && newsText.length<=8192 && Admin.running
                     onClicked: if (Admin.postNews(newsText.text)) { newsText.clear(); newsDialog.close() }
                 }
             }
         }
-    }
-    SpaceDirectory {
-        id: spaces
-        controller: Admin
-        admin: true
-        Connections { target: Admin; function onRunningChanged() { if (!Admin.running) spaces.close() } }
     }
     ChannelEditor { id: channelEditor }
 

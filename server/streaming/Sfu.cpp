@@ -38,6 +38,7 @@ struct Sfu::Participant
 struct Sfu::Room
 {
     QString                      roomId;
+    QString                      usageKind;
     std::unique_ptr<MulticastVideoSender> group;
     bool membershipChanged = true;
     qint64 renewAt = 0;
@@ -49,6 +50,16 @@ Sfu::Sfu(const RtcConfig &config, QObject *parent)
     , m_config(config)
 {
     m_clock.start();
+    connect(&m_meterTimer,&QTimer::timeout,this,[this] {
+        decltype(m_usage) batch;
+        {
+            QMutexLocker lock(&m_mutex);
+            batch.swap(m_usage);
+        }
+        for (auto it=batch.cbegin();it!=batch.cend();++it)
+            Q_EMIT mediaUsage(it.key().first,it.key().second,it.value().first,it.value().second);
+    });
+    m_meterTimer.start(500);
     m_groupTimer.setInterval(900);
     connect(&m_groupTimer,&QTimer::timeout,this,&Sfu::updateGroups);
 }
@@ -176,13 +187,14 @@ void Sfu::updateGroups()
     }
 }
 
-void Sfu::openRoom(const QString &roomId)
+void Sfu::openRoom(const QString &roomId,const QString &usageKind)
 {
     QMutexLocker locker(&m_mutex);
     if (m_rooms.contains(roomId))
         return;
     auto *room = new Room;
     room->roomId = roomId;
+    room->usageKind = usageKind;
     m_rooms.insert(roomId, room);
     qCInfo(lcRtc) << "SFU openRoom" << roomId;
 }
@@ -446,6 +458,11 @@ void Sfu::onRtp(const QString &roomId, UserId publisher, int trackId, const QByt
     if (trackId != pub->audioRecvTrack && trackId != pub->videoRecvTrack)
         return;
 
+    if (!room->usageKind.isEmpty()) {
+        auto &sample=m_usage[{roomId,publisher}];
+        sample.first=room->usageKind;
+        sample.second+=packet.size();
+    }
     forward(*room, publisher, trackId, packet);
 }
 
@@ -486,18 +503,24 @@ bool Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &p
             grouped = true;
             ++m_groupPackets;
             m_savedCopies += recipients - 1;
-            if (recipients == room.participants.size()-1) return true;
+            if (room.usageKind.isEmpty() && recipients == room.participants.size()-1) return true;
         }
     }
     bool sent = grouped;
     for (Participant *sub : room.participants) {
-        if (sub->user == publisher || (grouped && sub->readyUntil > now))
-            continue;
+        if (sub->user == publisher) continue;
         const int outTrack = isVideo ? sub->videoSendByPublisher.value(publisher, -1)
                                      : sub->audioSendByPublisher.value(publisher, -1);
         if (outTrack < 0 || !sub->peer)
             continue;
-        const bool ok = sub->peer->sendRtp(outTrack,copy);
+        const bool multicastDelivery = grouped && sub->readyUntil > now;
+        const bool ok = multicastDelivery || sub->peer->sendRtp(outTrack,copy);
+        if (ok && !room.usageKind.isEmpty()) {
+            auto &usage=m_usage[{room.roomId,sub->user}];
+            usage.first=room.usageKind;
+            usage.second+=copy.size();
+        }
+        if (multicastDelivery) continue;
         sent |= ok;
         if (!ok && isVideo)
             sub->needsRefresh.insert(publisher);  // next successful send triggers recovery
@@ -621,7 +644,13 @@ bool Sfu::publishFrame(const QString &roomId, UserId publisherId, bool video,
             // Independent encoders start at different offsets. Keep a single
             // continuous RTP clock on each subscriber's negotiated Opus track.
             if (track >= 0) {
-                any |= sub->peer->sendFrame(track,encodedFrame,audioDuration ? sub->audioClock : rtpTimestamp);
+                const bool sent=sub->peer->sendFrame(track,encodedFrame,audioDuration ? sub->audioClock : rtpTimestamp);
+                if (sent && !room->usageKind.isEmpty()) {
+                    auto &usage=m_usage[{roomId,sub->user}];
+                    usage.first=room->usageKind;
+                    usage.second+=encodedFrame.size();
+                }
+                any |= sent;
                 sub->audioClock += audioDuration;
             }
         }

@@ -1,4 +1,5 @@
 #include "HttpMediaServer.h"
+#include <QRegularExpression>
 
 #include <QDir>
 #include <QFile>
@@ -190,7 +191,12 @@ void HttpMediaServer::handleClient(QTcpSocket *socket)
         return;
     }
 
-    if (req.path == QLatin1String("/hosted")) {
+    if (req.path.startsWith("/collectibles/")) {
+        const auto asset=req.path.mid(14);
+        static const QRegularExpression safe("^[a-f0-9-]{36}\\.(png|jpg|jpeg|gif|webp|mp4|webm|mov)$");
+        if (!tokenFromRequest(req) || !safe.match(asset).hasMatch()) writeStatus(socket,403,statusReason(403));
+        else serveFileRange(socket,m_blobDir+"/collectibles/"+asset,req);
+    } else if (req.path == QLatin1String("/hosted")) {
         serveHosted(socket, req.query.queryItemValue(QStringLiteral("path"), QUrl::FullyDecoded), req);
     } else if (req.path.startsWith(QLatin1String("/files/"))) {
         const QString fileId = req.path.mid(QStringLiteral("/files/").size());
@@ -383,6 +389,7 @@ void HttpMediaServer::serveBlob(QTcpSocket *socket, const QString &fileId, const
         return;
     }
 
+    socket->setProperty("qm_admin_attachment",m_storage->adminAttachment(fileId).result());
     serveFileRange(socket, file->blobPath, request);
 }
 
@@ -428,6 +435,18 @@ void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolute
     }
 
     const qint64 length = to - from + 1;
+    // Meter the two user download routes only. Bots authenticate separately
+    // and do not carry an interactive session token.
+    const bool userFile=request.path=="/hosted" || request.path.startsWith("/files/");
+    const auto payer=userFile && request.method=="GET" && !socket->property("qm_admin_attachment").toBool()
+        ? tokenFromRequest(request) : 0;
+    const QString category=request.path=="/hosted" ? "downloads" : "chat_downloads";
+    // A decoder often opens the full file, reads only its header and seeks.
+    // Charge the bytes queued, never the entire requested range on open.
+    if (payer && m_storage && !m_storage->meter(payer,category,1,qMin<qint64>(length,65536),true).result()) {
+        writeStatus(socket,429,statusReason(429));
+        return;
+    }
 
     QList<QPair<QByteArray, QByteArray>> headers;
     headers.append({QByteArrayLiteral("Accept-Ranges"), QByteArrayLiteral("bytes")});
@@ -466,15 +485,18 @@ void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolute
     // A slow reader should only queue a bounded amount of data. Yield to
     // signaling, RTP and other clients as the TCP socket drains.
     socket->setProperty("qm_streaming", true);
-    const auto pump = [socket, file, to] {
+    const auto pump = [this,socket,file,to,payer,category] {
         if (socket->state() != QAbstractSocket::ConnectedState)
             return;
         while (file->pos() <= to && socket->bytesToWrite() < 256 * 1024) {
-            const QByteArray chunk = file->read(qMin<qint64>(64 * 1024, to - file->pos() + 1));
-            if (chunk.isEmpty() || socket->write(chunk) != chunk.size()) {
+            const QByteArray chunk = file->read(qMin<qint64>(256 * 1024, to - file->pos() + 1));
+            if (chunk.isEmpty() || (payer && m_storage && !m_storage->meter(payer,category,
+                    socket->property("qm_metered").toBool()?0:1,chunk.size()).result()) ||
+                    socket->write(chunk) != chunk.size()) {
                 socket->abort();
                 return;
             }
+            socket->setProperty("qm_metered",true);
         }
         if (file->pos() > to)
             socket->disconnectFromHost();

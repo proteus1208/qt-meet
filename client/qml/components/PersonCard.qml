@@ -1,0 +1,85 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtMeet
+import "../theme"
+
+Popup {
+    id: card
+    objectName: "personProfile"
+    signal editRequested()
+    signal giftRequested()
+    signal creditRequested()
+    readonly property Theme theme: Theme {}
+    readonly property var contact: Chat.contacts[String(Chat.activePeerId)]
+    readonly property bool admin: Chat.activePeerId === Session.account.adminId
+    readonly property bool blocked: Chat.blocked.indexOf(String(Chat.activePeerId))>=0
+    parent: Overlay.overlay
+    anchors.centerIn: parent
+    width: Math.min(390,parent.width-30)
+    modal: true
+    padding: 20
+    background: PanelSurface {}
+    contentItem: ColumnLayout {
+        spacing: 12
+        Item {
+            Layout.fillWidth: true; implicitHeight: 86
+            Avatar { anchors.centerIn: parent; name: Chat.activePeerName; seed: Chat.activePeerId; size: 82 }
+            ActionButton { anchors.right: parent.right; glyph: "close"; kind: "quiet"; hint: qsTr("Close"); onClicked: card.close() }
+        }
+        RowLayout {
+            Layout.alignment: Qt.AlignHCenter
+            Label { text: Chat.activePeerName; font.pixelSize: 22; font.bold: true; Layout.maximumWidth: 270; elide: Text.ElideRight; textFormat: Text.PlainText }
+            AccountBadge { userId: Chat.activePeerId }
+        }
+        Label {
+            Layout.alignment: Qt.AlignHCenter
+            text: card.admin ? qsTr("Server administrator") : card.theme.presenceText(Chat.activePeerPresence) + "  ·  #" + Chat.activePeerId
+            color: card.theme.textMuted
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Repeater {
+                model: card.admin ? 1 : 3
+                Button {
+                    id: quick
+                    required property int index
+                    Layout.fillWidth: true; Layout.preferredWidth: 90; implicitHeight: 70
+                    text: [qsTr("Message"),qsTr("Call"),qsTr("Send gift")][index]
+                    background: Rectangle { radius: 11; color: quick.hovered ? card.theme.accentSoft : card.theme.surfaceAlt }
+                    contentItem: Column {
+                        spacing: 6; topPadding: 6
+                        Glyph { name: ["chat","phone","gift"][quick.index]; anchors.horizontalCenter: parent.horizontalCenter; size: 22; color: card.theme.accent }
+                        Label { text: quick.text; font.pixelSize: 13; anchors.horizontalCenter: parent.horizontalCenter }
+                    }
+                    onClicked: {
+                        card.close()
+                        if (index===1) Call.callUser(Chat.activePeerId,Chat.activePeerName,false)
+                        if (index===2) card.giftRequested()
+                    }
+                }
+            }
+        }
+        Rectangle { Layout.fillWidth: true; height: 1; color: card.theme.border }
+        ActionButton {
+            visible: !card.admin
+            glyph: "coin"; alignLeft: true; kind: "quiet"; Layout.fillWidth: true
+            text: qsTr("Send credits")
+            onClicked: { card.close(); card.creditRequested() }
+        }
+        Label { visible: !!text; text: card.contact?.address || ""; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight }
+        Label { visible: !!text; text: card.contact?.note || ""; textFormat: Text.PlainText; Layout.fillWidth: true; maximumLineCount: 3; wrapMode: Text.Wrap; elide: Text.ElideRight; color: card.theme.textMuted }
+        ActionButton {
+            visible: !card.admin
+            glyph: "user"; alignLeft: true; kind: "quiet"; Layout.fillWidth: true
+            text: card.contact ? qsTr("Edit contact") : qsTr("Add to contacts")
+            onClicked: { card.close(); card.editRequested() }
+        }
+        ActionButton {
+            visible: !card.admin
+            glyph: "block"; ink: card.theme.danger; alignLeft: true; kind: "quiet"; Layout.fillWidth: true
+            text: card.blocked ? qsTr("Unblock user") : qsTr("Block user")
+            onClicked: { Chat.personal(card.blocked ? "UNBLOCK" : "BLOCK",Chat.activePeerId); card.close() }
+        }
+    }
+}

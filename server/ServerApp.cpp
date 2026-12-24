@@ -10,6 +10,7 @@
 #include <QThread>
 
 #include "common/Ids.h"
+#include "common/EnvelopeFactory.h"
 #include "common/Logger.h"
 #include "dispatch/Dispatcher.h"
 #include "net/ConnectionManager.h"
@@ -77,6 +78,7 @@ bool ServerApp::start()
         stop();
         return false;
     }
+    m_storage->account(0,{{"op","TICK"}},true).waitForFinished();
     m_http->setAutomation(m_chat.get(),m_sessions.get());
     registerHandlers();
 
@@ -191,6 +193,15 @@ void ServerApp::setAutoAccept(bool enabled)
 bool ServerApp::restrictAccount(quint64 user, qint64 until)
 {
     return m_running && m_auth && m_auth->restrictAccount(user,until);
+}
+
+bool ServerApp::sendDirect(quint64 peer, const QString &text)
+{
+    if (!m_running || !m_chat || !peer || text.trimmed().isEmpty() || text.size()>8192) return false;
+    const auto target=m_storage->userById(peer).result();
+    if (!target || !target->approved || !target->service.isEmpty()) return false;
+    const auto room=m_storage->directConversation(adminId(),peer).result();
+    return room && m_chat->publish(adminId(),room,text.trimmed(),{}).id;
 }
 
 bool ServerApp::postNews(const QString &text)
@@ -326,6 +337,25 @@ void ServerApp::buildComponents()
     m_storage = std::make_unique<StorageManager>(databasePath());
     m_storage->setDatabase(m_settings.database);
     m_sessions = std::make_unique<SessionRegistry>();
+    auto *storage=m_storage.get();
+    connect(storage,&StorageManager::accountChanged,this,[this,storage](quint64 user) {
+        if (!m_running || storage!=m_storage.get()) return;
+        auto e=EnvelopeFactory::event();
+        e.mutable_account_changed();
+        if (user) m_sessions->sendTo(user,e);
+        else m_sessions->broadcastAll(e);
+    });
+    connect(storage,&StorageManager::privateNews,this,[this,storage](quint64 user,const proto::ChatEvt &message) {
+        if (!m_running || storage!=m_storage.get()) return;
+        auto e=EnvelopeFactory::event();
+        *e.mutable_chat_evt()=message;
+        m_sessions->sendTo(user,e);
+    });
+    auto *expiry=new QTimer(storage);
+    connect(expiry,&QTimer::timeout,storage,[this,storage] {
+        if (m_running) storage->account(0,{{"op","TICK"}},true);
+    });
+    expiry->start(30000);
     m_http = std::make_unique<HttpMediaServer>(m_storage.get());
     m_http->setBlobDir(m_settings.dataDir + QStringLiteral("/blobs"));
     m_http->setHostedRoot(m_settings.hostedFolder);
@@ -356,6 +386,7 @@ void ServerApp::buildComponents()
     m_channels = std::make_unique<ChannelService>(
         m_sessions.get(), m_sfu.get(), m_settings.dataDir + QStringLiteral("/channels.json"));
     m_channels->setTransportMode(m_settings.transportMode);
+    m_channels->setStorage(m_storage.get());
     m_channels->setDefaultBitrateKbps(m_settings.defaultChannelBitrateKbps);
 
     connect(m_sessions.get(), &SessionRegistry::userOnline, m_users.get(), &UserService::onUserOnline);
@@ -371,10 +402,12 @@ void ServerApp::registerHandlers()
     m_dispatcher->registerHandler(proto::Envelope::kLoginReq, m_auth.get());
     m_dispatcher->registerHandler(proto::Envelope::kLogout, m_auth.get());
     m_dispatcher->registerHandler(proto::Envelope::kUserSearchReq, m_users.get());
+    m_dispatcher->registerHandler(proto::Envelope::kAccountRequest,m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kPersonalRequest, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kSpaceRequest, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kChatAction, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kChatSend, m_chat.get());
+    m_dispatcher->registerHandler(proto::Envelope::kChatSearchReq,m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kChatHistoryReq, m_chat.get());
     m_dispatcher->registerHandler(proto::Envelope::kFileOffer, m_files.get());
     m_dispatcher->registerHandler(proto::Envelope::kFileChunk, m_files.get());

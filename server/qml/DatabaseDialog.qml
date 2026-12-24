@@ -16,7 +16,7 @@ Dialog {
     padding: 22
     title: qsTr("Server database")
     closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
-    background: Rectangle { radius: panel.theme.radius; color: panel.theme.surface; border.color: panel.theme.border }
+    background: PanelSurface { radius: panel.theme.radius; color: panel.theme.surface; border.color: panel.theme.border }
     onOpened: {
         const values = Admin.databaseSettings()
         engine.currentIndex = values.postgres ? 1 : 0

@@ -22,7 +22,7 @@ Popup {
     onOpened: updateCounts()
     onDaysChanged: updateCounts()
     Timer { running: panel.visible; repeat: true; interval: 5000; onTriggered: panel.updateCounts() }
-    background: Rectangle { color: panel.theme.surface; radius: panel.theme.radius; border.color: panel.theme.border }
+    background: PanelSurface { color: panel.theme.surface; radius: panel.theme.radius; border.color: panel.theme.border }
     contentItem: ColumnLayout {
         spacing: 14
         RowLayout {

@@ -6,9 +6,21 @@
         <file>qml/ChannelWatchView.qml</file>
         <file>qml/ChatPage.qml</file>
         <file>qml/components/PressFeedback.qml</file>
+        <file>qml/components/PanelSurface.qml</file>
         <file>qml/components/Toggle.qml</file>
         <file>qml/components/ValueSlider.qml</file>
         <file>qml/components/ChoiceBox.qml</file>
+        <file>qml/components/Coin.qml</file>
+        <file>qml/components/WindowLayouts.qml</file>
+        <file>qml/components/PaneHandle.qml</file>
+        <file>qml/components/TypingDots.qml</file>
+        <file>qml/components/VoiceDraft.qml</file>
+        <file>qml/components/PersonCard.qml</file>
+        <file>qml/components/GiftPicker.qml</file>
+        <file>qml/components/GiftArt.qml</file>
+        <file>qml/components/AppMenu.qml</file>
+        <file>qml/components/AppMenuItem.qml</file>
+        <file>qml/components/SpacePanel.qml</file>
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/Avatar.qml</file>
         <file>qml/components/Brand.qml</file>
@@ -17,6 +29,7 @@
         <file>qml/components/ScreenSharePicker.qml</file>
         <file>qml/components/WindowSharePreview.qml</file>
         <file>qml/components/ChatThread.qml</file>
+        <file>qml/components/ChatSearchPane.qml</file>
         <file>qml/components/EmojiPicker.qml</file>
         <file>qml/components/Emoji.js</file>
         <file>qml/components/EmojiData.js</file>
@@ -39,6 +52,8 @@
         <file>qml/components/VideoSurface.qml</file>
         <file>qml/ExplorerPage.qml</file>
         <file>qml/HomePage.qml</file>
+        <file>qml/WalletPage.qml</file>
+        <file>qml/components/AccountBadge.qml</file>
         <file>qml/SessionWindow.qml</file>
         <file>qml/ImageView.qml</file>
         <file>qml/LoginPage.qml</file>

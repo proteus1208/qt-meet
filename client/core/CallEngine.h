@@ -41,6 +41,7 @@ class CallEngine : public QObject
     Q_OBJECT
 
 public:
+    static int audioMeter(const AVFrame *frame);
     CallEngine(NetworkClient *network, ResourceMonitor *monitor, const RtcConfig &config,
                QObject *parent = nullptr);
     ~CallEngine() override;

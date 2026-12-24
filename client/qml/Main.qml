@@ -6,13 +6,13 @@ import "components"
 
 ApplicationWindow {
     id: window
-    readonly property bool nativeCaption: Qt.platform.os === "windows" && !!Qt.ExpandedClientAreaHint
-    flags: Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
-           | (nativeCaption ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : 0)
+    readonly property bool nativeCaption: Qt.platform.os === "windows"
+    flags: Qt.Window | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
+           | (nativeCaption ? Qt.FramelessWindowHint : 0)
     header: DesktopHeader { host: window; admin: false; visible: window.nativeCaption }
     width: 1240
     height: 800
-    minimumWidth: 900
+    minimumWidth: 500
     minimumHeight: 620
     visible: true
     title: qsTr("QtMeet")

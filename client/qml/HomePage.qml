@@ -10,15 +10,18 @@ Page {
     objectName: "home"
     readonly property Theme theme: Theme {}
     property int currentNav: 0
-    readonly property bool compact: width < 1100
+    property real menuSize: 0
+    readonly property real railWidth: width<740 ? 76 : Math.min(width-580,menuSize || (width<1100 ? 76 : 184))
+    readonly property bool compact: railWidth < 150
     readonly property var sections: [qsTr("Chats"), qsTr("People"), qsTr("Meetings"),
-                                     qsTr("Files"), qsTr("Live channels"), qsTr("Transfers")]
-    readonly property var icons: ["chat", "people", "video", "folder", "live", "transfer"]
+                                     qsTr("Files"), qsTr("Live channels"), qsTr("Transfers"),qsTr("Wallet")]
+    readonly property var icons: ["chat", "people", "video", "folder", "live", "transfer","gift"]
     background: Rectangle { color: page.theme.bg }
     Component.onCompleted: Chat.searchUsers("")
 
     function navigate(index) {
         currentNav = index
+        if (index < 2 && chats.narrow) chats.showDirectory = true
         if (index === 1)
             chats.findPeople()
         if (index === 3)
@@ -100,7 +103,7 @@ Page {
         spacing: 0
         Rectangle {
             Layout.fillHeight: true
-            Layout.preferredWidth: page.compact ? 76 : 184
+            Layout.preferredWidth: page.railWidth
             color: page.theme.rail
             ColumnLayout {
                 anchors.fill: parent
@@ -120,7 +123,7 @@ Page {
                         required property int index
                         objectName: "nav" + index
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 43
+                        Layout.preferredHeight: page.height < 660 ? 37 : 43
                         alignLeft: !page.compact
                         kind: page.currentNav === index ? "selected" : "quiet"
                         glyph: page.icons[index]
@@ -174,15 +177,38 @@ Page {
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight
                         }
-                        Label { text: qsTr("Online"); color: page.theme.textMuted; font.pixelSize: 12 }
+                        RowLayout {
+                            spacing: 4
+                            Coin { size: 15 }
+                            Label {
+                                Layout.fillWidth: true
+                                text: String(Session.account.credits || 0) + (Session.account.premium ? "  ✦" : "")
+                                color: page.theme.textMuted
+                                elide: Text.ElideRight; font.pixelSize: 12; font.weight: Font.DemiBold
+                            }
+                        }
                     }
                 }
             }
         }
-        Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: page.theme.border }
-        StackLayout {
+        PaneHandle {
+            paneWidth: page.railWidth
+            onResized: value => page.menuSize = Math.min(278,Math.max(76,value))
+            onReset: page.menuSize = 0
+        }
+        Flickable {
+            id: workspace
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumWidth: 0
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: page.currentNav < 2 ? width : Math.max(770,width)
+            contentHeight: height
+            ScrollBar.horizontal: ScrollBar {}
+            StackLayout {
+            width: workspace.contentWidth
+            height: workspace.height
             currentIndex: Math.max(0, page.currentNav - 1)
             ChatPage {
                 id: chats
@@ -195,6 +221,11 @@ Page {
             ExplorerPage {}
             ChannelsPage {}
             TransfersPage {}
+            Item { WalletPage {
+                anchors.fill: parent; anchors.margins: 20
+                onAdminRequested: { page.navigate(0); Chat.openConversationWith(Session.account.adminId,"Admin"); chats.showThread() }
+            } }
+            }
         }
     }
 
@@ -211,7 +242,7 @@ Page {
             dark.checked = Shell.darkMode
             notifications.checked = Shell.notificationsEnabled
         }
-        background: Rectangle { color: page.theme.surface; radius: 18; border.color: page.theme.border }
+        background: PanelSurface { color: page.theme.surface; radius: 18; border.color: page.theme.border }
         contentItem: ColumnLayout {
             spacing: page.theme.gapLg
             Label { text: qsTr("Settings"); font.pixelSize: 23; font.weight: Font.DemiBold }

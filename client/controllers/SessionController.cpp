@@ -1,6 +1,9 @@
 #include "SessionController.h"
 
 #include <QFutureWatcher>
+#include <QJsonDocument>
+#include <QUrlQuery>
+#include <QUuid>
 #include <QUrl>
 #include <QTimer>
 #include <utility>
@@ -15,6 +18,11 @@ SessionController::SessionController(NetworkClient *network, QObject *parent)
     : QObject(parent)
     , m_network(network)
 {
+    connect(m_network,&NetworkClient::envelopeReceived,this,[this](const proto::Envelope &e) {
+        if (!m_loggedIn || !e.has_account_changed()) return;
+        if (m_accountBusy) m_refreshAccount=true;
+        else accountAction({});
+    });
     connect(&m_retry, &RetryCountdown::changed, this, &SessionController::retryChanged);
     connect(&m_retry, &RetryCountdown::elapsed, this, &SessionController::dial);
     connect(m_network, &NetworkClient::stateChanged, this, [this](NetworkClient::State state) {
@@ -274,10 +282,89 @@ void SessionController::logout()
     m_network->disconnectFromServer();
 }
 
+QUrl SessionController::collectibleUrl(const QString &asset) const
+{
+    if (!m_loggedIn || asset.isEmpty() || asset.contains('/') || asset.contains("..")) return {};
+    QUrl url(m_httpBaseUrl);
+    url.setPath("/collectibles/"+asset);
+    QUrlQuery query;
+    query.addQueryItem("t",m_token);
+    url.setQuery(query);
+    return url;
+}
+
+void SessionController::requestGifts(qint64 peer)
+{
+    if (!m_loggedIn || peer<=0) return;
+    auto e=EnvelopeFactory::request();
+    auto *r=e.mutable_account_request();
+    r->set_action(proto::AccountRequest::GIFT_PROFILE);
+    r->set_recipient(peer);
+    auto *watcher=new QFutureWatcher<proto::Envelope>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,peer,session=m_accountSession] {
+        watcher->deleteLater();
+        if (!m_loggedIn || m_accountSession!=session) return;
+        QVariantMap data;
+        try {
+            const auto res=watcher->result().account_result();
+            if (res.error().empty())
+                data=QJsonDocument::fromJson(QByteArray::fromStdString(res.state_json())).toVariant().toMap();
+        } catch (const std::exception &) {}
+        Q_EMIT giftsReady(peer,data["items"].toList(),data["receipts"].toList());
+    });
+    watcher->setFuture(m_network->request(e));
+}
+
+void SessionController::accountAction(const QVariantMap &request)
+{
+    if (!m_loggedIn || m_accountBusy) return;
+    proto::AccountRequest::Action op=proto::AccountRequest::STATUS;
+    if (!proto::AccountRequest::Action_Parse(request.value("op","STATUS").toString().toStdString(),&op)) return;
+    auto e=EnvelopeFactory::request();
+    auto *r=e.mutable_account_request();
+    r->set_action(op);
+    r->set_item(request.value("item").toLongLong());
+    r->set_seller(request.value("seller").toLongLong());
+    if (op==proto::AccountRequest::GIFT_PROFILE) return;
+    r->set_amount(request.value("amount").toLongLong());
+    r->set_recipient(request.value("recipient").toULongLong());
+    r->set_price(request.value("price").toLongLong());
+    r->set_quantity(request.value("quantity").toInt());
+    r->set_enabled(request.value("enabled").toBool());
+    r->set_badge(request.value("badge").toString().toStdString());
+    r->set_request_id(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+    m_accountBusy=true;
+    Q_EMIT accountChanged();
+    auto *watcher=new QFutureWatcher<proto::Envelope>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,op,session=m_accountSession] {
+        watcher->deleteLater();
+        if (!m_loggedIn || m_accountSession!=session) return;
+        QString error;
+        try {
+            const auto reply=watcher->result();
+            const auto &res=reply.account_result();
+            auto data=QJsonDocument::fromJson(QByteArray::fromStdString(res.state_json())).toVariant().toMap();
+            if (!res.error().empty()) error=QString::fromStdString(res.error());
+            else if (!data.isEmpty()) m_account=data;
+            else error=tr("Account unavailable. Check the server version.");
+        } catch (const std::exception &) { error=tr("Connection lost. Refresh to check your balance."); }
+        m_accountBusy=false;
+        Q_EMIT accountChanged();
+        if (!error.isEmpty() || op!=proto::AccountRequest::STATUS)
+            Q_EMIT accountResult(error.isEmpty() ? (op==proto::AccountRequest::GIFT ? tr("Gift sent.") : op==proto::AccountRequest::SEND_CREDITS ? tr("Credits sent.") : tr("Account updated.")) : error,!error.isEmpty());
+        if (std::exchange(m_refreshAccount,false)) accountAction({});
+    });
+    watcher->setFuture(m_network->request(e));
+}
+
 void SessionController::clearSession()
 {
     m_reconnect = false;
     m_loggedIn = false;
+    ++m_accountSession;
+    m_account.clear();
+    m_accountBusy=m_refreshAccount=false;
+    Q_EMIT accountChanged();
     m_token.clear();
     m_httpBaseUrl.clear();
     m_me.Clear();
@@ -443,6 +530,7 @@ void SessionController::onLoginReply(const proto::Envelope &reply)
     m_error.clear();
     Q_EMIT errorChanged();
     Q_EMIT sessionChanged();
+    accountAction({});
     if (saveFailed) Q_EMIT storageError(tr("Signed in, but this device could not save the login."));
     qCInfo(lcApp) << "Logged in as" << displayName() << "id" << userId();
 }

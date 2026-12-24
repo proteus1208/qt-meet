@@ -46,6 +46,8 @@ public:
 
     void setAutoAccept(bool enabled);
     bool restrictAccount(quint64 user, qint64 until);
+    quint64 adminId() const { return m_news.first; }
+    bool sendDirect(quint64 peer, const QString &text);
     bool postNews(const QString &message);
     bool resetPassword(quint64 user, const QString &password);
     void          setMulticastVideo(bool enabled, int ttl);

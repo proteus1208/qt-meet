@@ -49,6 +49,7 @@ private:
         QSet<UserId>               members;
         QHash<UserId, MemberMedia> media;
         bool                       isCall = false;
+        bool                       accepted = false;
     };
 
     void onCallInvite(const RequestContext &context, const proto::Envelope &envelope);

@@ -24,12 +24,12 @@ RowLayout {
         ink: access.account.restricted ? access.theme.danger : access.theme.text
         text: !access.account.restricted ? qsTr("Access") : access.account.until < 0 ? qsTr("Blocked")
               : qsTr("Until %1").arg(Qt.formatTime(new Date(access.account.until),"hh:mm"))
-        onClicked: options.open()
-        Menu {
+        onClicked: options.popup(this,0,height + 4)
+        AppMenu {
             id: options
-            MenuItem { text: qsTr("Restrict for 6 hours"); onTriggered: Admin.moderate(access.account.id,6) }
-            MenuItem { text: qsTr("Block indefinitely"); enabled: access.account.until !== -1; onTriggered: Admin.moderate(access.account.id,-1) }
-            MenuItem { text: qsTr("Restore access"); enabled: !!access.account.restricted; onTriggered: Admin.moderate(access.account.id,0) }
+            AppMenuItem { glyph: "clock"; text: qsTr("Restrict for 6 hours"); onTriggered: Admin.moderate(access.account.id,6) }
+            AppMenuItem { glyph: "block"; destructive: true; text: qsTr("Block indefinitely"); enabled: access.account.until !== -1; onTriggered: Admin.moderate(access.account.id,-1) }
+            AppMenuItem { glyph: "check"; text: qsTr("Restore access"); enabled: !!access.account.restricted; onTriggered: Admin.moderate(access.account.id,0) }
         }
     }
 }

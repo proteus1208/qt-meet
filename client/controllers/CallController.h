@@ -16,6 +16,7 @@
 
 namespace qm {
 
+class CaptureSource;
 class CallEngine;
 class NetworkClient;
 class ParticipantModel;
@@ -39,6 +40,7 @@ class CallController : public QObject
     Q_PROPERTY(QVariantList channels READ channels NOTIFY channelsChanged)
     Q_PROPERTY(QString peerName READ peerName NOTIFY stateChanged)
     Q_PROPERTY(qint64 peerId READ peerId NOTIFY stateChanged)
+    Q_PROPERTY(int previewLevel MEMBER m_previewLevel NOTIFY previewLevelChanged)
     Q_PROPERTY(int localLevel MEMBER m_localLevel NOTIFY localLevelChanged)
     Q_PROPERTY(bool micEnabled READ micEnabled WRITE setMicEnabled NOTIFY micEnabledChanged)
     Q_PROPERTY(bool videoCall READ videoCall NOTIFY stateChanged)
@@ -146,6 +148,7 @@ public:
 
     Q_INVOKABLE void attachVideoSink(qint64 userId, QVideoSink *sink);
     Q_INVOKABLE void detachVideoSink(qint64 userId);
+    Q_INVOKABLE void previewDevices(QVideoSink *sink,bool video,bool audio);
     Q_INVOKABLE void attachLocalPreview(QVideoSink *sink);
 
 Q_SIGNALS:
@@ -156,6 +159,8 @@ Q_SIGNALS:
     void meetingChanged();
     void channelChanged();
     void channelsChanged();
+    void previewLevelChanged();
+    void previewError(const QString &message);
     void localLevelChanged();
     void micEnabledChanged();
     void cameraEnabledChanged();
@@ -217,6 +222,8 @@ private:
     QString            m_peerName;
     UserId             m_peer = 0;
     bool               m_video = true;
+    CaptureSource *m_previewCapture=nullptr;
+    int m_previewLevel=0;
     int                m_localLevel = 0;
     bool               m_micEnabled = true;
     bool               m_cameraEnabled = true;

@@ -218,17 +218,43 @@ message SpaceList {
 }
 message SpacesChanged {}
 
+// Results are scoped to the authenticated member. Audit records never enter the protocol.
+message ChatSearchReq {
+  string query = 1;
+  uint64 conversation_id = 2;
+  uint64 before_message_id = 3;
+  bool mine = 4;
+}
+
+message ChatSearchRes {
+  message Hit {
+    uint64 message_id = 1;
+    uint64 conversation_id = 2;
+    uint64 peer_id = 3;
+    string title = 4;
+    string author = 5;
+    string snippet = 6;
+    int64 timestamp_ms = 7;
+    string kind = 8;
+  }
+  repeated Hit hits = 1;
+  uint64 next_before = 2;
+}
+
 message ChatHistoryReq {
   uint64 conversation_id   = 1;
   uint64 peer_user_id      = 2;
   uint64 before_message_id = 3;
   uint32 limit             = 4;
+  uint64 around_message_id = 5;
+  uint64 after_message_id  = 6;
 }
 
 message ChatHistoryRes {
   uint64           conversation_id = 1;
   repeated ChatEvt messages        = 2;
   bool             has_more        = 3;
+  bool             has_newer       = 4;
 }
 
 // ---------------------------------------------------------------- file share (upload over TCP, download over HTTP)
@@ -479,6 +505,24 @@ message ChannelEvt {
 
 // ---------------------------------------------------------------- envelope
 
+// Commands originate from the authenticated session. There are no client-side
+// grant, issue, credit or quota administration commands.
+message AccountRequest {
+  enum Action { STATUS = 0; BUY_PREMIUM = 1; RENEWAL = 2; BADGE = 3; BUY = 4; LIST = 5; GIFT = 6; RESET_USAGE = 7; SEND_CREDITS = 8; GIFT_PROFILE = 9; }
+  Action action = 1;
+  int64 item = 2;
+  int64 seller = 3;  // 0 = primary issue
+  int64 price = 4;   // expected unit price
+  int32 quantity = 5;
+  bool enabled = 6;
+  string badge = 7;
+  string request_id = 8;
+  uint64 recipient = 9; // Gift, profile or credit transfer target
+  int64 amount = 10; // Whole credits to transfer
+}
+message AccountResult { bytes state_json = 1; string error = 2; }
+message AccountChanged {}
+
 message Envelope {
   uint64 seq      = 1;
   uint64 reply_to = 2;  // seq of the request this answers, 0 for events
@@ -502,6 +546,12 @@ message Envelope {
     SpacesChanged spaces_changed = 37;
     PersonalRequest personal_request = 38;
     PersonalState personal_state = 39;
+
+    ChatSearchReq chat_search_req = 45;
+    ChatSearchRes chat_search_res = 46;
+    AccountRequest account_request = 47;
+    AccountResult account_result = 48;
+    AccountChanged account_changed = 49;
 
     FileOffer      file_offer       = 40;
     FileAccept     file_accept      = 41;

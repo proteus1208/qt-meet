@@ -46,6 +46,7 @@ public:
     void reject(const QString &clientMsgId);
     MessageId newestIncoming() const;
     QVariantMap latestPin() const;
+    Q_INVOKABLE int rowForMessage(qint64 id) const;
     Q_INVOKABLE QVariantMap selection(int first, int last, QVariantMap base, bool select) const;
     Q_INVOKABLE QString selectedText(const QVariantMap &selection) const;
 

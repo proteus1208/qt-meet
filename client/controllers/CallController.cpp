@@ -5,6 +5,7 @@
 #include <QFutureWatcher>
 #include <QMediaDevices>
 #include <QWindowCapture>
+#include <QVideoFrame>
 #include <QtGlobal>
 #include <algorithm>
 
@@ -17,6 +18,7 @@
 #include "core/NetworkClient.h"
 #include "media/BandwidthProfile.h"
 #include "media/MediaSource.h"
+#include "media/CaptureSource.h"
 #include "models/ParticipantModel.h"
 
 namespace qm {
@@ -786,6 +788,7 @@ void CallController::setInitialMedia(bool audio, bool video)
 
 void CallController::setJoining(bool joining)
 {
+    if (joining && m_previewCapture) previewDevices(nullptr,false,false);
     if (m_joining == joining)
         return;
     m_joining = joining;
@@ -1037,6 +1040,41 @@ void CallController::detachVideoSink(qint64 userId)
 {
     if (m_engine)
         m_engine->detachRemoteSink(m_channelPublisher ? m_channelPublisher : UserId(userId));
+}
+
+void CallController::previewDevices(QVideoSink *sink,bool video,bool audio)
+{
+    delete m_previewCapture;
+    m_previewCapture=nullptr;
+    if (m_previewLevel) { m_previewLevel=0; Q_EMIT previewLevelChanged(); }
+    if (sink) sink->setVideoFrame({});
+    if (m_state!=State::Idle || m_joining || !sink) return;
+    video=video && m_videoIndex>=0 && m_videoIndex<m_videoSources.size();
+    audio=audio && hasMicrophone();
+    if (!video && !audio) return;
+    // Local capture only. No encoder, RTC transport, or microphone monitoring.
+    auto *capture=m_previewCapture=new CaptureSource(this);
+    capture->open(video ? m_videoSources.at(m_videoIndex) : SourceSpec{},
+                  audio ? m_microphones.at(m_microphoneIndex) : SourceSpec{});
+    capture->setVideoEnabled(video);
+    capture->setAudioEnabled(audio);
+    // DirectShow may reject a forced preview size or frame rate. Let the device choose its native mode.
+    capture->setPreviewSink(sink);
+    connect(sink,&QObject::destroyed,capture,[this]{ previewDevices(nullptr,false,false); });
+    connect(capture,&CaptureSource::errorOccurred,this,&CallController::previewError);
+    if (audio) {
+        auto *meter=new QTimer(capture);
+        auto peak=std::make_shared<int>(0);
+        connect(capture,&CaptureSource::audioFrame,capture,[peak](const FrameRef &frame){
+            *peak=qMax(*peak,CallEngine::audioMeter(frame.get()));
+        });
+        connect(meter,&QTimer::timeout,capture,[this,peak]{
+            if (m_previewLevel!=*peak) { m_previewLevel=*peak; Q_EMIT previewLevelChanged(); }
+            *peak=0;
+        });
+        meter->start(90);
+    }
+    capture->start();
 }
 
 void CallController::attachLocalPreview(QVideoSink *sink)
@@ -1301,6 +1339,7 @@ void CallController::onParticipantEvent(const proto::ParticipantEvt &event)
 
 void CallController::setState(State state)
 {
+    if (state!=State::Idle && m_previewCapture) previewDevices(nullptr,false,false);
     if (m_state == state)
         return;
     const bool opening = m_state == State::Idle && state != State::Idle;

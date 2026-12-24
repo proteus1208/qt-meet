@@ -4,6 +4,12 @@
 
 #include <QSet>
 #include <QDateTime>
+#include <QImageReader>
+#include <QMimeDatabase>
+#include <QBuffer>
+#include <QFileInfo>
+#include <QDir>
+#include <QUuid>
 #include <QTimer>
 #include "rtc/MulticastVideo.h"
 #include <QtConcurrent>
@@ -165,6 +171,93 @@ QVariantList AdminController::onlineUsers() const
 int AdminController::connectionCount() const
 {
     return m_connectionCount;
+}
+
+void AdminController::manageAccount(qint64 uid,const QVariantMap &request)
+{
+    if (!running()) return;
+    const auto epoch=m_spaceSession;
+    const auto submit=[this,uid,epoch](const QVariantMap &command,const QString &imported={}) {
+        if (!running() || epoch!=m_spaceSession || command.contains("error")) {
+            if (!imported.isEmpty()) QFile::remove(imported);
+            Q_EMIT accountReady(uid,{{"error",command.value("error",tr("Server stopped."))}});
+            return;
+        }
+        auto *watcher=new QFutureWatcher<QVariantMap>(this);
+        connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,uid,epoch,imported] {
+            watcher->deleteLater();
+            auto state=watcher->result();
+            if (!uid && state.contains("items") && running() && epoch==m_spaceSession) {
+                const QDir folder(m_server->settings().dataDir+"/blobs/collectibles");
+                auto items=state["items"].toList();
+                for (auto &entry:items) {
+                    auto row=entry.toMap();
+                    row["source"]=QUrl::fromLocalFile(folder.filePath(QFileInfo(row["asset"].toString()).fileName()));
+                    entry=row;
+                }
+                state["items"]=items;
+            }
+            if (state.contains("error") && !imported.isEmpty()) QFile::remove(imported);
+            if (running() && epoch==m_spaceSession) Q_EMIT accountReady(uid,state);
+        });
+        watcher->setFuture(m_server->storage()->account(uid,command,true));
+    };
+    const auto op=request.value("op").toString();
+    const auto source=request.value("source").toUrl().toLocalFile();
+    if (op!="ISSUE" && (op!="EMOJI" || source.isEmpty())) { submit(request); return; }
+    const auto folder=m_server->settings().dataDir+"/blobs/collectibles/";
+    auto *job=new QFutureWatcher<QVariantMap>(this);
+    connect(job,&QFutureWatcherBase::finished,this,[submit,job,folder] {
+        job->deleteLater();
+        auto data=job->result();
+        const auto asset=data.value("asset").toString();
+        submit(data,asset.isEmpty()?QString():folder+asset);
+    });
+    job->setFuture(QtConcurrent::run([request,folder,source,op]() -> QVariantMap {
+        const auto fail=[](const QString &s){ return QVariantMap{{"error",s}}; };
+        QVariantMap data=request;
+        QFileInfo info(source);
+        if (source.isEmpty() || !info.isFile() || info.size()<=0) return fail(tr("Choose a local media file."));
+        const auto ext=info.suffix().toLower();
+        const bool video=QStringList{"mp4","webm","mov"}.contains(ext);
+        if (video && op=="EMOJI") return fail(tr("Choose a still image."));
+        if (video) {
+            const auto type=QMimeDatabase().mimeTypeForFile(source,QMimeDatabase::MatchContent).name();
+            if (!type.startsWith("video/") && type!="application/mp4") return fail(tr("Choose a valid video file."));
+        }
+        if (!video) {
+            QImageReader reader(source);
+            if (!QStringList{"png","jpg","jpeg","webp","gif"}.contains(ext) || !reader.canRead())
+                return fail(tr("Unsupported image."));
+            if (op=="EMOJI") {
+                if (reader.size().isValid()) reader.setScaledSize(reader.size().scaled(56,56,Qt::KeepAspectRatio));
+                const auto picture=reader.read().scaled(56,56,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+                QByteArray bytes;
+                QBuffer b(&bytes);
+                b.open(QIODevice::WriteOnly);
+                if (picture.isNull() || !picture.save(&b,"PNG")) return fail(tr("Invalid image."));
+                data["picture"]="data:image/png;base64,"+QString::fromLatin1(bytes.toBase64());
+                return data;
+            }
+        }
+        const auto name=QUuid::createUuid().toString(QUuid::WithoutBraces)+"."+ext;
+        if (!QDir().mkpath(folder) || !QFile::copy(source,folder+name)) return fail(tr("Could not store this media file."));
+        data["asset"]=name;
+        data["media"]=video?"video":ext=="gif"?"gif":"image";
+        return data;
+    }));
+}
+
+void AdminController::searchAudit(qint64 chat,const QString &query,bool removedOnly,qint64 before)
+{
+    if (!running()) return;
+    auto *watcher=new QFutureWatcher<QVariantMap>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,serial=++m_auditRequest,session=m_spaceSession] {
+        watcher->deleteLater();
+        if (!running() || session!=m_spaceSession || serial!=m_auditRequest) return;
+        Q_EMIT auditReady(watcher->result());
+    });
+    watcher->setFuture(m_server->storage()->audit(chat,query,removedOnly,before));
 }
 
 QVariantMap AdminController::activity(int days) const
@@ -688,6 +781,79 @@ QString AdminController::issueBotKey(const QString &name, qint64 rotate)
     return token;
 }
 
+void AdminController::bulkUsers(const QVariantList &ids,const QString &action,const QStringList &confirmed)
+{
+    if (!running() || ids.isEmpty()) return;
+    auto *job=new QFutureWatcher<QVariantMap>(this);
+    connect(job,&QFutureWatcherBase::finished,this,[this,job,action,epoch=m_spaceSession] {
+        job->deleteLater();
+        if (!running() || epoch!=m_spaceSession) return;
+        const auto state=job->result();
+        if (!state.contains("error") && action!="CHECK") {
+            if (action=="DELETE" || action=="SKIP") {
+                for (const auto &id:state["changed"].toList()) m_server->restrictAccount(id.toULongLong(),-1);
+                auto update=EnvelopeFactory::event();
+                update.mutable_spaces_changed();
+                m_server->sessions()->broadcastAll(update);
+            }
+            refreshStats();
+        }
+        Q_EMIT bulkFinished(action,state);
+    });
+    job->setFuture(m_server->storage()->account(0,{{"op","BULK"},{"ids",ids},{"action",action},{"confirmed",confirmed}},true));
+}
+
+bool AdminController::savePermissions(quint64 id,const QString &role,bool groups,bool channels)
+{
+    if (!running() || !m_server->storage()->setCreationRights(id,role,groups,channels).result()) {
+        Q_EMIT errorOccurred(tr("Could not save the account permissions."));
+        return false;
+    }
+    refreshStats();
+    return true;
+}
+
+bool AdminController::sendDirect(quint64 peer,const QString &text)
+{
+    if (running() && m_server->sendDirect(peer,text)) return true;
+    Q_EMIT errorOccurred(tr("Could not deliver this message. Check the account and connection."));
+    return false;
+}
+
+void AdminController::loadInbox()
+{
+    if (!running()) return;
+    auto *watcher=new QFutureWatcher<QList<RecentChatRecord>>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,epoch=m_spaceSession] {
+        watcher->deleteLater();
+        if (!running() || epoch!=m_spaceSession) return;
+        QVariantList rows;
+        for (const auto &chat:watcher->result())
+            rows.append(QVariantMap{{"peer",chat.peer},{"preview",chat.preview},{"time",chat.timestampMs},
+                                    {"unread",chat.unread},{"lastId",chat.lastId}});
+        Q_EMIT inboxReady(rows);
+    });
+    watcher->setFuture(m_server->storage()->recentChats(m_server->adminId()));
+}
+
+void AdminController::loadThread(quint64 peer,quint64 before)
+{
+    if (!running() || !peer) return;
+    auto *watcher=new QFutureWatcher<QVariantList>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,peer,before,epoch=m_spaceSession,request=++m_threadRequest] {
+        watcher->deleteLater();
+        if (!running() || epoch!=m_spaceSession || request!=m_threadRequest) return;
+        const auto rows=watcher->result();
+        if (!before && !rows.isEmpty()) {
+            const auto last=rows.last().toMap();
+            m_server->storage()->changeMessage(last["room"].toULongLong(),last["id"].toULongLong(),
+                                                m_server->adminId(),StorageManager::MarkRead);
+        }
+        Q_EMIT threadReady(peer,before,rows);
+    });
+    watcher->setFuture(m_server->storage()->adminThread(m_server->adminId(),peer,before));
+}
+
 bool AdminController::postNews(const QString &message)
 {
     if (running() && m_server->postNews(message)) return true;
@@ -729,6 +895,9 @@ void AdminController::refreshStats()
         for (const UserRecord &user : found) {
             const bool online = sessions && sessions->isOnline(user.id);
             auto row = userRow(user.id, user.displayName, user.username, online, user.approved);
+            row["roleName"] = user.roleName;
+            row["canGroup"] = user.canCreateGroup;
+            row["canChannel"] = user.canCreateChannel;
             row["rate"] = sessions ? sessions->activity(user.id) : 0;
             row["until"] = user.restrictedUntil;
             row["restricted"] = user.restrictedUntil<0 || user.restrictedUntil>QDateTime::currentMSecsSinceEpoch();

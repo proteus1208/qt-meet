@@ -14,12 +14,19 @@ Rectangle {
     color: "#11172a"
     radius: 9
     clip: true
-    readonly property bool active: visible && inView && selected && !!fileId
+    property bool settled:false
+    readonly property bool active: visible && inView && (settled || selected) && !!fileId
+    Timer {
+        running: tile.visible && tile.inView && !!tile.fileId && !tile.settled
+        interval:160
+        onTriggered:tile.settled=true
+    }
+    onActiveChanged: if (!active) settled=false
     function stamp(ms) {
         const sec = Math.floor(ms / 1000)
         return Math.floor(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + (sec % 60)
     }
-    onFileIdChanged: { poster.source = ""; loadCover.restart() }
+    onFileIdChanged: { settled=false; poster.source = ""; loadCover.restart() }
     onInViewChanged: {
         if (inView) loadCover.restart()
         else if (selected) stopPlayback()
@@ -29,7 +36,7 @@ Rectangle {
         id: loadCover
         interval: 220
         running: true
-        onTriggered: if (tile.visible && tile.inView && tile.fileId && !tile.selected)
+        onTriggered: if (tile.visible && tile.inView && tile.fileId && !tile.active)
                          poster.source = Chat.videoPoster(tile.fileId)
     }
     Connections {
@@ -66,6 +73,12 @@ Rectangle {
         sourceComponent: Item {
             id: controls
             objectName: "inlinePlayer"
+            // Clear the source before the output items detach. Otherwise Qt may
+            // reopen the last loop iteration and seek during player teardown.
+            Component.onDestruction: {
+                media.stop()
+                media.source=""
+            }
             readonly property MediaPlayer player: media
             readonly property bool playing: media.playbackState === MediaPlayer.PlayingState
             function toggle() {
@@ -82,7 +95,8 @@ Rectangle {
             MediaPlayer {
                 id: media
                 videoOutput: surface
-                audioOutput: AudioOutput { id: sound }
+                loops: MediaPlayer.Infinite
+                audioOutput: AudioOutput { id: sound; muted:!tile.selected }
                 Component.onCompleted: {
                     source = Chat.attachmentUrl(tile.fileId)
                     play()
@@ -140,7 +154,7 @@ Rectangle {
                         ink: "white"
                         glyph: sound.muted ? "muted" : "speaker"
                         hint: sound.muted ? qsTr("Unmute") : qsTr("Mute")
-                        onClicked: sound.muted = !sound.muted
+                        onClicked: if (sound.muted) tile.startPlayback(); else tile.stopPlayback()
                     }
                 }
             }

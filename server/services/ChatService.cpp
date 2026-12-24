@@ -1,6 +1,7 @@
 #include "ChatService.h"
 #include <QFile>
 #include <QSet>
+#include <QJsonDocument>
 
 #include "common/EnvelopeFactory.h"
 #include "common/Logger.h"
@@ -70,6 +71,25 @@ MessageRecord ChatService::publish(UserId author, ConversationId room, const QSt
 void ChatService::handle(const RequestContext &context, const proto::Envelope &envelope)
 {
     switch (envelope.body_case()) {
+    case proto::Envelope::kAccountRequest: {
+        if (!context.user) return;
+        const auto &r=envelope.account_request();
+        auto reply=EnvelopeFactory::reply(envelope);
+        auto *out=reply.mutable_account_result();
+        if (r.ByteSizeLong()>512 || !proto::AccountRequest::Action_IsValid(r.action())) {
+            out->set_error("Invalid account command.");
+        } else {
+            const QVariantMap command{{"op",QString::fromStdString(proto::AccountRequest::Action_Name(r.action()))},
+                {"price",qint64(r.price())},{"quantity",r.quantity()},{"item",qint64(r.item())},{"seller",qint64(r.seller())},
+                {"recipient",qint64(r.recipient())},{"amount",qint64(r.amount())},{"enabled",r.enabled()},{"badge",QString::fromStdString(r.badge())},{"key",QString::fromStdString(r.request_id())}};
+            const auto state=m_storage->account(context.user,command).result();
+            if (state.isEmpty() || state.contains("error"))
+                out->set_error(state.value("error","Account unavailable.").toString().toStdString());
+            else out->set_state_json(QJsonDocument::fromVariant(state).toJson(QJsonDocument::Compact).toStdString());
+        }
+        m_sessions->sendToConn(context.conn,reply);
+        break;
+    }
     case proto::Envelope::kPersonalRequest: {
         if (!context.user) return;
         using R = proto::PersonalRequest;
@@ -118,7 +138,7 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
         const auto id = a.conversation_id();
         const auto members = m_storage->members(id).result();
         if (!context.user || !members.contains(context.user)) return;
-        if (a.kind() != Action::READ && !m_storage->isMember(id,context.user,true).result()) {
+        if (a.kind() != Action::READ && a.kind() != Action::REACT && !m_storage->isMember(id,context.user,true).result()) {
             m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
                 QStringLiteral("This channel is read-only.")));
             return;
@@ -165,6 +185,23 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
     case proto::Envelope::kChatSend:
         onSend(context, envelope);
         break;
+    case proto::Envelope::kChatSearchReq: {
+        if (!context.user) return;
+        const auto &request=envelope.chat_search_req();
+        if (request.query().size()>512) {
+            m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_INVALID,"Query too long."));
+            return;
+        }
+        auto result=m_storage->searchMessages(context.user,request).result();
+        if (!result) {
+            m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_INVALID,"Search unavailable."));
+            return;
+        }
+        auto reply=EnvelopeFactory::reply(envelope);
+        reply.mutable_chat_search_res()->Swap(&*result);
+        m_sessions->sendToConn(context.conn,reply);
+        break;
+    }
     case proto::Envelope::kChatHistoryReq:
         onHistory(context, envelope);
         break;
@@ -235,7 +272,7 @@ void ChatService::onSend(const RequestContext &context, const proto::Envelope &e
     if (record.id == 0) {
         m_sessions->sendToConn(context.conn,
                                EnvelopeFactory::error(envelope, proto::ERR_INTERNAL,
-                                                      QStringLiteral("Cannot save message")));
+                                                      record.error.isEmpty() ? QStringLiteral("Cannot save message") : record.error));
         return;
     }
 
@@ -275,17 +312,31 @@ void ChatService::onHistory(const RequestContext &context, const proto::Envelope
     }
 
     const int limit = req.limit() == 0 ? 50 : int(qBound(1u, req.limit(), 100u));
-    const QList<MessageRecord> rows =
-        m_storage->history(conversation, req.before_message_id(), limit + 1, context.user).result();
-
-    // history() returns oldest-first among the newest (limit+1) rows; drop the extra oldest.
-    const bool hasMore = rows.size() > limit;
-    const QList<MessageRecord> page = hasMore ? rows.mid(1) : rows;
+    // Bound both directions separately. Every slice applies the same membership,
+    // per-user clearing and private-recipient rules in StorageManager::history.
+    const auto anchor=req.around_message_id();
+    const auto after=req.after_message_id();
+    QList<MessageRecord> page;
+    bool hasMore=false,hasNewer=false;
+    if (!after) {
+        const int count=anchor ? limit/2+1 : limit;
+        page=m_storage->history(conversation,anchor ? anchor+1 : req.before_message_id(),count+1,context.user).result();
+        hasMore=page.size()>count;
+        if (hasMore) page.removeFirst();
+    }
+    if (after || anchor) {
+        const int count=limit-int(page.size());
+        auto later=m_storage->history(conversation,after ? after : anchor,count+1,context.user,true).result();
+        hasNewer=later.size()>count;
+        if (hasNewer) later.removeLast();
+        page.append(later);
+    }
 
     proto::Envelope reply = EnvelopeFactory::reply(envelope);
     auto *res = reply.mutable_chat_history_res();
     res->set_conversation_id(conversation);
     res->set_has_more(hasMore);
+    res->set_has_newer(hasNewer);
 
     for (const MessageRecord &message : page) {
         std::optional<FileRecord> file;

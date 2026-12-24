@@ -35,7 +35,7 @@ Popup {
     padding: 20
     opacity: drawing ? 0 : 1
     closePolicy: drawing ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    background: Rectangle { color: picker.theme.surface; radius: picker.theme.radius; border.color: picker.theme.border }
+    background: PanelSurface { color: picker.theme.surface; radius: picker.theme.radius; border.color: picker.theme.border }
     Overlay.modal: Rectangle { color: picker.drawing ? "transparent" : "#87070b17" }
     Connections {
         target: picker.desktop

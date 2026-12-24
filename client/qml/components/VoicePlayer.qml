@@ -9,6 +9,17 @@ RowLayout {
     id: root
     required property string fileId
     required property bool selected
+    property bool note:false
+    property bool failed:false
+    onSelectedChanged: failed=false
+    Connections {
+        target:Chat
+        function onPreviewReady(key,url) {
+            if (!root.note || key!=="voice:"+root.fileId || !root.selected) return
+            if (!url.toString()) { root.stop(); root.failed=true }
+            else if (root.media) { root.media.source=url; root.media.play() }
+        }
+    }
     signal start()
     signal stop()
     readonly property var media: playback.item
@@ -21,13 +32,16 @@ RowLayout {
         sourceComponent: MediaPlayer {
             objectName: "voicePlayback"
             audioOutput: AudioOutput {}
-            source: Chat.attachmentUrl(root.fileId)
-            Component.onCompleted: play()
+            Component.onCompleted: {
+                source=root.note ? Chat.voiceNote(root.fileId) : Chat.attachmentUrl(root.fileId)
+                if (source.toString()) play()
+            }
             onMediaStatusChanged: if (mediaStatus === MediaPlayer.EndOfMedia) root.stop()
         }
     }
     ActionButton {
         objectName: "voicePlay"
+        readonly property var player:root.media
         readonly property real mediaDuration: root.media ? root.media.duration : 0
         glyph: root.playing ? "pause" : "play"
         kind: "selected"
@@ -52,7 +66,8 @@ RowLayout {
     }
     Label {
         readonly property int seconds: root.media ? Math.floor((root.media.position || root.media.duration)/1000) : 0
-        text: !root.media ? qsTr("Audio") : root.media.error ? qsTr("Error") :
+        text: root.failed ? qsTr("Retry") : !root.media ? qsTr("Audio") : root.media.error ? qsTr("Error") :
+            !root.media.source.toString() ? qsTr("Loading…") :
             Math.floor(seconds/60) + ":" + String(seconds%60).padStart(2,"0")
         font.pixelSize: 12
     }

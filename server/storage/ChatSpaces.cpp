@@ -1,4 +1,5 @@
 #include "ChatSpaces.h"
+#include "ChatSearch.h"
 #include "StorageTypes.h"
 #include "common/Logger.h"
 #include <QDateTime>
@@ -60,14 +61,14 @@ bool directory(QSqlDatabase db, qint64 me, bool admin, proto::SpaceList &out)
                     ELSE substr(coalesce(nullif(lastmsg.text,''),f.name),1,160) END,lastmsg.timestamp_ms,
                u.service,s.departing,
                (SELECT count(*) FROM messages x WHERE x.conversation_id=m.conversation_id
-                AND x.from_user<>m.user_id AND x.deleted=0 AND x.id>coalesce((SELECT last_seen FROM chat_reads
+                AND (x.recipient=0 OR x.recipient=m.user_id) AND x.from_user<>m.user_id AND x.deleted=0 AND x.id>coalesce((SELECT last_seen FROM chat_reads
                    WHERE user_id=m.user_id AND conversation_id=m.conversation_id),0)),s.picture
           FROM chat_spaces s JOIN conversations c ON c.id=s.conversation_id
           JOIN users u ON u.id=s.owner_id
           LEFT JOIN conversation_members m ON m.conversation_id=s.conversation_id AND m.user_id=?
           LEFT JOIN chat_applications a ON a.conversation_id=s.conversation_id AND a.user_id=?
           LEFT JOIN chat_writers w ON w.conversation_id=s.conversation_id AND w.user_id=?
-          LEFT JOIN messages lastmsg ON lastmsg.id=(SELECT max(id) FROM messages WHERE conversation_id=m.conversation_id)
+          LEFT JOIN messages lastmsg ON lastmsg.id=(SELECT max(id) FROM messages WHERE conversation_id=m.conversation_id AND (recipient=0 OR recipient=m.user_id))
           LEFT JOIN files f ON f.file_id=lastmsg.file_id
          WHERE s.archived=0 OR ?=1 ORDER BY lower(s.title),s.conversation_id)",
          {me,me,me,int(admin)})) return false;
@@ -109,6 +110,12 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
     QSqlQuery q(db);
     if (action == Request::CREATE) {
         if (admin || me <= 0) return denied;
+        if (!run(q,"SELECT can_group,can_channel FROM users WHERE id=? AND service='' AND approved=1 "
+                   "AND restricted_until>=0 AND restricted_until<=?",{me,now}) || !q.next()) return denied;
+        if (!q.value(r.channel() ? 1 : 0).toBool())
+            return r.channel() ? QObject::tr("Your role cannot create channels.")
+                               : QObject::tr("Your role cannot create groups.");
+        q.finish();
         if (!run(q,"INSERT INTO conversations(kind,created_ms) VALUES(?,?) RETURNING id",
                  {int(r.channel() ? Kind::Channel : Kind::Group),now}) || !q.next()) return failed;
         const qint64 id = q.value(0).toLongLong();
@@ -128,6 +135,8 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
     const bool newsPhoto = admin && action==Request::PHOTO && q.value(4).toString()=="news";
     if (q.value(4).toString()=="news" && !newsPhoto) return denied;
     if (admin && action == Request::DELETE_SPACE) {
+        q.finish();
+        if (!archiveMessages(db,id,0,0)) return failed;
         // Remove conversation data and attachment references in this transaction.
         // Shared content can still be referenced by another upload or chat.
         if (!run(q,"DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?)",{id})
@@ -247,7 +256,7 @@ proto::SpaceList manageChatSpaces(QSqlDatabase db, UserId user, const Request &r
     return out;
 }
 
-bool chatAccess(QSqlDatabase db, ConversationId id, UserId user, bool writing, QString *spaceTitle)
+bool chatAccess(QSqlDatabase db, ConversationId id, UserId user, bool writing, QString *spaceTitle, bool reacting)
 {
     QSqlQuery q(db);
     if (!run(q,"SELECT c.kind,s.title,s.owner_id,s.archived,w.user_id FROM conversation_members m "
@@ -258,13 +267,14 @@ bool chatAccess(QSqlDatabase db, ConversationId id, UserId user, bool writing, Q
              {qint64(id),qint64(user),QDateTime::currentMSecsSinceEpoch()}) || !q.next()) return false;
     const auto kind = Kind(q.value(0).toInt());
     if (kind==Kind::Direct && writing) {
-        return run(q,"SELECT 1 FROM blocked_peers b JOIN conversation_members p ON p.conversation_id=? "
-                     "WHERE (b.user_id=? AND b.peer=p.user_id) OR (b.peer=? AND b.user_id=p.user_id)",
+        return run(q,"SELECT 1 FROM conversation_members p JOIN users u ON u.id=p.user_id "
+                     "WHERE p.conversation_id=? AND (u.service='removed' OR EXISTS (SELECT 1 FROM blocked_peers b "
+                     "WHERE (b.user_id=? AND b.peer=p.user_id) OR (b.peer=? AND b.user_id=p.user_id)))",
                    {qint64(id),qint64(user),qint64(user)}) && !q.next();
     }
     if (kind == Kind::Direct || kind == Kind::Meeting) return true;
     if (q.value(1).isNull() || q.value(3).toBool()) return false;
     if (spaceTitle) *spaceTitle = q.value(1).toString();
-    return !writing || kind == Kind::Group || q.value(2).toULongLong() == user || !q.value(4).isNull();
+    return !writing || (reacting && kind==Kind::Channel) || kind == Kind::Group || q.value(2).toULongLong() == user || !q.value(4).isNull();
 }
 } // namespace qm

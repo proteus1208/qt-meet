@@ -14,16 +14,76 @@ ColumnLayout {
     readonly property Theme theme: Theme {}
     readonly property int inset: compact ? theme.gap : theme.inset
     readonly property string destination: root.conversation.activePeerId ? "p" + root.conversation.activePeerId : "c" + root.conversation.activeConversationId
+    property var flashed: 0
+    property string highlight: ""
+    Timer { id: flashTimer; interval: 2000; onTriggered: { root.flashed=0; root.highlight="" } }
+    function jump(id,term) {
+        const chat=conversation.activeConversationId
+        Qt.callLater(function() {
+            if (!id || chat!==root.conversation.activeConversationId) return
+            const index=root.conversation.messages.rowForMessage(id)
+            if (index<0) return
+            glide.stop()
+            list.cancelFlick()
+            root.highlight=term || ""
+            root.flashed=id
+            list.forceLayout()
+            list.positionViewAtIndex(index,ListView.Center)
+            flashTimer.restart()
+        })
+    }
+    function marked(raw,term) {
+        if (!term) return ""
+        const escape=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\n/g,"<br>")
+        const pattern=new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"gi")
+        let result="",start=0,hit
+        while ((hit=pattern.exec(raw))!==null) {
+            result+=escape(raw.slice(start,hit.index)) + '<span style="background-color:#ffdf72;color:#20182d">' + escape(hit[0]) + "</span>"
+            start=pattern.lastIndex
+        }
+        return start ? result+escape(raw.slice(start)) : ""
+    }
+    component MediaCorners: Item {
+        anchors.fill: parent
+        required property color fill
+        z: 3
+        id: corners
+        Repeater {
+            model: 4
+            Canvas {
+                required property int index
+                width: 14; height: width
+                x: index===0 || index===3 ? 0 : corners.width-width
+                y: index<2 ? 0 : corners.height-height
+                rotation: index*90
+                property color ink: corners.fill
+                onInkChanged: requestPaint()
+                onPaint: {
+                    const c=getContext("2d")
+                    c.clearRect(0,0,width,height)
+                    c.fillStyle=ink
+                    c.beginPath()
+                    c.moveTo(0,0)
+                    c.lineTo(width,0)
+                    c.arc(width,height,width,-Math.PI/2,-Math.PI,true)
+                    c.closePath()
+                    c.fill()
+                }
+            }
+        }
+    }
     property var playingId: 0
     property var drafts: ({})
     property var replyId: 0
     property string replyText
     property var target: ({})
+    readonly property bool canReact: conversation.canSend || (!!conversation.activeSpace.channel
+        && !!conversation.activeSpace.member && !conversation.activeSpace.archived)
     property var chosen: ({})
     readonly property int selectedCount: Object.keys(chosen).length
     property var deleting: []
     function react(id, emoji, current) {
-        if (id && root.conversation.canSend) root.conversation.react(id, emoji === current ? "" : emoji)
+        if (id && root.canReact) root.conversation.react(id, emoji === current ? "" : emoji)
     }
     function confirmDelete(ids) { deleting = ids; confirm.open() }
     Shortcut {
@@ -53,7 +113,7 @@ ColumnLayout {
         padding: 12
         margins: 8
         focus: true
-        background: Rectangle { radius: root.theme.radius; color: root.theme.surface; border.color: root.theme.border }
+        background: PanelSurface { radius: root.theme.radius; color: root.theme.surface; border.color: root.theme.border }
         contentItem: ColumnLayout {
             spacing: 8
             RowLayout {
@@ -77,14 +137,12 @@ ColumnLayout {
             }
         }
     }
-    Menu {
+    AppMenu {
         id: actions
         objectName: "messageActions"
         width: 278
-        padding: 5
-        background: Rectangle { color: root.theme.surface; border.color: root.theme.border; radius: root.theme.radius }
         Item {
-            visible: root.conversation.canSend
+            visible: root.canReact
             implicitHeight: visible ? 40 : 0
             implicitWidth: 266
             Row {
@@ -109,18 +167,18 @@ ColumnLayout {
                 }
             }
         }
-        MenuItem {
-            visible: root.conversation.canSend
+        AppMenuItem { glyph: "emoji";
+            visible: root.canReact
             height: visible ? implicitHeight : 0
             text: qsTr("More reactions…")
             onTriggered: moreReactions.open()
         }
-        MenuItem {
+        AppMenuItem { glyph: "check";
             text: root.chosen[root.target.id] !== undefined ? qsTr("Deselect") : qsTr("Select")
             onTriggered: root.chosen = root.conversation.messages.selection(root.target.row, root.target.row,
                                                                 root.chosen, root.chosen[root.target.id] === undefined)
         }
-        MenuItem {
+        AppMenuItem { glyph: "reply";
             visible: root.conversation.canSend
             height: visible ? implicitHeight : 0
             text: qsTr("Reply")
@@ -130,14 +188,14 @@ ColumnLayout {
                 root.focusInput()
             }
         }
-        MenuItem { text: qsTr("Copy"); onTriggered: root.conversation.copyText(root.target.body) }
-        MenuItem {
+        AppMenuItem { glyph: "copy"; text: qsTr("Copy"); onTriggered: root.conversation.copyText(root.target.body) }
+        AppMenuItem { glyph: "pin";
             visible: root.conversation.canSend
             height: visible ? implicitHeight : 0
             text: root.target.pinned ? qsTr("Unpin") : qsTr("Pin")
             onTriggered: root.conversation.pinMessage(root.target.id, !root.target.pinned)
         }
-        MenuItem {
+        AppMenuItem { glyph: "trash"; destructive: true;
             visible: root.conversation.canSend && !!root.target.mine
             height: visible ? implicitHeight : 0
             text: qsTr("Delete…")
@@ -146,8 +204,20 @@ ColumnLayout {
     }
     Dialog {
         id: confirm
+        background: PanelSurface {}
         anchors.centerIn: Overlay.overlay
-        title: qsTr("Delete %1 for everyone?").arg(root.deleting.length)
+        title: root.deleting.length === 1 ? qsTr("Delete message for everyone?") :
+               qsTr("Delete %1 messages for everyone?").arg(root.deleting.length)
+        parent: Overlay.overlay
+        implicitWidth: 410
+        width: Math.min(implicitWidth, parent.width - 24)
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("The messages will disappear from the chat. Server administrators can still read them in Audit.")
+            }
+        }
         modal: true
         standardButtons: Dialog.Cancel | Dialog.Ok
         onAccepted: {
@@ -158,7 +228,7 @@ ColumnLayout {
     property string previous: ""
     property url draftImage
     readonly property bool hasImage: draftImage.toString().length > 0
-    readonly property bool reading: visible && !!Window.window && Window.window.active
+    readonly property bool reading: visible && !root.conversation.searchAnchor && !!Window.window && Window.window.active
                                     && Window.window.visible && Window.window.visibility !== Window.Minimized
     function updateReader() {
         if (reading) root.conversation.visibleThread = root
@@ -232,19 +302,42 @@ ColumnLayout {
             delete keep[id]
             root.chosen = keep
         }
-        function onHistoryReady() { Qt.callLater(list.positionViewAtEnd) }
+        function onHistoryReady() {
+            if (root.conversation.searchAnchor) root.jump(root.conversation.searchAnchor,root.conversation.matchTerm)
+            else Qt.callLater(list.positionViewAtEnd)
+        }
+        function onPinnedHere(id) { root.jump(id,"") }
     }
     Connections {
         target: root.conversation.messages
         property bool follow: true
-        function onModelReset() { root.chosen = ({}) }
+        function onModelReset() { root.chosen = ({}); root.flashed=0; root.highlight="" }
         function onRowsAboutToBeInserted(parent, first, last) {
             list.animateNew = first === list.count && first === last
             follow = list.atYEnd || list.count === 0 || list.remaining < 90
         }
         function onRowsInserted(parent, first, last) {
             // Leave the viewport anchored when earlier history is prepended.
-            if (follow && first > 0) Qt.callLater(list.followNew)
+            if (follow && first > 0 && !root.flashed && !root.conversation.searchAnchor) Qt.callLater(list.followNew)
+        }
+    }
+    RowLayout {
+        visible: !!root.conversation.searchAnchor
+        Layout.fillWidth: true
+        Layout.leftMargin: root.inset
+        Layout.rightMargin: root.inset
+        Glyph { name: "search"; color: root.theme.accent; size: 16 }
+        Label {
+            text: qsTr("Search result")
+            color: root.theme.accent
+            Layout.fillWidth: true
+            elide: Text.ElideRight
+        }
+        ActionButton {
+            objectName: "backToLatest"
+            kind: "quiet"
+            text: qsTr("Back to latest")
+            onClicked: root.conversation.returnToLatest()
         }
     }
     RowLayout {
@@ -270,7 +363,9 @@ ColumnLayout {
         id: pinBar
         objectName: "pinBar"
         readonly property var pin: root.conversation.messages.latestPin
-        visible: pin.row !== undefined
+        property var dismissed: 0
+        visible: pin.row !== undefined && pin.id !== dismissed
+        onPinChanged: if (!pin.id) dismissed = 0
         Layout.fillWidth: true
         implicitHeight: 48
         color: pinMouse.containsMouse ? root.theme.surfaceHover : root.theme.surface
@@ -284,7 +379,7 @@ ColumnLayout {
         }
         Column {
             x: root.inset + root.theme.gap
-            width: parent.width - x - root.inset
+            width: parent.width - x - root.inset - 48
             anchors.verticalCenter: parent.verticalCenter
             Label { text: qsTr("Pinned message"); color: root.theme.accent; font.weight: Font.DemiBold; font.pixelSize: 12 }
             Label {
@@ -300,7 +395,12 @@ ColumnLayout {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: list.positionViewAtIndex(pinBar.pin.row, ListView.Center)
+            onClicked: root.jump(pinBar.pin.id,"")
+        }
+        ActionButton {
+            anchors.right:parent.right; anchors.rightMargin:8; anchors.verticalCenter:parent.verticalCenter
+            glyph:"close"; kind:"quiet"; hint:qsTr("Hide pinned message")
+            onClicked:pinBar.dismissed=pinBar.pin.id
         }
     }
     Item {
@@ -355,13 +455,24 @@ ColumnLayout {
                 }
             }
             readonly property real remaining: contentHeight + bottomMargin - (contentY - originY) - height
-            onHeightChanged: if (remaining < 100 && !moving) Qt.callLater(positionViewAtEnd)
+            onHeightChanged: if (remaining < 100 && !moving && !root.flashed && !root.conversation.searchAnchor) Qt.callLater(positionViewAtEnd)
             clip: true
             spacing: root.theme.gapXs
             topMargin: root.inset
             bottomMargin: root.inset
             model: root.conversation.messages
             ScrollBar.vertical: ScrollBar {}
+            footer: Item {
+                width: list.width
+                height: root.conversation.hasNewer ? 54 : 0
+                visible: height>0
+                ActionButton {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: qsTr("Load newer messages")
+                    kind: "quiet"
+                    onClicked: root.conversation.loadNewer()
+                }
+            }
             header: Item {
                 width: list.width
                 height: root.conversation.hasMoreMessages ? 54 : 0
@@ -378,22 +489,38 @@ ColumnLayout {
                 objectName: "chatRow-" + index
                 required property var model
                 required property int index
+                readonly property bool flashing: !!root.flashed && model.messageId===root.flashed
                 readonly property bool selected: root.chosen[model.messageId] !== undefined
                 Rectangle {
                     anchors.fill: parent
-                    radius: root.theme.radiusSm
+                    anchors.topMargin:-2; anchors.bottomMargin:-2
                     color: root.theme.primary
-                    opacity: row.selected ? 0.22 : 0
-                    Behavior on opacity { NumberAnimation { duration: 120 } }
+                    opacity: row.selected ? 0.22 : row.flashing ? 0.24 : 0
+                    Behavior on opacity { NumberAnimation { duration: row.flashing ? 110 : 280 } }
                 }
                 Rectangle {
-                    x: row.mine ? 4 : row.width - width - 4
+                    x: 13; width: 23; height: width; radius: width/2
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 18; height: width; radius: width / 2
-                    color: root.theme.primary
-                    scale: row.selected ? 1 : 0
-                    Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-                    Label { anchors.centerIn: parent; text: "✓"; font.bold: true; color: "white" }
+                    border.width: 2; border.color: row.selected ? root.theme.primary : root.theme.textDim
+                    color: row.selected ? root.theme.primary : root.theme.surface
+                    scale: root.selectedCount ? 1 : 0
+                    Behavior on scale { NumberAnimation { duration:160; easing.type:Easing.OutBack } }
+                    Behavior on color { ColorAnimation { duration:130 } }
+                    Glyph {
+                        anchors.centerIn: parent; name:"check"; color:"white"; size:16
+                        scale:row.selected ? 1 : 0
+                        Behavior on scale { NumberAnimation { duration:160; easing.type:Easing.OutBack } }
+                    }
+                }
+                readonly property bool media: imageFile || videoFile
+                readonly property bool overlayTime: media && !reactionList.length
+                readonly property int gutter: root.selectedCount ? 45 : root.inset
+                TapHandler {
+                    enabled: !row.model.pending && !row.model.deleted
+                    onTapped: (point,button) => {
+                        if (root.selectedCount || (point.modifiers & Qt.ControlModifier))
+                            root.chosen = root.conversation.messages.selection(row.index,row.index,root.chosen,!row.selected)
+                    }
                 }
                 readonly property bool mine: model.fromMe
                 readonly property var reactionList: model.reactions || []
@@ -407,35 +534,62 @@ ColumnLayout {
                 ListView.onReused: { photo.pooled = false; message.deselect() }
                 width: list.width
                 height: bubble.height
+                MouseArea {
+                    z:5; anchors.fill:parent
+                    enabled:root.selectedCount>0
+                    cursorShape:Qt.PointingHandCursor
+                }
                 Rectangle {
                     id: bubble
-                    x: row.mine ? row.width - root.inset - width : root.inset
-                    width: Math.min(row.width * (root.compact ? 0.90 : 0.74),
+                    x: row.mine ? row.width - root.inset - width : row.gutter
+                    width: Math.min(row.width - row.gutter - root.inset, row.width * (root.compact ? 0.90 : 0.74),
                                     Math.max(row.reactionList.length > 1 ? 272 : row.reactionList.length ? 185 : 90, row.attachment ? 300 : message.implicitWidth + (message.singleEmoji || message.text.includes("\n") ? 26 : stamp.implicitWidth + 36),
                                              author.visible ? author.implicitWidth + 32 : 0))
-                    height: body.implicitHeight + root.theme.gap
+                    height: body.implicitHeight + (row.media ? 0 : root.theme.gap)
                     color: row.mine ? root.theme.bubbleOut : root.theme.bubbleIn
                     border.color: root.theme.dark ? "#232944" : "#ddd9f4"
                     radius: root.theme.bubbleRadius
-                    bottomRightRadius: row.mine ? root.theme.gapXs : radius
-                    bottomLeftRadius: row.mine ? radius : root.theme.gapXs
+                    bottomRightRadius: row.mine && !row.media ? root.theme.gapXs : radius
+                    bottomLeftRadius: row.mine || row.media ? radius : root.theme.gapXs
                     opacity: row.model.pending ? 0.7 : 1
+                    Canvas {
+                        visible: !row.media
+                        width:10; height:13; y:parent.height-height; x:row.mine ? parent.width-3 : 3-width
+                        scale:1
+                        transform:Scale { origin.x:5; xScale:row.mine ? 1:-1 }
+                        property color fill: bubble.color
+                        onFillChanged: requestPaint()
+                        onPaint: {
+                            const ctx=getContext("2d")
+                            ctx.clearRect(0,0,width,height)
+                            ctx.fillStyle=fill
+                            ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(3,0)
+                            ctx.quadraticCurveTo(3,10,10,13); ctx.lineTo(0,13); ctx.fill()
+                        }
+                    }
                     Column {
                         id: body
                         z: 1
-                        width: parent.width - root.theme.gap * 2
+                        width: parent.width - (row.media ? 0 : root.theme.gap * 2)
                         anchors.centerIn: parent
-                        spacing: 2
-                        Label {
+                        spacing: row.media ? 0 : 2
+                        RowLayout {
                             id: author
+                            x: row.media ? 9 : 0
                             visible: !root.conversation.activePeerId && (!row.mine || !!root.conversation.activeSpace.id)
-                            text: visible ? root.conversation.nameForUser(row.model.fromUserId) : ""
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                            textFormat: Text.PlainText
-                            color: root.theme.accent
                             width: parent.width
-                            elide: Text.ElideRight
+                            spacing: 5
+                            Label {
+                                text: author.visible ? root.conversation.nameForUser(row.model.fromUserId) : ""
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                textFormat: Text.PlainText
+                                color: root.theme.accent
+                                Layout.maximumWidth: Math.max(36,author.width - (tag.visible ? tag.implicitWidth + 5 : 0))
+                                elide: Text.ElideRight
+                            }
+                            AccountBadge { id: tag; userId: row.model.fromUserId }
+                            Item { Layout.fillWidth: true }
                         }
                         Label {
                             visible: row.model.pinned
@@ -467,9 +621,11 @@ ColumnLayout {
                             visible: !row.attachment
                             width: singleEmoji ? implicitWidth : parent.width
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: row.model.deleted ? qsTr("Message deleted") : row.model.text
+                            readonly property string raw: row.model.deleted ? qsTr("Message deleted") : row.model.text
+                            readonly property string formatted: (row.flashing && root.marked(raw,root.highlight)) || (raw.includes(":") ? Emoji.richMessage(raw,Session.account.emoji) : "")
+                            text: formatted || raw
                             font.italic: row.model.deleted
-                            textFormat: TextEdit.PlainText
+                            textFormat: formatted ? TextEdit.RichText : TextEdit.PlainText
                             selectByMouse: true
                             readOnly: true
                             wrapMode: TextEdit.Wrap
@@ -484,6 +640,12 @@ ColumnLayout {
                         }
                         ChatPhoto {
                             id: photo
+                            Loader {
+                                anchors.fill: parent
+                                active: photo.visible && !photo.pooled
+                                sourceComponent: MediaCorners { fill: root.theme.chatBg }
+                            }
+                            fileName: row.model.fileName || ""
                             visible: row.imageFile
                             fileId: row.imageFile ? row.model.fileId : ""
                             width: parent.width
@@ -495,9 +657,10 @@ ColumnLayout {
                             active: row.videoFile && !photo.pooled
                             visible: active
                             sourceComponent: ChatVideo {
+                                MediaCorners { fill: root.theme.chatBg }
                                 fileId: row.model.fileId
                                 selected: !!row.model.messageId && root.playingId === row.model.messageId
-                                inView: row.y + row.height > list.contentY && row.y < list.contentY + list.height
+                                inView: root.visible && !!root.Window.window && root.Window.window.visible && root.Window.window.visibility !== Window.Minimized && row.y + row.height > list.contentY && row.y < list.contentY + list.height
                                 onStartPlayback: root.playingId = row.model.messageId
                                 onStopPlayback: root.playingId = 0
                             }
@@ -508,6 +671,7 @@ ColumnLayout {
                             active: row.voiceFile && !photo.pooled
                             visible: active
                             sourceComponent: VoicePlayer {
+                                note:row.model.fileName.startsWith("Voice-") && row.model.fileName.endsWith(".ogg") && row.model.fileSize<=4194304
                                 fileId: row.model.fileId
                                 selected: !!row.model.messageId && root.playingId === row.model.messageId
                                 onStart: root.playingId = row.model.messageId
@@ -515,25 +679,18 @@ ColumnLayout {
                             }
                         }
                         RowLayout {
-                            visible: row.attachment
+                            visible: row.attachment && !row.media
                             width: parent.width
                             spacing: root.theme.gapSm
                             Glyph { name: "file"; size: 23; visible: !row.imageFile && !row.videoFile && !row.voiceFile; color: root.theme.text }
-                            ActionButton {
-                                visible: row.videoFile && !root.compact
-                                glyph: "expand"; hint: qsTr("Open in video player")
-                                onClicked: {
-                                    root.playingId = 0
-                                    Explorer.openMedia(root.conversation.attachmentUrl(row.model.fileId), row.model.fileName)
-                                }
-                            }
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
                                 Label {
                                     Layout.fillWidth: true
-                                    text: row.voiceFile && row.model.fileName.startsWith("Voice-") ? qsTr("Voice message") : row.model.fileName
-                                    textFormat: Text.PlainText
+                                    readonly property string markedName: row.flashing ? root.marked(row.model.fileName || "",root.highlight) : ""
+                                    text: markedName || (row.voiceFile && row.model.fileName.startsWith("Voice-") ? qsTr("Voice message") : row.model.fileName)
+                                    textFormat: markedName ? Text.RichText : Text.PlainText
                                     elide: Text.ElideMiddle
                                     font.weight: Font.DemiBold
                                 }
@@ -559,16 +716,16 @@ ColumnLayout {
                                     readonly property bool mine: modelData.emoji === row.model.myReaction
                                     id: chip
                                     objectName: "reactionChip-" + modelData.emoji
-                                    width: reaction.implicitWidth + 14; height: 30; radius: 15
+                                    width: reaction.implicitWidth + 9; height: 26; radius: 13
                                     color: mine ? (root.theme.dark ? "#185987" : "#eefaff")
                                                 : (root.theme.dark ? "#20293b" : "#ffffff")
                                     border.color: mine ? (root.theme.dark ? "#72cff8" : "#4594ce") : root.theme.border
                                     Row {
                                         id: reaction
                                         anchors.centerIn: parent
-                                        spacing: 5
+                                        spacing: 3
                                         Image {
-                                            width: 23; height: 23
+                                            width: 21; height: 21
                                             mipmap: true
                                             anchors.verticalCenter: parent.verticalCenter
                                             source: Emoji.symbols.get(chip.modelData.emoji) || ""
@@ -598,15 +755,16 @@ ColumnLayout {
                                     }
                                     Accessible.name: qsTr("%1 · %2 reactions").arg(modelData.emoji).arg(modelData.count)
                                     NumberAnimation on scale { from: 0.72; to: 1; duration: 160; easing.type: Easing.OutCubic }
+                                    TapHandler {
+                                        enabled:root.canReact && !root.selectedCount
+                                        acceptedButtons:Qt.LeftButton
+                                        onTapped:root.conversation.react(row.model.messageId, chip.mine ? "" : chip.modelData.emoji)
+                                    }
+                                    HoverHandler { cursorShape:Qt.PointingHandCursor }
                                     MouseArea {
-                                        anchors.fill: parent
-                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                        cursorShape: Qt.PointingHandCursor
+                                        anchors.fill:parent
+                                        acceptedButtons:Qt.RightButton
                                         onClicked: mouse => {
-                                            if (mouse.button === Qt.LeftButton) {
-                                                root.react(row.model.messageId,chip.modelData.emoji,row.model.myReaction)
-                                                return
-                                            }
                                             const pos = mapToItem(members.parent,mouse.x,mouse.y)
                                             members.group = chip.modelData
                                             members.x = Math.max(8,Math.min(pos.x,members.parent.width-members.width-8))
@@ -619,27 +777,70 @@ ColumnLayout {
                         }
                         Item {
                             width: parent.width
-                            height: row.inlineStamp || chips.sharedLine ? 1 : stamp.implicitHeight
-                            Label {
+                            height: row.inlineStamp || chips.sharedLine || row.overlayTime ? 1 : stamp.implicitHeight
+                            Rectangle {
+                                anchors.fill: stamp; anchors.margins:-4
+                                visible: row.overlayTime; radius:9; color:"#a4091626"
+                            }
+                            Row {
                                 id: stamp
                                 objectName: "time-" + row.index
-                                anchors.bottomMargin: chips.sharedLine ? 10 : 0
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                color: row.mine ? (root.theme.dark ? "#d8e7ff" : root.theme.accent) : root.theme.textDim
-                                font.pixelSize: 11
-                                text: row.model.pending ? qsTr("Sending…") : Qt.formatTime(new Date(Number(row.model.timestamp)), "hh:mm")
-                                    + (row.mine && !row.model.deleted ? (row.model.seen ? "  ✓✓" : "  ✓") : "")
+                                anchors.bottomMargin: chips.sharedLine ? 6 : row.overlayTime ? (row.videoFile ? 48 : 10) : 0
+                                anchors.right: parent.right; anchors.rightMargin: row.media ? 10 : 0
+                                anchors.bottom: parent.bottom; spacing:3
+                                Label {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: row.overlayTime ? "white" : row.mine ? (root.theme.dark ? "#d8e7ff" : root.theme.accent) : root.theme.textDim
+                                    font.pixelSize: 11
+                                    text: row.model.pending ? qsTr("Sending…") : Qt.formatTime(new Date(Number(row.model.timestamp)), "hh:mm")
+                                }
+                                Glyph {
+                                    visible: row.mine && !row.model.deleted && !row.model.pending
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name:row.model.seen ? "receipt" : "check"; size:17
+                                    color: row.overlayTime || root.theme.dark ? "#a6e4ff":root.theme.accent
+                                }
                             }
                         }
                     }
+                    Rectangle {
+                        visible: row.media && row.flashing && !!fileMatch.text
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width-18; height: fileMatch.implicitHeight+12
+                        radius: 8; z: 3; color: "#d0111728"
+                        Label {
+                            id: fileMatch
+                            anchors.centerIn: parent
+                            width: parent.width-14
+                            text: row.media && row.flashing ? root.marked(row.model.fileName || "",root.highlight) : ""
+                            textFormat: Text.RichText
+                            wrapMode: Text.Wrap
+                            color: "white"
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                    }
+                    Row {
+                        visible: row.media; spacing:4; z:2
+                        anchors.top:parent.top; anchors.right:parent.right; anchors.margins:5
+                        ActionButton {
+                            visible:row.videoFile; implicitHeight:32; ink:"white"
+                            background: Rectangle { color:"#98081624"; radius:16 }
+                            glyph:"expand"; hint:qsTr("Open in video player")
+                            onClicked:Explorer.openMedia(root.conversation.attachmentUrl(row.model.fileId), row.model.fileName)
+                        }
+                        ActionButton {
+                            glyph:"download"; implicitHeight:32; ink:"white"; hint:qsTr("Save to Downloads")
+                            background: Rectangle { color:"#98081624"; radius:16 }
+                            onClicked:root.conversation.downloadAttachment(row.model.fileId,row.model.fileName)
+                        }
+                    }
                     TapHandler {
-                        enabled: !row.model.pending && !row.model.deleted
+                        enabled: !root.selectedCount && !row.model.pending && !row.model.deleted
                         onLongPressed: root.chosen = root.conversation.messages.selection(row.index,row.index,root.chosen,!row.selected)
-                        onDoubleTapped: if (!root.selectedCount) root.react(row.model.messageId,"❤️",row.model.myReaction)
-                        onTapped: (point,button) => {
-                            if (root.selectedCount || (point.modifiers & Qt.ControlModifier))
-                                root.chosen = root.conversation.messages.selection(row.index,row.index,root.chosen,!row.selected)
+                        onDoubleTapped: point => {
+                            if (!row.media && (!chips.visible || point.position.y<chips.y+body.y))
+                                root.react(row.model.messageId,"❤️",row.model.myReaction)
                         }
                     }
                     MouseArea {
@@ -730,15 +931,9 @@ ColumnLayout {
             onClicked: list.followNew()
         }
     }
-    Label {
-        visible: !!root.conversation.typingName
-        text: qsTr("%1 is typing…").arg(root.conversation.typingName)
-        textFormat: Text.PlainText
-        Layout.leftMargin: root.inset
-        Layout.fillWidth: true
-        elide: Text.ElideRight
-        color: root.theme.accent
-        font.pixelSize: 13
+    TypingDots {
+        visible:root.compact && !!root.conversation.typingName
+        sender:root.conversation.typingName; Layout.leftMargin:root.inset
     }
     RowLayout {
         visible: root.conversation.canSend && root.replyId !== 0
@@ -766,31 +961,8 @@ ColumnLayout {
         color: root.theme.textMuted
         wrapMode: Text.Wrap
     }
-    RowLayout {
-        visible: root.conversation.recording
-        Layout.fillWidth: true
-        Layout.margins: root.inset
-        spacing: 8
-        Rectangle {
-            implicitWidth: 10; implicitHeight: 10; radius: 5; color: root.theme.danger
-            SequentialAnimation on opacity {
-                running: root.conversation.recording
-                loops: Animation.Infinite
-                NumberAnimation { to: 0.4; duration: 540 }
-                NumberAnimation { to: 1; duration: 540 }
-            }
-        }
-        Label {
-            Layout.fillWidth: true
-            readonly property int seconds: Math.floor(root.conversation.voiceDuration/1000)
-            text: (seconds >= 300 ? qsTr("Limit reached") : qsTr("Recording")) + "  " + Math.floor(seconds/60) + ":" + String(seconds%60).padStart(2,"0") + " / 5:00"
-            elide: Text.ElideRight
-        }
-        ActionButton { glyph: "close"; kind: "quiet"; hint: qsTr("Discard recording"); onClicked: root.conversation.finishVoice(false) }
-        ActionButton { glyph: "send"; kind: "primary"; hint: qsTr("Send recording"); onClicked: root.conversation.finishVoice(true) }
-    }
     Rectangle {
-        visible: root.conversation.canSend && !root.conversation.recording
+        visible: root.conversation.canSend
         Layout.fillWidth: true
         Layout.margins: root.compact ? 8 : 14
         Layout.topMargin: 10
@@ -808,9 +980,17 @@ ColumnLayout {
         }
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 9
+            anchors.margins: 6
             spacing: 6
+            VoiceDraft {
+                id:recorded; chat:root.conversation
+                visible:chat.recording || !!chat.voicePreview.toString()
+                Layout.fillWidth:true
+            }
             ActionButton {
+                visible:!recorded.visible
+                objectName: "attachButton"
+                Layout.alignment: Qt.AlignVCenter
                 glyph: "clip"
                 kind: "quiet"
                 hint: qsTr("Attach file")
@@ -822,12 +1002,14 @@ ColumnLayout {
             }
             ScrollView {
                 id: scroll
+                visible:!recorded.visible
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                implicitHeight: Math.min(116, composer.implicitHeight)
+                Layout.alignment: Qt.AlignVCenter
+                implicitHeight: Math.min(116, Math.ceil(composer.contentHeight) + 10)
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 TextArea {
                     id: composer
+                    padding: 5
                     objectName: "composer"
                     persistentSelection: emojis.visible
                     color: root.theme.text
@@ -872,6 +1054,8 @@ ColumnLayout {
             }
             ActionButton {
                 id: emojiButton
+                visible:!recorded.visible
+                Layout.alignment: Qt.AlignVCenter
                 objectName: root.compact ? "callEmojiToggle" : "emojiToggle"
                 glyph: "emoji"
                 iconSize: 22
@@ -890,6 +1074,7 @@ ColumnLayout {
                 onEnabledChanged: if (!enabled && emojis) emojis.close()
                 EmojiPicker {
                     id: emojis
+                    allowCustom: true
                     property int first
                     property int last
                     width: Math.min(332, Math.max(274, root.width - 2 * (root.inset + 9)))
@@ -907,17 +1092,18 @@ ColumnLayout {
             ActionButton {
                 kind: "primary"
                 objectName: "sendOrRecord"
+                visible: !root.conversation.voicePreview.toString()
+                Layout.alignment: Qt.AlignVCenter
+                iconSize: 22
+                cornerRadius: 14
                 readonly property bool mic: !root.hasImage && !composer.text.trim() && !root.replyId
                 glyph: mic ? "mic" : "send"
-                hint: mic ? qsTr("Record voice message") : qsTr("Send message")
+                hint: mic ? qsTr("Hold to record, release to preview") : qsTr("Send message")
                 enabled: root.conversation.canSend && (mic || root.hasImage || composer.text.trim().length > 0)
-                onClicked: {
-                    if (!mic) root.send()
-                    else {
-                        root.playingId = 0
-                        root.conversation.startVoice()
-                    }
-                }
+                onPressed: if (mic) { root.playingId=0; root.conversation.startVoice() }
+                onReleased: if (root.conversation.recording) root.conversation.stopVoice()
+                onCanceled: if (root.conversation.recording) root.conversation.stopVoice()
+                onClicked: if (!mic) root.send()
             }
         }
     }

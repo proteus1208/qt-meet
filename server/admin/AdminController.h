@@ -80,6 +80,8 @@ public:
     void setAutoAccept(bool enabled);
     Q_INVOKABLE bool approveUser(quint64 user);
     Q_INVOKABLE bool resetPassword(quint64 user, const QString &password);
+    Q_INVOKABLE void manageAccount(qint64 uid, const QVariantMap &request);
+    Q_INVOKABLE void searchAudit(qint64 chat, const QString &query, bool removedOnly, qint64 before = 0);
     Q_INVOKABLE QVariantMap activity(int days) const;
     Q_INVOKABLE QVariantList ports() const;
     Q_INVOKABLE QString configurePorts(int tcp, int http, int low, int high);
@@ -112,6 +114,11 @@ public:
     QVariantList bots() const { return m_bots; }
     Q_INVOKABLE QString issueBotKey(const QString &name, qint64 rotate = 0);
     Q_INVOKABLE bool moderate(qint64 id, int hours);
+    Q_INVOKABLE void bulkUsers(const QVariantList &ids, const QString &action, const QStringList &confirmed);
+    Q_INVOKABLE bool savePermissions(quint64 id,const QString &role,bool groups,bool channels);
+    Q_INVOKABLE bool sendDirect(quint64 peer,const QString &text);
+    Q_INVOKABLE void loadInbox();
+    Q_INVOKABLE void loadThread(quint64 peer,quint64 before=0);
     Q_INVOKABLE bool postNews(const QString &message);
     QVariantList spaces() const { return m_spaces; }
     Q_INVOKABLE void spacePhoto(qint64 id, const QUrl &file);
@@ -119,6 +126,9 @@ public:
                                  const QString &title = {}, bool channel = false);
 
 Q_SIGNALS:
+    void bulkFinished(const QString &action,const QVariantMap &result);
+    void inboxReady(const QVariantList &rows);
+    void threadReady(quint64 peer,quint64 before,const QVariantList &rows);
     void botsChanged();
     void spacesChanged();
     void spaceError(const QString &message);
@@ -127,6 +137,8 @@ Q_SIGNALS:
     void databaseResult(bool success, const QString &message);
     void autoAcceptChanged();
     void hostedFolderChanged();
+    void accountReady(qint64 uid, const QVariantMap &payload);
+    void auditReady(const QVariantMap &payload);
     void runningChanged();
     void statsChanged();
     void channelsChanged();
@@ -140,9 +152,11 @@ private:
     QVariantList m_spaces;
     QVariantList m_bots;
     quint64 m_spaceSession = 0;
+    quint64 m_threadRequest = 0;
     void refreshStats();
     void bindChannelSignals();
     void bindSessionSignals();
+    quint64 m_auditRequest=0;
     void persistSettings();
 
     ChannelPreview m_preview;

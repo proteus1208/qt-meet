@@ -145,7 +145,7 @@ void LocalStore::clearShared(quint64 conversation, quint64 through)
 QUrl LocalStore::voiceDraft()
 {
     if (!m_staging || !m_staging->isValid()) return {};
-    auto url=QUrl::fromLocalFile(m_staging->filePath("Voice-"+Ids::uuid().left(12)+".m4a"));
+    auto url=QUrl::fromLocalFile(m_staging->filePath("Voice-"+Ids::uuid().left(12)+".ogg"));
     m_drafts.insert(url);
     return url;
 }
@@ -273,13 +273,27 @@ void LocalStore::nextPoster()
     player->play();
 }
 
+QUrl LocalStore::voiceNote(const QString &key,const QUrl &source)
+{
+    // A short Opus note needs the end of the Ogg stream to seek accurately.
+    // Keep only a session-local copy and reuse it for subsequent plays.
+    if (!m_staging || !m_staging->isValid()) return source;
+    return fetchPreview("voice:"+key,source,false,true);
+}
+
 QUrl LocalStore::preview(const QString &key, const QUrl &source, bool pdf)
+{
+    return fetchPreview(key,source,pdf,false);
+}
+
+QUrl LocalStore::fetchPreview(const QString &key,const QUrl &source,bool pdf,bool voice)
 {
     if (m_root.isEmpty() || source.isEmpty() || key.isEmpty()) {
         QMetaObject::invokeMethod(this, [this, key] { Q_EMIT previewReady(key, {}); }, Qt::QueuedConnection);
         return {};
     }
-    const auto path = m_root + "/previews/" + digest(key) + ".png";
+    const auto path = voice ? m_staging->filePath(digest(key)+".ogg")
+                            : m_root + "/previews/" + digest(key) + ".png";
     if (QFileInfo::exists(path)) return QUrl::fromLocalFile(path);
     if (m_pending.contains(key)) return {};
     m_pending.insert(key);
@@ -287,12 +301,12 @@ QUrl LocalStore::preview(const QString &key, const QUrl &source, bool pdf)
     request.setTransferTimeout(30000);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
     auto *reply = m_http.get(request);
-    constexpr int maxBytes = 32 * 1024 * 1024;
+    const int maxBytes = (voice ? 4 : 32) * 1024 * 1024;
     reply->setReadBufferSize(maxBytes + 1);
-    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+    connect(reply, &QNetworkReply::readyRead, reply, [reply,maxBytes] {
         if (reply->bytesAvailable() > maxBytes) reply->abort();
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, path, key, pdf, epoch = m_epoch] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, path, key, pdf, voice, maxBytes, epoch = m_epoch] {
         reply->deleteLater();
         if (epoch != m_epoch) return;
         if (reply->error() != QNetworkReply::NoError || reply->bytesAvailable() > maxBytes) {
@@ -307,7 +321,13 @@ QUrl LocalStore::preview(const QString &key, const QUrl &source, bool pdf)
             m_pending.remove(key);
             Q_EMIT previewReady(key, job->result());
         });
-        job->setFuture(QtConcurrent::run(render, reply->readAll(), path, pdf));
+        job->setFuture(QtConcurrent::run([data=reply->readAll(),path,pdf,voice] {
+            if (!voice) return render(data,path,pdf);
+            QSaveFile note(path);
+            if (!data.startsWith("OggS") || !note.open(QIODevice::WriteOnly)
+                || note.write(data)!=data.size() || !note.commit()) return QUrl{};
+            return QUrl::fromLocalFile(path);
+        }));
     });
     return {};
 }

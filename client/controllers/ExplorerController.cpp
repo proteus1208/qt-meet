@@ -26,9 +26,11 @@ ExplorerController::ExplorerController(NetworkClient *network, SessionController
     , m_transfers(transfers)
     , m_files(files)
 {
+    connect(m_files,&QAbstractItemModel::modelReset,this,&ExplorerController::folderChanged);
     if (m_transfers) {
         connect(m_transfers->store(), &LocalStore::previewReady, this,
                 [this](const QString &key, const QUrl &url) {
+            if (key.startsWith("hosted:")) Q_EMIT thumbnailReady(key,url);
             if (key != m_previewKey || key.isEmpty()) return;
             m_selection["image"] = url;
             m_selection["loading"] = false;
@@ -173,6 +175,47 @@ QVariantList ExplorerController::bufferedRanges(QObject *object) const
     return result;
 }
 
+QString ExplorerController::previewKey(int row) const
+{
+    const auto index=m_files->index(row);
+    return "hosted:" + currentPath() + "/" + m_files->nameOf(row) + ":"
+        + index.data(RemoteFsModel::ModifiedRole).toString() + ":" + index.data(RemoteFsModel::SizeRole).toString();
+}
+
+QVariantList ExplorerController::folderRows(const QString &query) const
+{
+    QVariantList results;
+    const auto term=query.trimmed();
+    for (int row=0;row<m_files->rowCount();++row) {
+        const auto name=m_files->nameOf(row);
+        if (!name.contains(term,Qt::CaseInsensitive)) continue;
+        const auto index=m_files->index(row);
+        results.append(QVariantMap{{"row",row},{"key",previewKey(row)},{"name",name},{"isDir",m_files->isDir(row)},
+            {"mime",index.data(RemoteFsModel::MimeRole)},{"size",index.data(RemoteFsModel::SizeRole)},
+            {"isPlayable",index.data(RemoteFsModel::IsPlayableRole)}});
+    }
+    return results;
+}
+
+QUrl ExplorerController::thumbnail(int row)
+{
+    if (!m_transfers || row<0 || row>=m_files->rowCount() || m_files->isDir(row)) return {};
+    const auto index=m_files->index(row);
+    const auto mime=index.data(RemoteFsModel::MimeRole).toString();
+    const auto url=m_files->urlOf(row);
+    if (mime.startsWith("video/")) return m_transfers->store()->videoPoster(previewKey(row),url);
+    const bool pdf=mime=="application/pdf" || m_files->nameOf(row).endsWith(".pdf",Qt::CaseInsensitive);
+    if ((pdf || mime.startsWith("image/")) && index.data(RemoteFsModel::SizeRole).toLongLong()<=32*1024*1024)
+        return m_transfers->store()->preview(previewKey(row),url,pdf);
+    return {};
+}
+
+void ExplorerController::viewImage(const QUrl &url,const QString &name)
+{
+    if (url.isEmpty()) Q_EMIT errorOccurred(tr("The image server is unavailable."));
+    else Q_EMIT imageRequested(url,name);
+}
+
 void ExplorerController::selectEntry(int row)
 {
     m_previewKey.clear();
@@ -189,9 +232,7 @@ void ExplorerController::selectEntry(int row)
             m_selection["video"] = url;
         } else if (m_transfers && (pdf || mime.startsWith("image/")) && !url.isEmpty()
                    && m_selection.value("bytes").toLongLong() <= 32 * 1024 * 1024) {
-            m_previewKey = "hosted:" + currentPath() + "/" + name + ":"
-                         + index.data(RemoteFsModel::ModifiedRole).toString() + ":"
-                         + m_selection.value("bytes").toString();
+            m_previewKey = previewKey(row);
             const auto local = m_transfers->store()->preview(m_previewKey, url, pdf);
             m_selection["image"] = local;
             m_selection["loading"] = local.isEmpty();
@@ -255,9 +296,7 @@ void ExplorerController::viewEntry(int row)
 {
     selectEntry(row);
     if (!m_selection.value("mime").toString().startsWith("image/")) return;
-    const auto url = m_files->urlOf(row);
-    if (!url.isEmpty()) Q_EMIT imageRequested(url,m_files->nameOf(row));
-    else Q_EMIT errorOccurred(tr("The image server is unavailable."));
+    viewImage(m_files->urlOf(row),m_files->nameOf(row));
 }
 
 void ExplorerController::openEntry(int row)

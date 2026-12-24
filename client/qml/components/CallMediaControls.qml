@@ -134,7 +134,7 @@ Rectangle {
         x: (root.width - width) / 2
         y: -height - 12
         padding: 14
-        background: Rectangle { radius: root.theme.radiusSm; color: root.theme.dangerSoft; border.color: root.theme.danger }
+        background: PanelSurface { radius: root.theme.radiusSm; color: root.theme.dangerSoft; border.color: root.theme.danger }
         contentItem: Label { id: failureLabel; wrapMode: Text.Wrap; color: root.theme.danger; textFormat: Text.PlainText }
         Timer { id: clearError; interval: 5500; onTriggered: failure.close() }
     }
@@ -151,7 +151,7 @@ Rectangle {
         x: (root.width - width) / 2
         y: -height - 12
         padding: 18
-        background: Rectangle { color: root.theme.surface; radius: root.theme.radius; border.color: root.theme.border }
+        background: PanelSurface { color: root.theme.surface; radius: root.theme.radius; border.color: root.theme.border }
         contentItem: Flickable {
             contentHeight: options.implicitHeight
             clip: true

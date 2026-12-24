@@ -37,6 +37,7 @@ HEADERS += \
     core/CallEngine.h \
     core/LoginStore.h \
     core/RetryCountdown.h \
+    core/VoiceWriter.h \
     core/LocalStore.h \
     core/SoftwareVideo.h \
     core/PdfPreview.h \
@@ -60,6 +61,7 @@ SOURCES += \
     core/DesktopShare.cpp \
     core/CallEngine.cpp \
     core/LoginStore.cpp \
+    core/VoiceWriter.cpp \
     core/LocalStore.cpp \
     core/SoftwareVideo.cpp \
     core/PdfPreview.cpp \

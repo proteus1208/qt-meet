@@ -1,5 +1,5 @@
 #ifndef Version
-#define Version "1.0.7"
+#define Version "1.0.12"
 #endif
 #define ProductId "QtMeet"
 #define Product "Client"

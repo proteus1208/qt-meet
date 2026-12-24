@@ -29,7 +29,7 @@ Popup {
 
     width: 392
     padding: 20
-    background: Rectangle { color: panel.theme.surface; radius: panel.theme.radius; border.color: panel.theme.border }
+    background: PanelSurface { color: panel.theme.surface; radius: panel.theme.radius; border.color: panel.theme.border }
     contentItem: ColumnLayout {
         spacing: 10
         RowLayout {

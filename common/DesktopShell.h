@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QObject>
+#include <QRect>
 #include <QString>
 
 class QAction;
@@ -40,9 +41,15 @@ public:
     bool    trayAvailable() const;
 
     /// Bind the QML ApplicationWindow / QQuickWindow so raise/hide work.
+    Q_INVOKABLE QRect snapArea(QObject *windowObject) const;
+    Q_INVOKABLE void tileWindow(QObject *windowObject, const QRectF &zone);
+    Q_INVOKABLE void setMaximized(QObject *windowObject, bool maximized);
+    Q_INVOKABLE void installFrame(QObject *windowObject, QObject *bar);
+    Q_INVOKABLE void applyWindowShadow(QObject *windowObject);
     Q_INVOKABLE void attachWindow(QObject *windowObject);
     Q_INVOKABLE void showWindow();
     Q_INVOKABLE void hideToTray();
+    Q_INVOKABLE bool quitModifier() const;
     Q_INVOKABLE void quitApp();
 
     bool eventFilter(QObject *watched, QEvent *event) override;

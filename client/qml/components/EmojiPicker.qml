@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtMeet
 import "../theme"
 import "Emoji.js" as Emoji
 
@@ -12,6 +13,8 @@ Popup {
     readonly property var titles: [qsTr("Recently used"),qsTr("Smileys & emotion"),qsTr("People & gestures"),
         qsTr("Animals & nature"),qsTr("Food & drink"),qsTr("Travel & places"),qsTr("Activities"),
         qsTr("Objects"),qsTr("Symbols"),qsTr("Flags")]
+    property bool allowCustom: false
+    readonly property var custom: allowCustom ? Session.account.emoji || [] : []
     property int category: 1
     property var recent: []
     readonly property string query: search.text.trim()
@@ -30,7 +33,7 @@ Popup {
         picked(entry.split(" ")[0])
     }
 
-    background: Rectangle {
+    background: PanelSurface {
         radius: 18
         color: picker.theme.surface
         border.color: picker.theme.border
@@ -104,8 +107,9 @@ Popup {
             cellWidth: Math.floor((width - 6) / 7)
             cellHeight: 40
             boundsBehavior: Flickable.StopAtBounds
-            model: !picker.visible ? [] : picker.query ? Emoji.search(picker.query)
-                : picker.category === 0 ? picker.recent : Emoji.groups[picker.category - 1]
+            model: !picker.visible ? [] : picker.query ? Emoji.customEntries(picker.custom,picker.query).concat(Emoji.search(picker.query))
+                : picker.category === 0 ? picker.recent : picker.category===1 && picker.custom.length
+                ? Emoji.customEntries(picker.custom,"").concat(Emoji.groups[0]) : Emoji.groups[picker.category - 1]
             onModelChanged: { currentIndex = 0; positionViewAtBeginning() }
             keyNavigationEnabled: true
             activeFocusOnTab: true
@@ -142,7 +146,7 @@ Popup {
                     Image {
                         width: 26; height: 26
                         anchors.centerIn: parent
-                        source: Emoji.symbols.get(cell.text) || ""
+                        source: Emoji.source(cell.text,picker.custom)
                         asynchronous: true
                         scale: cell.hovered ? 1.12 : 1
                         Behavior on scale { NumberAnimation { duration: 105 } }

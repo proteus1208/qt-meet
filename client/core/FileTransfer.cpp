@@ -103,6 +103,7 @@ QString FileTransfer::upload(const QString &localPath, ConversationId conversati
     transfer->store = m_store;
     transfer->name = info.fileName();
     transfer->mime = QMimeDatabase().mimeTypeForFile(info).name();
+    if (info.fileName().startsWith("Voice-") && info.suffix()=="ogg") transfer->mime="audio/ogg";
     transfer->size = quint64(info.size());
     transfer->conversation = conversation;
     transfer->toUser = toUser;
@@ -244,7 +245,8 @@ QString FileTransfer::downloadUrl(const QUrl &url, const QString &name, const QS
         if (!transfer)
             return;
         if (reply->error() != QNetworkReply::NoError) {
-            fail(transfer, reply->errorString());
+            fail(transfer, reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()==429
+                ? tr("Network allowance reached. Check Wallet.") : reply->errorString());
             return;
         }
         const auto length = reply->header(QNetworkRequest::ContentLengthHeader);

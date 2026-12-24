@@ -1,6 +1,7 @@
 #include "MeetingService.h"
 
 #include <QDateTime>
+#include <QFutureWatcher>
 
 #include "common/EnvelopeFactory.h"
 #include "common/Ids.h"
@@ -20,6 +21,24 @@ MeetingService::MeetingService(StorageManager *storage, SessionRegistry *session
 {
     if (m_sfu) {
         connect(m_sfu, &Sfu::signalForUser, this, &MeetingService::onSfuSignal);
+        connect(m_sfu,&Sfu::mediaUsage,this,[this](const QString &room,quint64 user,const QString &kind,qint64 bytes) {
+            if (kind=="channels") return;
+            auto *watcher=new QFutureWatcher<bool>(this);
+            connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,room,user] {
+                watcher->deleteLater();
+                if (watcher->result()) return;
+                {
+                    QMutexLocker lock(&m_mutex);
+                    if (!m_rooms.contains(room) || !m_rooms[room].members.contains(user)) return;
+                }
+                leaveRoom(room,user,true);
+                auto e=EnvelopeFactory::event();
+                e.mutable_call_hangup()->set_call_id(room.toStdString());
+                e.mutable_call_hangup()->set_reason("Network allowance reached.");
+                m_sessions->sendTo(user,e);
+            });
+            watcher->setFuture(m_storage->meter(user,kind,0,bytes));
+        });
     }
 }
 
@@ -95,6 +114,11 @@ void MeetingService::onCallInvite(const RequestContext &context, const proto::En
         return;
     }
 
+    if (!m_storage->meter(context.user,"calls",1,0,true).result() || !m_storage->meter(to,"calls",1,0,true).result()) {
+        m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+            QStringLiteral("A participant has reached their network allowance.")));
+        return;
+    }
     QString callId = QString::fromStdString(inv.call_id());
     if (callId.isEmpty())
         callId = Ids::uuid();
@@ -148,11 +172,24 @@ void MeetingService::onCallAnswer(const RequestContext &context, const proto::En
             return;
         }
         room = m_rooms.value(callId);
+        if (!room.isCall || room.host==context.user || room.accepted) return;
         if (!room.members.contains(context.user)) {
             m_sessions->sendToConn(context.conn,
                                    EnvelopeFactory::error(envelope, proto::ERR_FORBIDDEN,
                                                           QStringLiteral("Not a participant")));
             return;
+        }
+        if (ans.accepted()) {
+            if (!m_storage->admitCall(room.host,context.user).result()) {
+                locker.unlock();
+                leaveRoom(callId,context.user,true);
+                auto event=EnvelopeFactory::event();
+                event.mutable_call_hangup()->set_call_id(ans.call_id());
+                event.mutable_call_hangup()->set_reason("Network allowance reached.");
+                m_sessions->sendTo(context.user,event);
+                return;
+            }
+            m_rooms[callId].accepted=true;
         }
     }
 
@@ -170,7 +207,7 @@ void MeetingService::onCallAnswer(const RequestContext &context, const proto::En
     }
 
     if (m_sfu) {
-        m_sfu->openRoom(callId);
+        m_sfu->openRoom(callId,"calls");
         for (UserId member : room.members)
             m_sfu->addParticipant(callId, member);
     }
@@ -269,6 +306,12 @@ void MeetingService::onMeetingCreate(const RequestContext &context, const proto:
         return;
     }
 
+    if (!m_storage->meter(context.user,"meetings",1,0).result()) {
+        m_storage->closeMeeting(meetingId).result();
+        m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+            QStringLiteral("Network allowance reached. Check Wallet.")));
+        return;
+    }
     Room room;
     room.roomId = meetingId;
     room.code = code;
@@ -286,7 +329,7 @@ void MeetingService::onMeetingCreate(const RequestContext &context, const proto:
     }
 
     if (m_sfu) {
-        m_sfu->openRoom(meetingId);
+        m_sfu->openRoom(meetingId,"meetings");
         m_sfu->addParticipant(meetingId, context.user);
     }
 
@@ -341,6 +384,11 @@ void MeetingService::onMeetingJoin(const RequestContext &context, const proto::E
                                                               QStringLiteral("Meeting is full")));
                 return;
             }
+            if (!m_storage->meter(context.user,"meetings",1,0).result()) {
+                m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+                    QStringLiteral("Network allowance reached. Check Wallet.")));
+                return;
+            }
             it->members.insert(context.user);
             it->media.insert(context.user, {req.audio(), req.video()});
             room = *it;
@@ -351,7 +399,7 @@ void MeetingService::onMeetingJoin(const RequestContext &context, const proto::E
         m_storage->addMember(room.conversationId, context.user).result();
 
     if (m_sfu) {
-        m_sfu->openRoom(room.roomId);
+        m_sfu->openRoom(room.roomId,"meetings");
         m_sfu->addParticipant(room.roomId, context.user);
     }
 

@@ -36,7 +36,7 @@ Dialog {
     closePolicy: Popup.CloseOnEscape
     padding: 18
     header: Item { implicitHeight: 0 }
-    background: Rectangle { radius: editor.theme.radius; color: editor.theme.surface; border.color: editor.theme.border }
+    background: PanelSurface { radius: editor.theme.radius; color: editor.theme.surface; border.color: editor.theme.border }
     Overlay.modal: Rectangle { color: "#99000000" }
     onClosed: {
         preview.stop()

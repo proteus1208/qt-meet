@@ -50,6 +50,20 @@ void UserListModel::setUsers(const QList<proto::UserInfo> &users)
     endResetModel();
 }
 
+bool UserListModel::moveToFront(UserId user)
+{
+    for (int row=0;row<m_users.size();++row) {
+        if (m_users.at(row).id()!=user) continue;
+        if (row>0) {
+            beginMoveRows({},row,row,{},0);
+            m_users.move(row,0);
+            endMoveRows();
+        }
+        return true;
+    }
+    return false;
+}
+
 bool UserListModel::updatePresence(UserId user, proto::Presence presence)
 {
     for (int row = 0; row < m_users.size(); ++row) {

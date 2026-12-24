@@ -13,8 +13,9 @@ Rectangle {
     readonly property real scaleMax: {
         let peak = 0.001
         for (let row of samples) peak = Math.max(peak,row.rx,row.tx)
-        let step = Math.pow(10,Math.floor(Math.log10(peak)))
-        return Math.ceil(peak / step) * step
+        const interval = peak / 4
+        const unit = Math.pow(10, Math.floor(Math.log10(interval)))
+        return 4 * unit * [1, 2, 2.5, 5, 10].find(v => v * unit >= interval)
     }
     function rate(value) {
         if (!Admin.networkAvailable || !samples.length) return "—"
@@ -35,48 +36,76 @@ Rectangle {
             Label { text: qsTr("↓  In  %1").arg(card.rate(card.latest.rx)); color: card.theme.success; font.weight: Font.DemiBold }
             Label { text: qsTr("↑  Out  %1").arg(card.rate(card.latest.tx)); color: card.theme.accent; font.weight: Font.DemiBold }
         }
-        Canvas {
-            id: chart
+        Item {
+            id: plot
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Connections { target: Admin; function onNetworkChanged() { chart.requestPaint() } }
-            onWidthChanged: requestPaint()
-            onHeightChanged: requestPaint()
-            onPaint: {
-                const ctx = getContext("2d")
-                ctx.clearRect(0,0,width,height)
-                ctx.lineWidth = 1
-                ctx.strokeStyle = card.theme.border
-                ctx.beginPath()
-                for (let line = 0; line <= 4; ++line) {
-                    const y = Math.round(2 + (height - 4)*line/4) + 0.5
-                    ctx.moveTo(0,y)
-                    ctx.lineTo(width,y)
+            Layout.topMargin: 3
+            Layout.bottomMargin: 3
+            readonly property int ticks: height < 76 ? 2 : 4
+            readonly property real factor: card.scaleMax >= 1000 ? 0.001 : card.scaleMax < 1 ? 1000 : 1
+            readonly property string unit: factor === 1000 ? "kbps" : factor < 1 ? "Gbps" : "Mbps"
+            Repeater {
+                model: plot.ticks + 1
+                Label {
+                    required property int index
+                    objectName: "bandwidthTick" + index
+                    width: 72
+                    horizontalAlignment: Text.AlignRight
+                    y: Math.round(2 + (plot.height - 4) * index / plot.ticks - height / 2)
+                    font.pixelSize: 11
+                    color: card.theme.textMuted
+                    text: Number((card.scaleMax * plot.factor * (1 - index / plot.ticks)).toFixed(3))
+                          + (index === 0 ? " " + plot.unit : "")
                 }
-                ctx.stroke()
-                ctx.lineWidth = 2
-                ctx.lineJoin = "round"
-                for (let field of ["rx","tx"]) {
-                    ctx.strokeStyle = field === "rx" ? card.theme.success : card.theme.accent
+            }
+            Canvas {
+                id: chart
+                anchors.fill: parent
+                anchors.leftMargin: 82
+                Connections { target: card.theme; function onDarkChanged() { chart.requestPaint() } }
+                Connections { target: Admin; function onNetworkChanged() { chart.requestPaint() } }
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0,0,width,height)
+                    ctx.lineWidth = 1
+                    ctx.strokeStyle = card.theme.border
                     ctx.beginPath()
-                    let previous = -10000
-                    for (let sample of card.samples) {
-                        const x = width * (1 - (card.latest.time - sample.time) / 60000)
-                        const y = height - 2 - (height - 4) * sample[field] / card.scaleMax
-                        if (sample.time - previous > 2500) ctx.moveTo(x,y)
-                        else ctx.lineTo(x,y)
-                        previous = sample.time
+                    ctx.moveTo(0.5,2.5)
+                    ctx.lineTo(0.5,height-1.5)
+                    for (let line = 0; line <= plot.ticks; ++line) {
+                        const y = Math.round(2 + (height - 4)*line/plot.ticks) + 0.5
+                        ctx.moveTo(0,y)
+                        ctx.lineTo(width,y)
                     }
                     ctx.stroke()
+                    ctx.lineWidth = 2
+                    ctx.lineJoin = "round"
+                    for (let field of ["rx","tx"]) {
+                        ctx.strokeStyle = field === "rx" ? card.theme.success : card.theme.accent
+                        ctx.beginPath()
+                        let previous = -10000
+                        for (let sample of card.samples) {
+                            const x = width * (1 - (card.latest.time - sample.time) / 60000)
+                            const y = height - 2 - (height - 4) * sample[field] / card.scaleMax
+                            if (sample.time - previous > 2500) ctx.moveTo(x,y)
+                            else ctx.lineTo(x,y)
+                            previous = sample.time
+                        }
+                        ctx.stroke()
+                    }
                 }
             }
         }
         RowLayout {
+            Layout.leftMargin: 82
             Label { text: qsTr("60 s ago"); font.pixelSize: 11; color: card.theme.textDim }
             Item { Layout.fillWidth: true }
             Label {
                 text: !Admin.networkAvailable ? qsTr("No active network adapter")
-                      : qsTr("All applications  ·  Scale %1").arg(card.rate(card.scaleMax))
+                      : qsTr("All applications")
                 font.pixelSize: 11; color: card.theme.textMuted
             }
             Item { Layout.fillWidth: true }

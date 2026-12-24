@@ -24,7 +24,7 @@ Item {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: Math.min(244, page.width * 0.24)
+        width: Math.min(page.width*0.43,Math.max(148,page.treeWidth))
         color: page.theme.surface
         ColumnLayout {
             anchors.fill: parent
@@ -66,7 +66,16 @@ Item {
                             Layout.preferredWidth: 23
                             background: Rectangle { radius: 5; color: parent.hovered ? page.theme.surfaceHover : "transparent" }
                             enabled: branch.modelData.expandable
-                            text: enabled ? (branch.modelData.expanded ? "▾" : "▸") : ""
+                            Layout.alignment:Qt.AlignVCenter
+                            Layout.preferredHeight:28
+                            contentItem:Item {
+                                Glyph {
+                                    visible:branch.modelData.expandable; anchors.centerIn:parent
+                                    name:"next"; size:16; color:page.theme.textMuted
+                                    rotation:branch.modelData.expanded ? 90 : 0
+                                    Behavior on rotation { NumberAnimation { duration:130 } }
+                                }
+                            }
                             Accessible.name: qsTr("Expand or collapse")
                             onClicked: Explorer.toggleFolder(branch.modelData.path)
                         }
@@ -76,13 +85,21 @@ Item {
                             textFormat: Text.PlainText
                             elide: Text.ElideMiddle
                             text: branch.modelData.name
-                            font.weight: Font.Medium
+                            font.weight: Font.DemiBold
+                            Layout.alignment:Qt.AlignVCenter
                         }
                     }
                     onClicked: Explorer.openPath(modelData.path)
                 }
             }
         }
+    }
+    property real treeWidth:244
+    PaneHandle {
+        anchors.left:sidebar.right; anchors.top:parent.top; anchors.bottom:parent.bottom; width:1
+        paneWidth:sidebar.width
+        onResized:value=>page.treeWidth=Math.min(page.width*.43,Math.max(148,value))
+        onReset:page.treeWidth=244
     }
     ColumnLayout {
         anchors.left: sidebar.right
@@ -106,79 +123,87 @@ Item {
             ActionButton { glyph: "refresh"; hint: qsTr("Refresh"); enabled: !Explorer.busy; onClicked: Explorer.refresh() }
             ActionButton { text: qsTr("Local media"); glyph: "play"; kind: "primary"; onClicked: localFile.open() }
         }
-        ListView {
-            id: files
-            Layout.fillHeight: true
-            Layout.fillWidth: true
-            Layout.minimumHeight: 84
-            model: Explorer.files
-            clip: true
-            reuseItems: true
-            spacing: page.theme.gapXs
+        Field {
+            id:filter; glyph:"search"; objectName:"folderSearch"; Layout.fillWidth:true
+            placeholderText:qsTr("Search this folder")
+            onTextChanged:debounce.restart()
+            Keys.onEscapePressed:clear()
+            Timer { id:debounce; interval:130; onTriggered:files.reload() }
+        }
+        GridView {
+            id:files
+            objectName:"folderTiles"
+            Layout.fillWidth:true; Layout.fillHeight:true; Layout.minimumHeight:84
+            clip:true; cellHeight:173; cacheBuffer:0
+            cellWidth:Math.max(100,Math.floor((width-8)/Math.max(1,Math.floor((width-8)/168))))
+            function reload() { model=Explorer.folderRows(filter.text); positionViewAtBeginning() }
+            Component.onCompleted:reload()
+            Connections {
+                target:Explorer
+                function onFolderChanged() { files.reload() }
+                function onCurrentPathChanged() { filter.clear(); files.reload() }
+            }
             ScrollBar.vertical: ScrollBar {}
             Label {
-                anchors.centerIn: parent
-                visible: !files.count
-                text: Explorer.busy ? qsTr("Loading…") : qsTr("No files in this folder")
-                color: page.theme.textMuted
+                anchors.centerIn:parent
+                visible:!files.count
+                text:Explorer.busy ? qsTr("Loading…") : filter.text ? qsTr("No matches") : qsTr("No files in this folder")
+                color:page.theme.textMuted
             }
-            delegate: ItemDelegate {
-                id: row
-                required property var model
-                required property int index
-                width: files.width
-                height: 62
-                enabled: !Explorer.busy
-                padding: page.theme.gap
-                PressFeedback { ink: page.theme.accent }
-                background: Rectangle {
-                    radius: page.theme.radiusSm
-                    color: page.selected.row === row.index ? page.theme.accentSoft
-                           : row.hovered || row.visualFocus ? page.theme.surfaceHover : page.theme.surface
+            delegate:Item {
+                id:tile
+                required property var modelData
+                width:files.cellWidth; height:files.cellHeight
+                readonly property bool inView:visible && y+height>files.contentY && y<files.contentY+files.height
+                Timer {
+                    running:tile.inView && !tile.modelData.isDir && !Explorer.busy
+                    interval:180
+                    onTriggered:thumb.source=Explorer.thumbnail(tile.modelData.row)
                 }
-                contentItem: RowLayout {
-                    spacing: 14
-                    Glyph {
-                        name: row.model.isDir ? "folder" : row.model.mime.startsWith("image/") ? "image"
-                              : row.model.mime.startsWith("audio/") ? "music" : row.model.isPlayable ? "video" : "file"
-                        color: page.theme.accent
-                        size: 23
+                Connections {
+                    target:Explorer
+                    function onThumbnailReady(key,url) { if(key===tile.modelData.key) thumb.source=url }
+                }
+                ItemDelegate {
+                    id:card
+                    anchors.fill:parent; anchors.margins:5
+                    enabled:!Explorer.busy; padding:10
+                    background:Rectangle {
+                        color:page.selected.row===tile.modelData.row ? page.theme.accentSoft : card.hovered ? page.theme.surfaceHover : page.theme.surface
+                        radius:page.theme.radius; border.color:page.selected.row===tile.modelData.row ? page.theme.accent : page.theme.border
                     }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Label {
-                            Layout.fillWidth: true
-                            text: row.model.name
-                            textFormat: Text.PlainText
-                            elide: Text.ElideMiddle
-                            font.weight: Font.DemiBold
+                    contentItem: ColumnLayout {
+                        spacing:4
+                        Item {
+                            Layout.fillWidth:true; Layout.fillHeight:true
+                            Image {
+                                id:thumb; anchors.fill:parent; asynchronous:true; sourceSize.width:360
+                                fillMode:Image.PreserveAspectFit
+                            }
+                            Glyph {
+                                anchors.centerIn:parent; visible:thumb.status!==Image.Ready
+                                name:tile.modelData.isDir ? "folder" : tile.modelData.isPlayable ? "play" : "file"
+                                color:page.theme.accent; size:46
+                            }
+                            ActionButton {
+                                visible:!tile.modelData.isDir && (card.hovered || hovered || pressed)
+                                anchors.right:parent.right; anchors.top:parent.top
+                                glyph:"download"; implicitHeight:32; hint:qsTr("Save to Downloads")
+                                onClicked:Explorer.downloadEntry(tile.modelData.row)
+                            }
                         }
                         Label {
-                            Layout.fillWidth: true
-                            visible: !row.model.isDir
-                            text: page.theme.formatBytes(row.model.size) + "   ·   " + row.model.mime
-                            elide: Text.ElideRight
-                            color: page.theme.textMuted
-                            font.pixelSize: 12
+                            Layout.fillWidth:true; text:tile.modelData.name; textFormat:Text.PlainText
+                            font.weight:Font.DemiBold; elide:Text.ElideMiddle; horizontalAlignment:Text.AlignHCenter
+                        }
+                        Label {
+                            Layout.fillWidth:true; text:tile.modelData.isDir ? qsTr("Folder") : page.theme.formatBytes(tile.modelData.size)
+                            color:page.theme.textMuted; font.pixelSize:12; horizontalAlignment:Text.AlignHCenter
                         }
                     }
-                    ActionButton {
-                        visible: row.model.isPlayable
-                        hint: qsTr("Play")
-                        glyph: "play"
-                        kind: "quiet"
-                        onClicked: Explorer.openEntry(row.index)
-                    }
-                    ActionButton {
-                        glyph: row.model.isDir ? "arrow" : "download"
-                        kind: "quiet"
-                        hint: row.model.isDir ? qsTr("Open") : qsTr("Save to Downloads")
-                        onClicked: row.model.isDir ? Explorer.openEntry(row.index) : Explorer.downloadEntry(row.index)
-                    }
+                    onClicked:tile.modelData.isDir ? Explorer.openEntry(tile.modelData.row) : Explorer.viewEntry(tile.modelData.row)
+                    onDoubleClicked:if(tile.modelData.isPlayable) Explorer.openEntry(tile.modelData.row)
                 }
-                onClicked: model.isDir ? Explorer.openEntry(index) : Explorer.viewEntry(index)
-                onDoubleClicked: if (model.isPlayable) Explorer.openEntry(index)
             }
         }
         Rectangle {

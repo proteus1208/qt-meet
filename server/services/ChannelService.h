@@ -16,6 +16,7 @@
 namespace qm {
 
 class ChannelPublisher;
+class StorageManager;
 class SessionRegistry;
 class Sfu;
 
@@ -32,6 +33,7 @@ public:
 
     void handle(const RequestContext &context, const proto::Envelope &envelope) override;
 
+    void setStorage(StorageManager *storage);
     void startConfigured();
     void setTransportMode(TransportMode mode);
     void setDefaultBitrateKbps(int kbps);
@@ -91,6 +93,7 @@ private:
     static int clampBitrateKbps(int kbps);
 
     SessionRegistry            *m_sessions = nullptr;
+    StorageManager             *m_storage = nullptr;
     Sfu                        *m_sfu = nullptr;
     QString                     m_storePath;
     TransportMode               m_transportMode = TransportMode::Direct;

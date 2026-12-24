@@ -30,6 +30,7 @@ public:
     QUrl stage(const QImage &image);
     bool isDraft(const QUrl &url) const;
     void discard(const QUrl &url);
+    QUrl voiceNote(const QString &key,const QUrl &source);
     QUrl videoPoster(const QString &key, const QUrl &source);
     QUrl preview(const QString &key, const QUrl &source, bool pdf = false);
 
@@ -40,6 +41,7 @@ Q_SIGNALS:
 private:
     struct Poster { QString key; QUrl source; QString path; };
     void nextPoster();
+    QUrl fetchPreview(const QString &key,const QUrl &source,bool pdf,bool voice);
     QQueue<Poster> m_posters;
     QMediaPlayer *m_decoder = nullptr;
     QString m_root;

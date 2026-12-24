@@ -57,7 +57,8 @@ Item {
 
     Item {
         id: art
-        width: parent.width * 0.48
+        visible: page.width >= 825
+        width: visible ? parent.width * 0.48 : 0
         height: parent.height
         clip: true
         Image {
@@ -74,6 +75,7 @@ Item {
             }
         }
         Brand {
+            visible: Qt.platform.os !== "windows"
             wordmark: "white"
             x: parent.width * 0.085
             y: parent.height * 0.067

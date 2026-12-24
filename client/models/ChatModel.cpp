@@ -203,7 +203,7 @@ QVariantMap ChatModel::latestPin() const
         const auto &m = m_items.at(row).message;
         if (m.pinned() && !m.deleted()) {
             const auto &body = m.text().empty() ? m.attachment().name() : m.text();
-            return {{"row",row},{"preview",QString::fromStdString(body).simplified()}};
+            return {{"row",row},{"id",qint64(m.message_id())},{"preview",QString::fromStdString(body).simplified()}};
         }
     }
     return {};
@@ -249,6 +249,13 @@ void ChatModel::apply(const proto::ChatAction &a)
     }
     if (a.kind() == A::PIN || a.kind() == A::UNPIN || a.kind() == A::DELETE_MESSAGE)
         Q_EMIT pinsChanged();
+}
+
+int ChatModel::rowForMessage(qint64 id) const
+{
+    for (int i=0; i<m_items.size(); ++i)
+        if (qint64(m_items.at(i).message.message_id())==id) return i;
+    return -1;
 }
 
 QVariantMap ChatModel::selection(int first, int last, QVariantMap base, bool select) const

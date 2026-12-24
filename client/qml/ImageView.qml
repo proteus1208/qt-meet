@@ -45,9 +45,9 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 12
         spacing: 8
-        ActionButton { text: "−"; hint: qsTr("Zoom out"); onClicked: page.scaleBy(0.8) }
+        ActionButton { glyph:"zoomOut"; hint: qsTr("Zoom out"); onClicked: page.scaleBy(0.8) }
         ActionButton { text: page.zoom === 1 ? qsTr("Fit") : Math.round(100 * page.zoom) + "%"; onClicked: page.zoom = 1 }
-        ActionButton { text: "+"; hint: qsTr("Zoom in"); onClicked: page.scaleBy(1.25) }
+        ActionButton { glyph:"zoomIn"; hint: qsTr("Zoom in"); onClicked: page.scaleBy(1.25) }
         ActionButton { glyph: "expand"; hint: qsTr("Fullscreen"); onClicked: page.host.toggleFull() }
     }
 }

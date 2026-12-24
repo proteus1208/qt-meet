@@ -806,7 +806,7 @@ void CallEngine::onCapturedVideo(const FrameRef &frame)
 
 // Sample at most 48 points per decoded frame. The gate removes low ambient
 // noise. Twelve steps avoid constant UI updates for tiny level differences.
-static int audioMeter(const AVFrame *frame)
+int CallEngine::audioMeter(const AVFrame *frame)
 {
     if (!frame || !frame->data[0] || frame->nb_samples<1) return 0;
     const auto fmt=AVSampleFormat(frame->format);

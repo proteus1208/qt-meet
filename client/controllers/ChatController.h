@@ -9,11 +9,12 @@
 #include "messages.pb.h"
 
 class QTimer;
-class QMediaCaptureSession;
-class QMediaRecorder;
+class QAudioSource;
+class QIODevice;
 
 namespace qm {
 
+class VoiceWriter;
 class ChatModel;
 class ConversationModel;
 class FileTransfer;
@@ -27,11 +28,16 @@ class ChatController : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool recording READ recording NOTIFY voiceChanged)
+    Q_PROPERTY(QUrl voicePreview READ voicePreview NOTIFY voiceChanged)
+    Q_PROPERTY(QVariantList voiceLevels READ voiceLevels NOTIFY voiceChanged)
     Q_PROPERTY(int voiceDuration READ voiceDuration NOTIFY voiceChanged)
     Q_PROPERTY(QVariantMap contacts READ contacts NOTIFY personalChanged)
     Q_PROPERTY(QStringList pins READ pins NOTIFY personalChanged)
     Q_PROPERTY(QStringList blocked READ blocked NOTIFY personalChanged)
     Q_PROPERTY(QString birthday READ birthday NOTIFY personalChanged)
+    Q_PROPERTY(bool hasNewer READ hasNewer NOTIFY activeConversationChanged)
+    Q_PROPERTY(QString matchTerm READ matchTerm NOTIFY activeConversationChanged)
+    Q_PROPERTY(qint64 searchAnchor READ searchAnchor NOTIFY activeConversationChanged)
     Q_PROPERTY(QVariantList spaces READ spaces NOTIFY spacesChanged)
     Q_PROPERTY(QAbstractItemModel *searchResults READ searchResults CONSTANT)
     Q_PROPERTY(QAbstractItemModel *conversations READ conversations CONSTANT)
@@ -78,19 +84,32 @@ public:
     Q_INVOKABLE bool saveContact(qint64 peer, const QVariantMap &details);
     Q_INVOKABLE void movePin(qint64 conversation, int position);
     Q_INVOKABLE void personal(const QString &action, qint64 peer = 0, bool both = false, const QString &date = {});
-    bool recording() const { return m_capture!=nullptr; }
+    bool recording() const { return bool(m_writer); }
     int voiceDuration() const;
+    QUrl voicePreview() const { return m_voiceReady ? m_voiceDraft : QUrl(); }
+    QVariantList voiceLevels() const;
     Q_INVOKABLE void startVoice();
+    Q_INVOKABLE void stopVoice();
     Q_INVOKABLE void finishVoice(bool send);
     Q_INVOKABLE QUrl pasteImage();
     Q_INVOKABLE void discardDraft(const QUrl &url);
     Q_INVOKABLE QUrl attachmentUrl(const QString &id) const;
+    Q_INVOKABLE QUrl voiceNote(const QString &id);
     Q_INVOKABLE QUrl videoPoster(const QString &id);
     Q_INVOKABLE QUrl preview(const QString &id);
     Q_INVOKABLE QVariantList shared(const QString &kind, int limit) const;
     Q_INVOKABLE void clearFinished();
     Q_INVOKABLE void cancelTransfer(const QString &id);
     Q_INVOKABLE QString nameForUser(qint64 id) const;
+    Q_INVOKABLE QVariantList matchingChats(const QString &term,bool channelsOnly) const;
+    Q_INVOKABLE void searchMessages(const QString &term,qint64 room,bool mine,qint64 before=0);
+    Q_INVOKABLE void cancelSearch() { ++m_chatSearch; }
+    Q_INVOKABLE void openMatch(const QVariantMap &hit);
+    Q_INVOKABLE void returnToLatest();
+    bool hasNewer() const { return m_hasNewer; }
+    QString matchTerm() const { return m_matchTerm; }
+    Q_INVOKABLE void loadNewer();
+    qint64 searchAnchor() const { return qint64(m_searchAnchor); }
     Q_INVOKABLE void searchUsers(const QString &query);
     Q_INVOKABLE void openConversationWith(qint64 userId, const QString &displayName);
     /// Group / meeting chat by conversation id (peer may be 0).
@@ -122,6 +141,9 @@ Q_SIGNALS:
     void spaceCreated(qint64 id);
     void errorOccurred(const QString &reason);
     void historyReady();
+    void pinnedHere(qint64 id);
+    void searchInvalidated();
+    void matchesReady(const QVariantList &hits,qint64 next,const QString &error);
     void typingChanged();
     void mentionsChanged();
     void messageDeleted(qint64 id);
@@ -136,11 +158,13 @@ Q_SIGNALS:
     void incomingMessage(const QString &fromName, const QString &text);
 
 private:
-    QMediaCaptureSession *m_capture=nullptr;
-    QMediaRecorder *m_recorder=nullptr;
+    QAudioSource *m_capture=nullptr;
+    QIODevice *m_input=nullptr;
+    std::shared_ptr<VoiceWriter> m_writer;
     QUrl m_voiceDraft;
-    bool m_sendVoice=false;
-    void releaseVoice();
+    bool m_voiceReady = false;
+    int m_voiceLength = 0;
+    QVariantList m_voicePeaks;
     void applyPersonal(const proto::PersonalState &state);
     QHash<ConversationId,QPair<MessageId,bool>> m_cutoffs;
     QVariantMap m_contacts;
@@ -153,8 +177,12 @@ private:
     QVariantList m_spaces;
     quint64 m_spaceSession = 0;
     ChatController *m_primary = nullptr;
-    void openHistory(ConversationId conversation, const QString &title);
-    void requestHistory(MessageId before);
+    void openHistory(ConversationId conversation, const QString &title,MessageId anchor=0);
+    MessageId m_searchAnchor=0;
+    quint64 m_chatSearch=0;
+    void requestHistory(MessageId before,MessageId after=0);
+    bool m_hasNewer=false;
+    QString m_matchTerm;
     void onEvent(const proto::Envelope &envelope);
     void onChatEvent(const proto::ChatEvt &message);
     void onPresence(const proto::PresenceEvt &presence);

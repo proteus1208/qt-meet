@@ -1,0 +1,491 @@
+#include "Accounts.h"
+#include "ChatSearch.h"
+#include <QUuid>
+#include <QSet>
+#include "common/Logger.h"
+#include <QSqlQuery>
+#include <QSqlError>
+#include <QSqlRecord>
+#include <QDateTime>
+#include <QTimeZone>
+#include <QRegularExpression>
+#include <QFile>
+#include <QSet>
+
+namespace qm::accounts {
+QStringList schema()
+{
+    return {
+        "ALTER TABLE messages ADD COLUMN recipient BIGINT NOT NULL DEFAULT 0",
+        "CREATE TABLE wallets(uid BIGINT PRIMARY KEY REFERENCES users(id), credits BIGINT NOT NULL DEFAULT 0 CHECK(credits>=0),"
+        " until_ms BIGINT NOT NULL DEFAULT 0, renewal BIGINT NOT NULL DEFAULT 0, badge TEXT NOT NULL DEFAULT '', tag TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE credit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,uid BIGINT NOT NULL REFERENCES users(id),"
+        " delta BIGINT NOT NULL, reason TEXT NOT NULL, stamp BIGINT NOT NULL)",
+        "CREATE INDEX credit_history ON credit_log(uid,id)",
+        "CREATE TABLE purchase_keys(uid BIGINT NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(uid,request_id))",
+        "CREATE TABLE plan_price(id INTEGER PRIMARY KEY, price BIGINT NOT NULL)",
+        "INSERT INTO plan_price VALUES(1,100)",
+        "CREATE TABLE free_limits(kind TEXT PRIMARY KEY, unit INTEGER NOT NULL DEFAULT 0, cap BIGINT NOT NULL DEFAULT -1)",
+        "INSERT INTO free_limits(kind,unit) VALUES('messages',0),('videos',0),('images',0),('meetings',0),('calls',0),('files',1),('downloads',1)",
+        "CREATE TABLE monthly_usage(uid BIGINT NOT NULL REFERENCES users(id), period TEXT NOT NULL,kind TEXT NOT NULL REFERENCES free_limits(kind),"
+        " actions BIGINT NOT NULL, volume BIGINT NOT NULL, PRIMARY KEY(uid,period,kind))",
+        "CREATE TABLE collectibles(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, asset TEXT NOT NULL, media TEXT NOT NULL, supply BIGINT NOT NULL)",
+        "CREATE TABLE inventory(item BIGINT NOT NULL REFERENCES collectibles(id), seller BIGINT NOT NULL, owned BIGINT NOT NULL CHECK(owned>=0),"
+        " listed BIGINT NOT NULL CHECK(listed>=0 AND listed<=owned), price BIGINT NOT NULL CHECK(price>=0),PRIMARY KEY(item,seller))",
+        "CREATE TABLE custom_emoji(pattern TEXT PRIMARY KEY, glyph TEXT NOT NULL, picture TEXT NOT NULL)"
+    };
+}
+namespace {
+using Map=QVariantMap;
+using List=QVariantList;
+constexpr qint64 month=30LL*86400000;
+constexpr qint64 maxPrice=1000000000;
+const QString failure=QStringLiteral("Account update failed. No changes were saved.");
+
+QSqlQuery run(QSqlDatabase db,const QString &sql,const List &args={})
+{
+    QSqlQuery q(db);
+    if (q.prepare(sql)) {
+        for (auto &v:args) q.addBindValue(v);
+        if (q.exec()) return q;
+    }
+    qCWarning(lcStorage) << "Account query failed" << q.lastError().databaseText();
+    throw failure;
+}
+List rows(QSqlDatabase db,const QString &sql,const List &args={})
+{
+    auto q=run(db,sql,args);
+    List result;
+    const auto fields=q.record();
+    while (q.next()) {
+        Map row;
+        for (int i=0;i<fields.count();++i) row[fields.fieldName(i)]=q.value(i);
+        result.append(row);
+    }
+    if (q.lastError().isValid()) throw failure;
+    return result;
+}
+QVariant value(QSqlDatabase db,const QString &sql,const List &args={})
+{
+    auto q=run(db,sql,args);
+    if (q.next()) return q.value(0);
+    if (q.lastError().isValid()) throw failure;
+    return {};
+}
+qint64 number(const Map &r,const QString &name,qint64 low,qint64 high)
+{
+    bool ok=false;
+    const auto n=r.value(name).toString().toLongLong(&ok);
+    if (!ok || n<low || n>high) throw QString("Invalid %1. Use a whole number from %2 to %3.").arg(name).arg(low).arg(high);
+    return n;
+}
+void ensureWallet(QSqlDatabase db,qint64 uid)
+{
+    run(db,"INSERT INTO wallets(uid) SELECT id FROM users WHERE id=? AND service='' ON CONFLICT DO NOTHING",{uid});
+    if (!value(db,"SELECT 1 FROM wallets WHERE uid=?",{uid}).isValid()) throw QString("Select a user account.");
+}
+bool supportedEmoji(const QString &glyph)
+{
+    static const auto symbols=[] {
+        QSet<QString> set;
+        QFile f(":/reactions.txt");
+        if (f.open(QIODevice::ReadOnly)) while (!f.atEnd()) set.insert(QString::fromUtf8(f.readLine().trimmed()));
+        return set;
+    }();
+    return !glyph.isEmpty() && symbols.contains(glyph);
+}
+// Period identifiers are UTC millisecond timestamps, not calendar months.
+// The serialized database worker advances the anchor only once per cycle.
+qint64 cycleStart(QSqlDatabase db,qint64 uid,qint64 now)
+{
+    auto anchor=value(db,"SELECT cycle_start FROM wallets WHERE uid=?",{uid});
+    if (!anchor.isValid()) ensureWallet(db,uid);
+    qint64 start=anchor.toLongLong();
+    if (start<=0 || start>now || now-start>=month) {
+        start=start>0 && now>=start ? start+((now-start)/month)*month : now;
+        run(db,"UPDATE wallets SET cycle_start=? WHERE uid=?",{start,uid});
+    }
+    return start;
+}
+
+int category(const QString &kind)
+{
+    if (kind=="downloads") return 2;
+    if (kind=="channels") return 4;
+    if (kind=="calls" || kind=="meetings") return 8;
+    return 1;
+}
+
+// Images and videos are subsets of uploads. Count each transferred byte once.
+qint64 networkUsage(QSqlDatabase db,qint64 uid,const QString &key)
+{
+    return value(db,"SELECT coalesce(sum(volume),0) FROM monthly_usage WHERE uid=? AND period=? "
+                    "AND kind IN ('files','downloads','calls','meetings','messages','chat_downloads','channels')",{uid,key}).toLongLong();
+}
+
+List receipts(QSqlDatabase db,qint64 owner)
+{
+    return rows(db,"SELECT r.item,r.quantity,r.received_ms,u.display_name AS sender FROM gift_receipts r "
+                   "JOIN users u ON u.id=r.sender_id WHERE owner_id=? ORDER BY r.id DESC LIMIT 500",{owner});
+}
+
+// Spend untracked copies first, then the oldest gifts. A resale never passes
+// the former owner's personal receipt to the new owner.
+void trimReceipts(QSqlDatabase db,qint64 owner,qint64 item)
+{
+    auto keep=value(db,"SELECT owned FROM inventory WHERE seller=? AND item=?",{owner,item}).toLongLong();
+    for (const auto &entry:rows(db,"SELECT id,quantity FROM gift_receipts WHERE owner_id=? AND item=? ORDER BY id DESC",{owner,item})) {
+        const auto receipt=entry.toMap();
+        const auto count=receipt["quantity"].toLongLong();
+        if (!keep) run(db,"DELETE FROM gift_receipts WHERE id=?",{receipt["id"]});
+        else if (keep<count) run(db,"UPDATE gift_receipts SET quantity=? WHERE id=?",{keep,receipt["id"]});
+        keep=qMax<qint64>(0,keep-count);
+    }
+}
+
+Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
+{
+    Map out;
+    if (uid) {
+        auto wallet=rows(db,"SELECT credits,until_ms,renewal,badge,tag FROM wallets WHERE uid=?",{uid});
+        if (!wallet.isEmpty()) out=wallet.first().toMap();
+        const auto rights=rows(db,"SELECT role_name,can_group,can_channel FROM users WHERE id=?",{uid});
+        if (!rights.isEmpty()) out["permissions"]=rights.first();
+        out["premium"]=out.value("until_ms").toLongLong()>now;
+        out["receipts"]=receipts(db,uid);
+        out["history"]=rows(db,"SELECT delta,reason,stamp FROM credit_log WHERE uid=? ORDER BY id DESC LIMIT 30",{uid});
+    }
+    const auto plan=rows(db,"SELECT price,monthly_bytes,shared_mode,reset_price,free_mask FROM plan_price WHERE id=1").first().toMap();
+    out["resetPrice"]=plan["reset_price"];
+    out["freeMask"]=plan["free_mask"];
+    out["adminId"]=value(db,"SELECT id FROM users WHERE service='news'");
+    out["price"]=plan["price"];
+    out["monthlyBytes"]=plan["monthly_bytes"];
+    out["sharedMode"]=plan["shared_mode"].toBool();
+    const auto start=uid ? cycleStart(db,uid,now) : now;
+    const auto key=QString::number(start);
+    out["period"]=key;
+    out["refreshAt"]=start+month;
+    out["networkUsed"]=networkUsage(db,uid,key);
+    out["limits"]=rows(db,"SELECT l.kind,l.unit,l.cap,coalesce(m.actions,0) AS actions,coalesce(m.volume,0) AS volume FROM free_limits l "
+        "LEFT JOIN monthly_usage m ON m.kind=l.kind AND m.uid=? AND m.period=? ORDER BY l.kind",{uid,key});
+    Map badges;
+    for (const auto &entry:rows(db,"SELECT uid,tag,CASE WHEN until_ms>? THEN badge ELSE '' END AS badge FROM wallets WHERE tag<>'' OR until_ms>?",{now,now})) {
+        const auto b=entry.toMap();
+        badges.insert(b["uid"].toString(),b);
+    }
+    out["badges"]=badges;
+    out["emoji"]=rows(db,"SELECT pattern,glyph,picture FROM custom_emoji ORDER BY pattern");
+    out["items"]=rows(db,"SELECT c.id,c.title,c.asset,c.media,c.supply,coalesce(i.owned,0) AS owned,coalesce(i.listed,0) AS listed,coalesce(i.price,0) AS price "
+        "FROM collectibles c LEFT JOIN inventory i ON i.item=c.id AND i.seller=? ORDER BY c.id DESC",{uid});
+    out["offers"]=rows(db,"SELECT i.item,i.seller,i.listed,i.price,coalesce(u.display_name,'QtMeet') AS name FROM inventory i "
+        "LEFT JOIN users u ON u.id=i.seller WHERE i.listed>0 ORDER BY i.price,i.seller");
+    return out;
+}
+} // namespace
+
+bool meter(QSqlDatabase db,UserId user,const QString &kind,qint64 count,qint64 bytes,bool checkOnly)
+{
+    if (!user || count<0 || bytes<0) return false;
+    const qint64 uid=user;
+    try {
+        const auto service=value(db,"SELECT service FROM users WHERE id=?",{uid}).toString();
+        if (!service.isEmpty()) return service=="news" || service=="bot";
+        const auto key=QString::number(cycleStart(db,uid,QDateTime::currentMSecsSinceEpoch()));
+        auto q=run(db,"SELECT l.unit,l.cap,coalesce(m.actions,0),coalesce(m.volume,0),coalesce(w.until_ms,0),p.free_mask,p.monthly_bytes,p.shared_mode FROM free_limits l JOIN plan_price p ON p.id=1 "
+            "JOIN users u ON u.id=? LEFT JOIN wallets w ON w.uid=u.id LEFT JOIN monthly_usage m ON m.uid=u.id AND m.period=? AND m.kind=l.kind WHERE l.kind=?",
+            {uid,key,kind});
+        if (!q.next()) return false;
+        if (q.value(5).toInt() & category(kind)) return true;
+        const bool combined=q.value(7).toBool();
+        const bool free=q.value(4).toLongLong()<=QDateTime::currentMSecsSinceEpoch();
+        const bool volume=combined || q.value(0).toBool();
+        const qint64 cap=q.value(combined?6:1).toLongLong();
+        qint64 used=q.value(volume?3:2).toLongLong();
+        q.finish();
+        const bool charge=!combined || (kind!="images" && kind!="videos");
+        if (combined && charge && free && cap>=0) used=networkUsage(db,uid,key);
+        const bool exceeded=charge && free && cap>=0 && (volume || count) &&
+            (used>=cap || (volume?bytes:count)>cap-used);
+        // Live RTP is counted in short batches. Record the final batch even on cutoff.
+        const bool live=kind=="calls" || kind=="meetings" || kind=="channels";
+        if (exceeded && (checkOnly || count || !volume || !live)) return false;
+        if (!checkOnly && (count || bytes))
+            run(db,"INSERT INTO monthly_usage(uid,period,kind,actions,volume) VALUES(?,?,?,?,?) ON CONFLICT(uid,period,kind) "
+                "DO UPDATE SET actions=monthly_usage.actions+excluded.actions,volume=monthly_usage.volume+excluded.volume",{uid,key,kind,count,bytes});
+        return !exceeded;
+    } catch (const QString &) { return false; }
+}
+
+Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
+{
+    Change result;
+    if (!db.transaction()) { result.error=failure; return result; }
+    try {
+        const qint64 uid=user, now=QDateTime::currentMSecsSinceEpoch();
+        const auto op=r.value("op","STATUS").toString();
+        if (!uid && !admin) throw failure;
+        if (uid) ensureWallet(db,uid);
+        const auto price=value(db,"SELECT price FROM plan_price WHERE id=1").toLongLong();
+        auto changeCredits=[&](qint64 id,qint64 delta,const QString &reason) {
+            if (run(db,"UPDATE wallets SET credits=credits+? WHERE uid=? AND credits>=? AND credits<=?",
+                    {delta,id,qMax<qint64>(0,-delta),9000000000000000LL-qMax<qint64>(0,delta)}).numRowsAffected()!=1)
+                throw QString("Insufficient credits or balance limit reached.");
+            run(db,"INSERT INTO credit_log(uid,delta,reason,stamp) VALUES(?,?,?,?)",{id,delta,reason,now});
+        };
+        auto notify=[&](qint64 target,const QString &message) {
+            auto q=run(db,"INSERT INTO messages(conversation_id,from_user,text,timestamp_ms,recipient) "
+                "SELECT s.conversation_id,u.id,?,?,? FROM chat_spaces s JOIN users u ON s.owner_id=u.id WHERE u.service='news' "
+                "RETURNING id,conversation_id,from_user",{message,now,target});
+            if (!q.next()) throw QString("Admin news is unavailable.");
+            proto::ChatEvt evt;
+            evt.set_message_id(q.value(0).toULongLong());
+            evt.set_conversation_id(q.value(1).toULongLong());
+            evt.set_from_user_id(q.value(2).toULongLong());
+            evt.set_from_display_name("Admin");
+            evt.set_space_title("Admin news");
+            evt.set_timestamp_ms(now);
+            evt.set_text(message.toStdString());
+            result.notices.append({UserId(target),evt});
+        };
+        auto extend=[&](qint64 target,qint64 expiry,qint64 renewal) {
+            run(db,"UPDATE wallets SET until_ms=?,renewal=? WHERE uid=?",{expiry,renewal,target});
+            notify(target,expiry ? QString("Premium active until %1 UTC.").arg(QDateTime::fromMSecsSinceEpoch(expiry,QTimeZone::UTC).toString("dd MMM yyyy, HH:mm"))
+                                 : QString("Your Premium membership ended. Free plan limits now apply."));
+            result.broadcast=true;
+        };
+        if (admin && op=="BULK") {
+            const auto action=r["action"].toString();
+            QSet<qint64> selected;
+            List changed;
+            QStringList owners;
+            const auto confirmed=r["confirmed"].toStringList();
+            for (const auto &raw:r["ids"].toList()) {
+                const auto id=raw.toLongLong();
+                if (!id || selected.contains(id) || !value(db,"SELECT 1 FROM users WHERE id=? AND service=''",{id}).isValid())
+                    throw QString("The selection changed. Refresh Users and try again.");
+                selected.insert(id);
+                if (action=="ACTIVATE") {
+                    run(db,"UPDATE users SET approved=1,restricted_until=0 WHERE id=?",{id});
+                    run(db,"INSERT INTO conversation_members(conversation_id,user_id) SELECT s.conversation_id,? FROM chat_spaces s "
+                           "JOIN users u ON u.id=s.owner_id WHERE u.service='news' ON CONFLICT DO NOTHING",{id});
+                } else if (action=="RESET") {
+                    const auto key=QString::number(cycleStart(db,id,now));
+                    run(db,"DELETE FROM monthly_usage WHERE uid=? AND period=?",{id,key});
+                    run(db,"UPDATE wallets SET cycle_start=? WHERE uid=?",{now,id});
+                    notify(id,"An administrator restored your network allowance. Your next refresh is in 30 days.");
+                } else if (action=="CHECK" || action=="DELETE" || action=="SKIP") {
+                    const auto rooms=rows(db,"SELECT s.conversation_id,s.title,u.username FROM chat_spaces s JOIN users u ON u.id=s.owner_id WHERE s.owner_id=? ORDER BY s.conversation_id",{id});
+                    if (!rooms.isEmpty() && action=="SKIP") continue;
+                    for (const auto &source:rooms) {
+                        const auto room=source.toMap();
+                        const auto chat=room["conversation_id"].toLongLong();
+                        const auto summary=QString("@%1 · %2 (#%3)").arg(room["username"].toString(),room["title"].toString()).arg(chat);
+                        owners.append(summary);
+                        if (action=="CHECK") continue;
+                        if (!confirmed.contains(summary)) throw QString("Ownership changed. Review the selection again.");
+                        if (!archiveMessages(db,chat,0,0)) throw failure;
+                        run(db,"DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?)",{chat});
+                        run(db,"DELETE FROM chat_reads WHERE conversation_id=?",{chat});
+                        run(db,"DELETE FROM conversations WHERE id=?",{chat});
+                    }
+                    if (action=="CHECK") continue;
+                    for (const auto &gift:rows(db,"SELECT item,owned FROM inventory WHERE seller=? AND owned>0",{id})) {
+                        const auto item=gift.toMap();
+                        if (run(db,"UPDATE inventory SET owned=owned+? WHERE item=? AND seller=0",{item["owned"],item["item"]}).numRowsAffected()!=1)
+                            throw failure;
+                    }
+                    run(db,"DELETE FROM gift_receipts WHERE owner_id=?",{id});
+                    run(db,"DELETE FROM inventory WHERE seller=?",{id});
+                    run(db,"DELETE FROM wallets WHERE uid=?",{id});
+                    run(db,"DELETE FROM chat_applications WHERE user_id=?",{id});
+                    run(db,"DELETE FROM chat_writers WHERE user_id=?",{id});
+                    run(db,"DELETE FROM conversation_members WHERE user_id=? AND conversation_id IN (SELECT conversation_id FROM chat_spaces)",{id});
+                    // Keep an inert author id for historical messages and the audit trail.
+                    run(db,"UPDATE users SET username=?,display_name='Deleted account',approved=0,service='removed',"
+                           "restricted_until=-1,birthday='',can_group=0,can_channel=0,password_hash=?,salt=? WHERE id=?",
+                        {"removed_"+QUuid::createUuid().toString(QUuid::Id128),QByteArray("disabled"),QByteArray("disabled"),id});
+                } else throw failure;
+                changed.append(id);
+            }
+            result.state={{"changed",changed},{"owners",owners}};
+            result.broadcast=action=="DELETE" || action=="SKIP";
+        } else if (op=="TICK" && admin) {
+            for (const auto &entry:rows(db,"SELECT uid,renewal,credits FROM wallets WHERE until_ms>0 AND until_ms<=?",{now})) {
+                const auto wallet=entry.toMap();
+                const auto target=wallet["uid"].toLongLong();
+                const auto agreed=wallet["renewal"].toLongLong();
+                if (agreed>=price && wallet["credits"].toLongLong()>=price) {
+                    changeCredits(target,-price,"Premium renewal");
+                    extend(target,now+month,agreed);
+                } else {
+                    extend(target,0,0);
+                    if (agreed) notify(target,agreed<price ? "Renewal stopped because the price increased." : "Renewal stopped because your balance was too low.");
+                }
+            }
+        } else if (op=="STATUS") {
+            // Read the caller's own state. Only the local console may select a target.
+        } else if (admin && op=="ALLOWANCE") {
+            run(db,"UPDATE plan_price SET monthly_bytes=?,shared_mode=1,reset_price=?,free_mask=? WHERE id=1",
+                {number(r,"bytes",-1,9000000000000000LL),number(r,"resetPrice",1,maxPrice),number(r,"freeMask",0,15)});
+            result.broadcast=true;
+        } else if (admin && op=="PLAN") {
+            const auto newPrice=number(r,"price",1,maxPrice);
+            run(db,"UPDATE plan_price SET price=? WHERE id=1",{newPrice});
+            if (r.contains("limits")) run(db,"UPDATE plan_price SET shared_mode=0 WHERE id=1");
+            for (const auto &rule:r.value("limits").toList()) {
+                const auto l=rule.toMap();
+                if (run(db,"UPDATE free_limits SET unit=?,cap=? WHERE kind=?",{number(l,"unit",0,1),
+                       number(l,"cap",-1,9000000000000000LL),l.value("kind")}).numRowsAffected()!=1) throw failure;
+            }
+            result.broadcast=true;
+        } else if (admin && op=="ISSUE") {
+            const auto title=r.value("title").toString().trimmed();
+            const auto supply=number(r,"quantity",1,1000000);
+            const auto cost=number(r,"price",1,maxPrice);
+            if (title.isEmpty() || title.size()>80 || r.value("asset").toString().isEmpty()) throw QString("Enter a title and select media.");
+            const auto item=value(db,"INSERT INTO collectibles(title,asset,media,supply) VALUES(?,?,?,?) RETURNING id",
+                {title,r.value("asset"),r.value("media"),supply});
+            run(db,"INSERT INTO inventory(item,seller,owned,listed,price) VALUES(?,0,?,?,?)",{item,supply,supply,cost});
+            result.broadcast=true;
+        } else if (admin && (op=="EMOJI" || op=="REMOVE_EMOJI")) {
+            const auto key=r.value("pattern").toString().trimmed().toLower();
+            static const QRegularExpression valid("^[a-z0-9_+-]{1,32}$");
+            if (!valid.match(key).hasMatch()) throw QString("Use 1–32 letters, numbers, +, - or _ for the search pattern.");
+            run(db,"DELETE FROM custom_emoji WHERE pattern=?",{key});
+            if (op=="EMOJI") {
+                const auto glyph=r.value("glyph").toString().trimmed();
+                const auto image=r.value("picture").toString();
+                if (value(db,"SELECT count(*) FROM custom_emoji").toInt()>=100) throw QString("The custom emoji library is full.");
+                if (image.isEmpty() && !supportedEmoji(glyph)) throw QString("Choose an image or paste one emoji from the offline set.");
+                run(db,"INSERT INTO custom_emoji(pattern,glyph,picture) VALUES(?,?,?)",
+                    {key,image.isEmpty()?glyph:QStringLiteral(""),image.isEmpty()?QStringLiteral(""):image});
+            }
+            result.broadcast=true;
+        } else if (op=="LIST") {
+            const auto qty=number(r,"quantity",0,1000000);
+            const auto cost=number(r,"price",qty ? 1 : 0,maxPrice);
+            if (run(db,"UPDATE inventory SET listed=?,price=? WHERE item=? AND seller=? AND owned>=?",
+                    {qty,cost,r.value("item"),uid,qty}).numRowsAffected()!=1) throw QString("Check the number of copies you own.");
+            result.broadcast=true;
+        } else if (!uid) throw QString("Select a user.");
+        else if (admin && op=="CREDIT") {
+            const auto amount=number(r,"amount",1,maxPrice);
+            changeCredits(uid,amount,"Administrator credit");
+            notify(uid,QString("Your account received %1 credits.").arg(amount));
+        } else if (admin && op=="TAG") {
+            const auto tag=r.value("tag").toString().simplified();
+            if (tag.size()>24) throw QString("Tags may have up to 24 characters.");
+            run(db,"UPDATE wallets SET tag=? WHERE uid=?",{tag.isEmpty()?QStringLiteral(""):tag,uid});
+            result.broadcast=true;
+            notify(uid,tag.isEmpty()?QString("Your public tag was removed."):QString("Your public tag is now %1.").arg(tag));
+        } else if ((admin && op=="RESET") || (!admin && op=="RESET_USAGE")) {
+            const auto key=QString::number(cycleStart(db,uid,now));
+            if (!admin) {
+                const auto expected=number(r,"price",1,maxPrice);
+                if (value(db,"SELECT reset_price FROM plan_price WHERE id=1").toLongLong()!=expected)
+                    throw QString("The reset price changed. Refresh your account first.");
+                const auto request=r.value("key").toString();
+                if (request.isEmpty() || request.size()>64 || run(db,"INSERT INTO purchase_keys(uid,request_id) VALUES(?,?) "
+                    "ON CONFLICT DO NOTHING",{uid,request}).numRowsAffected()!=1) throw QString("Reset already processed.");
+                if (!networkUsage(db,uid,key) || value(db,"SELECT until_ms FROM wallets WHERE uid=?",{uid}).toLongLong()>now
+                    || value(db,"SELECT monthly_bytes FROM plan_price WHERE id=1").toLongLong()<=0)
+                    throw QString("A reset is not needed for this account.");
+                changeCredits(uid,-expected,"Network allowance reset");
+            }
+            run(db,"DELETE FROM monthly_usage WHERE uid=? AND period=?",{uid,key});
+            run(db,"UPDATE wallets SET cycle_start=? WHERE uid=?",{now,uid});
+            notify(uid,admin ? QString("Your network allowance was reset by an administrator. A new 30-day period has started.")
+                             : QString("Your network allowance was restored for 30 days."));
+        } else if (admin && op=="GRANT") {
+            const auto days=number(r,"days",0,3650);
+            const auto until=value(db,"SELECT until_ms FROM wallets WHERE uid=?",{uid}).toLongLong();
+            extend(uid,days ? qMax(until,now)+days*86400000 : 0,0);
+        } else if (!admin && op=="BADGE") {
+            const auto glyph=r.value("badge").toString().trimmed();
+            if (!glyph.isEmpty() && !supportedEmoji(glyph)) throw QString("Choose one emoji.");
+            if (!run(db,"UPDATE wallets SET badge=? WHERE uid=? AND until_ms>?",{glyph.isEmpty()?QStringLiteral(""):glyph,uid,now}).numRowsAffected())
+                throw QString("Premium is required for a name emoji.");
+            result.broadcast=true;
+        } else if (!admin && op=="RENEWAL") {
+            const auto enabled=r.value("enabled").toBool();
+            if (enabled && r.value("price").toLongLong()!=price) throw QString("Price changed. Review the new price first.");
+            if (!run(db,"UPDATE wallets SET renewal=? WHERE uid=? AND until_ms>?",{enabled ? price : 0,uid,now}).numRowsAffected())
+                throw QString("An active membership is required.");
+            notify(uid,enabled ? QString("Automatic renewal enabled at up to %1 credits every 30 days.").arg(price) : "Automatic renewal disabled.");
+        } else if (!admin && (op=="GIFT" || op=="SEND_CREDITS" || op=="GIFT_PROFILE")) {
+            const auto target=number(r,"recipient",1,9000000000000000LL);
+            if (target==uid || !value(db,"SELECT 1 FROM users WHERE id=? AND approved=1 AND service=''",{target}).isValid()
+                || value(db,"SELECT 1 FROM blocked_peers WHERE (user_id=? AND peer=?) OR (user_id=? AND peer=?)",
+                         {uid,target,target,uid}).isValid()) throw QString("This contact is unavailable.");
+            if (op=="GIFT_PROFILE") {
+                result.state["items"]=rows(db,"SELECT c.id,c.title,c.asset,c.media,i.owned FROM inventory i "
+                    "JOIN collectibles c ON c.id=i.item WHERE i.seller=? AND i.owned>0 ORDER BY c.id DESC",{target});
+                result.state["receipts"]=receipts(db,target);
+            } else {
+                const auto key=r.value("key").toString();
+                if (key.isEmpty() || key.size()>64 || run(db,"INSERT INTO purchase_keys(uid,request_id) VALUES(?,?) "
+                    "ON CONFLICT DO NOTHING",{uid,key}).numRowsAffected()!=1) throw QString("Transfer already processed.");
+                const auto sender=value(db,"SELECT display_name FROM users WHERE id=?",{uid}).toString();
+                const auto recipient=value(db,"SELECT display_name FROM users WHERE id=?",{target}).toString();
+                QString description;
+                if (op=="SEND_CREDITS") {
+                    const auto amount=number(r,"amount",1,maxPrice);
+                    ensureWallet(db,target);
+                    changeCredits(uid,-amount,"Sent to "+recipient);
+                    changeCredits(target,amount,"Received from "+sender);
+                    description=QString("%1 credits").arg(amount);
+                } else {
+                    const auto item=number(r,"item",1,9000000000000000LL);
+                    const auto qty=number(r,"quantity",1,1000000);
+                    if (run(db,"UPDATE inventory SET owned=owned-? WHERE seller=? AND item=? AND owned-listed>=?",
+                            {qty,uid,item,qty}).numRowsAffected()!=1) throw QString("Only unlisted copies can be sent.");
+                    trimReceipts(db,uid,item);
+                    run(db,"INSERT INTO inventory(item,seller,owned,listed,price) VALUES(?,?,?,0,0) ON CONFLICT(item,seller) "
+                           "DO UPDATE SET owned=inventory.owned+excluded.owned",{item,target,qty});
+                    run(db,"INSERT INTO gift_receipts(owner_id,sender_id,item,quantity,received_ms) VALUES(?,?,?,?,?)",
+                        {target,uid,item,qty,now});
+                    description=QString("%1 × %2").arg(qty).arg(value(db,"SELECT title FROM collectibles WHERE id=?",{item}).toString());
+                }
+                notify(target,QString("%1 sent you %2. Open Wallet for details.").arg(sender,description));
+                notify(uid,QString("You sent %1 to %2.").arg(description,recipient));
+            }
+        } else if (!admin && (op=="BUY" || op=="BUY_PREMIUM")) {
+            const auto key=r.value("key").toString();
+            if (key.isEmpty() || key.size()>64 ||
+                run(db,"INSERT INTO purchase_keys(uid,request_id) VALUES(?,?) ON CONFLICT DO NOTHING",{uid,key}).numRowsAffected()!=1)
+                throw QString("This purchase has already been processed.");
+            const auto cost=number(r,"price",1,maxPrice);
+            if (op=="BUY_PREMIUM") {
+                if (cost!=price) throw QString("The price changed. Review the new price first.");
+                if (value(db,"SELECT until_ms FROM wallets WHERE uid=?",{uid}).toLongLong()>now) throw QString("Premium is already active.");
+                changeCredits(uid,-price,"Premium · 30 days");
+                extend(uid,now+month,r.value("enabled").toBool()?price:0);
+            } else {
+                const auto qty=number(r,"quantity",1,1000000);
+                const auto seller=number(r,"seller",0,9000000000000000LL);
+                const auto item=number(r,"item",1,9000000000000000LL);
+                if (seller==uid || run(db,"UPDATE inventory SET owned=owned-?,listed=listed-? WHERE item=? AND seller=? AND price=? AND listed>=?",
+                    {qty,qty,item,seller,cost,qty}).numRowsAffected()!=1) throw QString("This offer changed or sold out. Refresh the market.");
+                const auto desc=QString("%1 × %2").arg(qty).arg(value(db,"SELECT title FROM collectibles WHERE id=?",{item}).toString());
+                changeCredits(uid,-qty*cost,"Bought "+desc);
+                if (seller) {
+                    trimReceipts(db,seller,item);
+                    changeCredits(seller,qty*cost,"Sold "+desc);
+                    notify(seller,QString("Sold %1 for %2 credits.").arg(desc).arg(qty*cost));
+                }
+                run(db,"INSERT INTO inventory(item,seller,owned,listed,price) VALUES(?,?,?,0,?) ON CONFLICT(item,seller) "
+                       "DO UPDATE SET owned=inventory.owned+excluded.owned",{item,uid,qty,cost});
+                notify(uid,QString("Bought %1 for %2 credits.").arg(desc).arg(qty*cost));
+                result.broadcast=true;
+            }
+        } else throw QString("Unknown account action.");
+        if (op!="TICK" && op!="BULK" && op!="GIFT_PROFILE") result.state=snapshot(db,uid,now);
+        if (!db.commit()) throw failure;
+    } catch (const QString &error) {
+        db.rollback();
+        result.error=error;
+    }
+    return result;
+}
+} // namespace qm::accounts

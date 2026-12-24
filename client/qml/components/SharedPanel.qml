@@ -7,6 +7,26 @@ import "../theme"
 Rectangle {
     id: panel
     signal closeRequested()
+    signal giftRequested()
+    signal creditRequested()
+    readonly property var peer: Chat.activePeerId
+    readonly property bool personal: !!peer && peer!==Session.account.adminId
+    property var gifts: []
+    property var receipts: []
+    function loadGifts() {
+        if (visible && personal) Session.requestGifts(peer)
+    }
+    onPeerChanged: { gifts=[]; receipts=[]; Qt.callLater(loadGifts) }
+    Connections {
+        target: Session
+        function onGiftsReady(user,items,records) {
+            if (user!==panel.peer) return
+            panel.gifts=items
+            panel.receipts=records
+        }
+        function onAccountChanged() { if (panel.visible && !Session.accountBusy) reload.restart() }
+    }
+    Timer { id:reload; interval:300; onTriggered:panel.loadGifts() }
     readonly property Theme theme: Theme {}
     property string category: "image"
     property int limit: 60
@@ -15,7 +35,7 @@ Rectangle {
         if (visible)
             list.model = Chat.shared(category, limit)
     }
-    onVisibleChanged: Qt.callLater(refresh)
+    onVisibleChanged: { Qt.callLater(refresh); Qt.callLater(loadGifts) }
     onCategoryChanged: { limit = 60; refresh() }
     Component.onCompleted: refresh()
     Connections {
@@ -29,8 +49,63 @@ Rectangle {
         spacing: panel.theme.gap
         RowLayout {
             Layout.fillWidth: true
-            Label { Layout.fillWidth: true; text: qsTr("Shared"); font.pixelSize: 18; font.weight: Font.DemiBold }
+            Label { Layout.fillWidth: true; text: panel.personal ? qsTr("Contact info") : qsTr("Shared"); font.pixelSize: 18; font.weight: Font.DemiBold }
             ActionButton { kind: "quiet"; glyph: "close"; hint: qsTr("Close"); onClicked: panel.closeRequested() }
+        }
+        ColumnLayout {
+            visible: panel.personal
+            Layout.fillWidth: true
+            spacing: 8
+            Avatar { Layout.alignment: Qt.AlignHCenter; size: panel.height>600 ? 72 : 44; seed: panel.peer; name: Chat.activePeerName }
+            Label { Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter; textFormat:Text.PlainText; elide:Text.ElideRight; text:Chat.activePeerName; font.pixelSize:17; font.bold:true }
+            Label { Layout.alignment:Qt.AlignHCenter; color:panel.theme.textMuted; text:panel.theme.presenceText(Chat.activePeerPresence); font.pixelSize:12 }
+            RowLayout {
+                Layout.fillWidth:true
+                ActionButton { Layout.fillWidth:true; kind:"selected"; glyph:"gift"; text:qsTr("Gift"); onClicked:panel.giftRequested() }
+                ActionButton { Layout.fillWidth:true; kind:"selected"; glyph:"coin"; text:qsTr("Credits"); onClicked:panel.creditRequested() }
+            }
+            Label { text: qsTr("Owned gifts"); font.weight:Font.DemiBold; Layout.topMargin: 6 }
+            Label { visible:!panel.gifts.length; text:qsTr("No gifts yet"); color:panel.theme.textDim; font.pixelSize:12 }
+            ListView {
+                objectName:"profileGifts"
+                visible: count>0
+                Layout.fillWidth:true
+                Layout.preferredHeight:Math.min(contentHeight,panel.height*0.28)
+                clip:true; spacing:6; model:panel.gifts
+                ScrollBar.vertical:ScrollBar {}
+                delegate:Rectangle {
+                    id: gift
+                    required property var modelData
+                    width: ListView.view.width-5
+                    height: Math.max(66,giftInfo.implicitHeight+20)
+                    color: panel.theme.surfaceAlt
+                    radius:12
+                    Image {
+                        visible:gift.modelData.media!=="video"
+                        anchors.left:parent.left; anchors.leftMargin:7
+                        anchors.top:parent.top; anchors.topMargin:10
+                        width:42; height:42; sourceSize.width:84
+                        source:visible ? Session.collectibleUrl(gift.modelData.asset) : ""
+                        fillMode:Image.PreserveAspectFit; asynchronous:true
+                    }
+                    Glyph { visible:gift.modelData.media==="video"; x:16; y:18; name:"video"; color:panel.theme.accent; size:24 }
+                    Column {
+                        id:giftInfo
+                        x:56; y:10; width:parent.width-64; spacing:3
+                        Label { width:parent.width; text:gift.modelData.title+"  × "+gift.modelData.owned; textFormat:Text.PlainText; elide:Text.ElideRight; font.weight:Font.DemiBold }
+                        Repeater {
+                            model:panel.receipts.filter(r=>r.item===gift.modelData.id)
+                            delegate:Label {
+                                required property var modelData
+                                width:parent.width; wrapMode:Text.Wrap; textFormat:Text.PlainText; font.pixelSize:12; color:panel.theme.textMuted
+                                text:qsTr("From %1 · ×%2").arg(modelData.sender).arg(modelData.quantity)+"\n"+Qt.formatDateTime(new Date(Number(modelData.received_ms)),"d MMM yyyy, hh:mm")
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { Layout.fillWidth:true; height:1; color:panel.theme.border; Layout.topMargin:5 }
+            Label { text:qsTr("Shared media"); font.weight:Font.DemiBold }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -67,6 +142,7 @@ Rectangle {
                 radius: 12
                 ChatPhoto {
                     id: thumb
+                    fileName:row.modelData.name || ""
                     visible: panel.category === "image"
                     fileId: visible ? row.modelData.value : ""
                     x: 6; y: 6

@@ -6,6 +6,7 @@ import "../theme"
 Item {
     id: photo
     required property string fileId
+    property string fileName
     property bool failed: false
     property bool pooled: false
     readonly property real ratio: picture.status === Image.Ready && picture.implicitWidth > 0
@@ -19,7 +20,7 @@ Item {
     }
     onFileIdChanged: Qt.callLater(load)
     onVisibleChanged: if (visible) Qt.callLater(load)
-    onPooledChanged: { if (pooled) zoom.close(); load() }
+    onPooledChanged: load()
     Component.onCompleted: load()
     Connections {
         target: Chat
@@ -32,7 +33,8 @@ Item {
     Image {
         id: picture
         anchors.fill: parent
-        fillMode: Image.PreserveAspectFit
+        fillMode: Image.PreserveAspectCrop
+        clip:true
         asynchronous: true
         sourceSize.width: 640
         cache: false
@@ -45,23 +47,6 @@ Item {
         font.pixelSize: 12
     }
     TapHandler {
-        enabled: picture.status === Image.Ready
-        onTapped: zoom.open()
-    }
-    Popup {
-        id: zoom
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        width: parent ? parent.width * 0.92 : 0
-        height: parent ? parent.height * 0.91 : 0
-        modal: true
-        background: Rectangle { color: "#ee0a0e17"; radius: photo.theme.radius }
-        Image {
-            anchors.fill: parent
-            source: zoom.opened ? picture.source : ""
-            asynchronous: true
-            fillMode: Image.PreserveAspectFit
-        }
-        ActionButton { anchors.right: parent.right; glyph: "close"; hint: qsTr("Close"); onClicked: zoom.close() }
+        onTapped: Explorer.viewImage(Chat.attachmentUrl(photo.fileId), photo.fileName)
     }
 }

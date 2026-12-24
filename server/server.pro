@@ -46,6 +46,8 @@ HEADERS += \
     services/ChannelService.h \
     services/MeetingService.h \
     services/UserService.h \
+    storage/Accounts.h \
+    storage/ChatSearch.h \
     storage/ChatSpaces.h \
     storage/StorageManager.h \
     storage/StorageTypes.h
@@ -75,6 +77,8 @@ SOURCES += \
     services/ChannelService.cpp \
     services/MeetingService.cpp \
     services/UserService.cpp \
+    storage/Accounts.cpp \
+    storage/ChatSearch.cpp \
     storage/ChatSpaces.cpp \
     storage/StorageManager.cpp
 

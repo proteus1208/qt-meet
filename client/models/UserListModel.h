@@ -22,6 +22,7 @@ public:
     QVariant               data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    bool moveToFront(UserId user);
     void setUsers(const QList<proto::UserInfo> &users);
     bool updatePresence(UserId user, proto::Presence presence);   // false if the user is not listed
     proto::Presence presenceOf(UserId user) const;                 // PRESENCE_OFFLINE if not listed

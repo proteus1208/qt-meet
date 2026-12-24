@@ -1,4 +1,5 @@
 #include "FileService.h"
+#include <QMimeDatabase>
 
 #include <QDir>
 #include <QFileInfo>
@@ -89,6 +90,14 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
         return;
     }
 
+    const auto adminRoom=m_storage->adminDirect(context.user,offer.conversation_id(),offer.to_user_id()).result();
+    if (size>quint64(std::numeric_limits<qint64>::max()) || (!adminRoom && (!m_storage->meter(context.user,"files",1,size,true).result()
+        || (mime.startsWith("video/") && !m_storage->meter(context.user,"videos",1,size,true).result())
+        || (mime.startsWith("image/") && !m_storage->meter(context.user,"images",1,size,true).result())))) {
+        m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+            QObject::tr("Not enough network allowance for this file. Check Wallet.")));
+        return;
+    }
     const QString fileId = Ids::uuid();
     const QString finalPath = blobPathFor(sha);
     FileRecord record;
@@ -99,6 +108,7 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
     record.blobPath = finalPath;
     record.size = size;
     record.owner = context.user;
+    record.adminRoom = adminRoom;
 
     // Reuse verified content for this owner, keeping each attachment's name and id separate.
     if (auto existing = m_storage->fileBySha(sha).result();
@@ -110,7 +120,9 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
         auto *body = done.mutable_file_done();
         body->set_transfer_id(transferId.toStdString());
         body->set_file_id(fileId.toStdString());
-        body->set_ok(m_storage->saveFile(record).result());
+        const auto detected=QMimeDatabase().mimeTypeForFile(finalPath,QMimeDatabase::MatchContent).name();
+        if (detected.startsWith("image/") || detected.startsWith("video/")) record.mime=detected;
+        body->set_ok(m_storage->saveFile(record,true).result());
         body->set_error(body->ok() ? proto::ERR_NONE : proto::ERR_INTERNAL);
         m_sessions->sendToConn(context.conn, done);
         return;
@@ -233,7 +245,9 @@ bool FileService::finish(const QString &transferId, Upload &upload)
     if (QFileInfo(finalPath).size() != qint64(upload.size)) return false;
     upload.record.complete = true;
     upload.record.received = upload.size;
-    return m_storage->saveFile(upload.record).result();
+    const auto detected=QMimeDatabase().mimeTypeForFile(finalPath,QMimeDatabase::MatchContent).name();
+    if (detected.startsWith("image/") || detected.startsWith("video/")) upload.record.mime=detected;
+    return m_storage->saveFile(upload.record,true).result();
 }
 
 } // namespace qm

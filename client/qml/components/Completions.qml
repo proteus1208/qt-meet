@@ -4,7 +4,7 @@ import QtMeet
 import "../theme"
 import "Emoji.js" as Emoji
 
-Rectangle {
+PanelSurface {
     id: box
     required property TextArea editor
     readonly property Theme theme: Theme {}
@@ -73,7 +73,7 @@ Rectangle {
         clip: true
         keyNavigationWraps: true
         model: !box.token ? [] : box.people ? (box.ready ? Chat.mentions : [])
-             : Emoji.search(box.token.slice(1)).slice(0, 20)
+             : Emoji.customEntries(Session.account.emoji,box.token.slice(1)).concat(Emoji.search(box.token.slice(1))).slice(0, 20)
         onCountChanged: if (count) currentIndex = 0
         ScrollBar.vertical: ScrollBar {}
         delegate: ItemDelegate {
@@ -94,7 +94,7 @@ Rectangle {
                 Image {
                     width: 23; height: 23
                     anchors.verticalCenter: parent.verticalCenter
-                    source: box.people ? "" : Emoji.symbols.get(choice.modelData.split(" ")[0]) || ""
+                    source: box.people ? "" : Emoji.source(choice.modelData.split(" ")[0],Session.account.emoji)
                 }
                 text: box.people ? choice.text : choice.text.slice(choice.text.indexOf(" ")).trim()
                 textFormat: Text.PlainText

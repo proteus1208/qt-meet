@@ -33,13 +33,16 @@ Page {
     function togglePlayback() { playing ? player.pause() : player.play(); reveal() }
     function restore() {
         if (!host || !full) return
-        if (previousMode === Window.Maximized) host.showMaximized()
-        else host.showNormal()
+        Shell.setMaximized(host,previousMode === Window.Maximized)
     }
     function toggleFull() {
         if (!host) return
         if (full) restore()
-        else { previousMode = host.visibility; host.showFullScreen() }
+        else {
+            previousMode = host.visibility
+            if (previousMode === Window.Maximized) Shell.setMaximized(host,false)
+            host.showFullScreen()
+        }
         reveal()
     }
     function leave() {
@@ -144,6 +147,7 @@ Page {
             MovieButton { objectName: "closePlayer"; glyph: "back"; hint: qsTr("Back"); onClicked: page.leave() }
             Label {
                 Layout.fillWidth: true
+                visible: !page.audioOnly && (page.host?.objectName !== "sessionWindow" || page.host.visibility === Window.FullScreen)
                 text: page.mediaName || qsTr("Media player")
                 textFormat: Text.PlainText
                 color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold
@@ -187,6 +191,11 @@ Page {
                 }
                 Label { color: "white"; text: page.time(seek.pressed ? seek.value : player.position) + "  /  " + page.time(player.duration) }
                 Item { Layout.fillWidth: true }
+                Rectangle {
+                    visible:!page.ranges.length && !player.source.toString().startsWith("file:") && !player.error && page.width>690
+                    implicitWidth:68; implicitHeight:5; color:"#50ffffff"; radius:3
+                    Rectangle { height:parent.height; width:player.bufferProgress*parent.width; radius:3; color:"#8ee5ff" }
+                }
                 Label {
                     visible: !player.source.toString().startsWith("file:") && !player.error
                     text: page.ranges.length ? qsTr("Buffered  %1%").arg(Math.round(100 * page.ranges.reduce((n,r) => n + r.length, 0)))
@@ -214,7 +223,7 @@ Page {
             width: slider.availableWidth
             height: slider.hovered ? 7 : 5
             radius: 3
-            color: "#44ffffff"
+            color: "#3fffffff"
             Repeater {
                 model: slider.buffered
                 Rectangle {
@@ -222,7 +231,7 @@ Page {
                     x: modelData.start * parent.width
                     width: modelData.length * parent.width
                     height: parent.height
-                    radius: 3; color: "#99ffffff"
+                    radius: 3; color: "#a2dfed"
                 }
             }
             Rectangle { width: slider.visualPosition * parent.width; height: parent.height; radius: 3; color: "#ad99ff" }

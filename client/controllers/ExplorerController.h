@@ -40,6 +40,9 @@ public:
     QVariantList folderTree() const;
     QVariantMap selection() const { return m_selection; }
     Q_INVOKABLE void toggleFolder(const QString &path);
+    Q_INVOKABLE QVariantList folderRows(const QString &query) const;
+    Q_INVOKABLE QUrl thumbnail(int row);
+    Q_INVOKABLE void viewImage(const QUrl &url,const QString &name);
     Q_INVOKABLE void viewEntry(int row);
     Q_INVOKABLE void selectEntry(int row);
     Q_INVOKABLE QVariantList bufferedRanges(QObject *player) const;
@@ -53,6 +56,8 @@ public:
 
 Q_SIGNALS:
     void treeChanged();
+    void folderChanged();
+    void thumbnailReady(const QString &key,const QUrl &url);
     void selectionChanged();
     void currentPathChanged();
     void busyChanged();
@@ -80,6 +85,7 @@ private:
     QSet<QString> m_expanded;
     QHash<QString,QStringList> m_folders;
     QHash<QString,quint64> m_treeRequests;
+    QString previewKey(int row) const;
     QString m_previewKey;
     QVariantMap m_selection;
 };
