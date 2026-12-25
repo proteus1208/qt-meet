@@ -29,6 +29,7 @@ public:
     explicit LocalStore(QObject *parent = nullptr);
     ~LocalStore() override;
     void open(const QString &server, quint64 user);
+    void openTemporaryPreviews();
     void close();
     bool saveOutgoing(const QueuedMessage &item);
     QList<QueuedMessage> outgoing() const;

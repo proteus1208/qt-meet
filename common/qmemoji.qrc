@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/emoji">
+        <file alias="noto128.rcc" compression-algorithm="none">../client/emoji/noto128.rcc</file>
+    </qresource>
+</RCC>

@@ -141,6 +141,7 @@ public:
     Q_INVOKABLE void sendText(const QString &text, qint64 replyId = 0);
     Q_INVOKABLE void sendFile(const QUrl &localFile);
     Q_INVOKABLE void loadMore();
+    Q_INVOKABLE void downloadNotice(const QString &asset,const QString &name);
     Q_INVOKABLE void downloadAttachment(const QString &fileId, const QString &name);
 
     QVariantList spaces() const { return m_spaces; }
@@ -200,6 +201,9 @@ private:
     QTimer *m_refreshSpaces = nullptr;
     QVariantList m_spaces;
     quint64 m_spaceSession = 0;
+    void releaseMeetingTransfers(ConversationId room);
+    LocalStore *previewStore();
+    LocalStore *m_roomPreviews = nullptr;
     ChatController *m_primary = nullptr;
     void openHistory(ConversationId conversation, const QString &title,MessageId anchor=0);
     MessageId m_searchAnchor=0;
@@ -248,6 +252,7 @@ private:
     QHash<UserId, proto::Presence> m_presence;
     QHash<ConversationId, QString> m_meetings;
     quint64 m_historyRequest = 0;
+    bool m_loadingHistory = false;
     QTimer            *m_searchDebounce = nullptr;
     QString            m_searchQuery;
     quint64            m_latestSearchSeq = 0;

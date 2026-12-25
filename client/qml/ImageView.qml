@@ -13,18 +13,27 @@ Rectangle {
     property real zoom: 1
     readonly property var host: Window.window
     color: "#101216"
+    property real targetZoom: 1
+    property point cursor
+    property point focusPoint
+    NumberAnimation {
+        id: scaling; target: page; property: "zoom"
+        duration: 155; easing.type: Easing.OutCubic
+    }
     function scaleBy(factor, px=viewport.width/2, py=viewport.height/2) {
-        const next=Math.max(1,Math.min(12,zoom*factor))
-        if (next===zoom) return
+        const next=factor===0 ? 1 : Math.max(0.5,Math.min(12,targetZoom*factor))
+        if (next===targetZoom) return
+        scaling.stop()
         viewport.cancelFlick()
-        // Use viewport coordinates and the actual clamped ratio. Both axes
-        // include letterboxing so a point under the pointer stays stationary.
-        const ratio=next/zoom
-        const x=(viewport.contentX+px)*ratio-px
-        const y=(viewport.contentY+py)*ratio-py
-        zoom=next
-        viewport.contentX=Math.max(0,Math.min(x,viewport.width*(zoom-1)))
-        viewport.contentY=Math.max(0,Math.min(y,viewport.height*(zoom-1)))
+        cursor=Qt.point(px,py)
+        focusPoint=Qt.point((viewport.contentX+px-picture.x)/zoom,(viewport.contentY+py-picture.y)/zoom)
+        targetZoom=next
+        scaling.to=next
+        scaling.start()
+    }
+    onZoomChanged: {
+        viewport.contentX=Math.max(0,Math.min(focusPoint.x*zoom-cursor.x,viewport.width*(zoom-1)))
+        viewport.contentY=Math.max(0,Math.min(focusPoint.y*zoom-cursor.y,viewport.height*(zoom-1)))
     }
     onSourceUrlChanged: if (viewport) scaleBy(0)
     Flickable {
@@ -33,13 +42,15 @@ Rectangle {
         anchors.fill: parent
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        contentWidth: width*page.zoom
-        contentHeight: height*page.zoom
+        contentWidth: width*Math.max(1,page.zoom)
+        contentHeight: height*Math.max(1,page.zoom)
         interactive: page.zoom>1
         Image {
             id: picture
-            width: viewport.contentWidth
-            height: viewport.contentHeight
+            width: viewport.width*page.zoom
+            height: viewport.height*page.zoom
+            x: (viewport.contentWidth-width)/2
+            y: (viewport.contentHeight-height)/2
             source: page.pdf ? page.pdf.image : page.sourceUrl
             sourceSize: Qt.size(4096,4096)
             asynchronous: true
@@ -90,14 +101,14 @@ Rectangle {
             Tool { visible: !!page.pdf; glyph:"back"; hint: qsTr("Previous page"); enabled: !!page.pdf && !page.pdf.busy && page.pdf.number>1; onClicked: page.pdf.goTo(page.pdf.number-1) }
             Label { visible: !!page.pdf; color:"white"; text: page.pdf ? page.pdf.number+" / "+page.pdf.pages : "" }
             Tool { objectName:"nextPdfPage"; visible: !!page.pdf; glyph:"next"; hint: qsTr("Next page"); enabled: !!page.pdf && !page.pdf.busy && page.pdf.number<page.pdf.pages; onClicked: page.pdf.goTo(page.pdf.number+1) }
-            Tool { glyph:"zoomOut"; hint: qsTr("Zoom out"); enabled: page.zoom>1; onClicked: page.scaleBy(0.8) }
+            Tool { glyph:"zoomOut"; hint: qsTr("Zoom out"); enabled: page.targetZoom>0.5; onClicked: page.scaleBy(0.8) }
             Tool {
                 text: page.zoom===1 ? qsTr("Fit") : Math.round(100*page.zoom)+"%"
                 hint: qsTr("Fit to window")
                 Layout.preferredWidth: 78
                 onClicked: page.scaleBy(0)
             }
-            Tool { glyph:"zoomIn"; hint: qsTr("Zoom in"); enabled: page.zoom<12; onClicked: page.scaleBy(1.25) }
+            Tool { glyph:"zoomIn"; hint: qsTr("Zoom in"); enabled: page.targetZoom<12; onClicked: page.scaleBy(1.25) }
             Rectangle { Layout.leftMargin: 5; Layout.rightMargin: 5; implicitWidth: 1; implicitHeight: 18; color: "#38ffffff" }
             Tool {
                 objectName: "imageFullscreen"

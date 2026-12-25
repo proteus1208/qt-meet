@@ -43,6 +43,12 @@ ColumnLayout {
         }
         return start ? result+escape(raw.slice(start)) : ""
     }
+    component SelectionTint: Rectangle {
+        required property bool chosen
+        anchors.fill: parent; z: 2
+        color: "#4499df"; opacity: chosen ? 0.42 : 0
+        Behavior on opacity { NumberAnimation { duration: 140 } }
+    }
     component MediaCorners: Item {
         anchors.fill: parent
         required property color fill
@@ -110,7 +116,7 @@ ColumnLayout {
         contentItem: ColumnLayout {
             spacing: 8
             RowLayout {
-                Image { source: Emoji.symbols.get(members.group.emoji) || ""; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
+                Image { sourceSize: Qt.size(24, 24); source: Emoji.symbols.get(members.group.emoji) || ""; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
                 Label { text: qsTr("Reactions · %1").arg(members.group.users.length); font.weight: Font.DemiBold; Layout.fillWidth: true }
                 ActionButton { kind: "quiet"; glyph: "close"; hint: qsTr("Close"); onClicked: members.close() }
             }
@@ -248,13 +254,15 @@ ColumnLayout {
         focusInput()
     }
     function pasteClipboard() {
-        if (!editingId) {
+        const plain=Shell.clipboardText()
+        const decoded=Emoji.expand(plain,Session.account.emoji)
+        // Some applications put both the glyph and a rendered bitmap on the
+        // clipboard. Keep the text representation out of the upload queue.
+        if (!editingId && !Emoji.onlyEmoji(decoded,Session.account.emoji)) {
             const image=conversation.pasteImage()
             if (image.toString()) { removeImage(); draftImage=image; return }
         }
-        const plain=Shell.clipboardText()
-        const decoded=Emoji.expand(plain,Session.account.emoji)
-        if (decoded===plain) { composer.paste(); return }
+        if (!decoded) return
         const pos=composer.selectionStart
         composer.remove(pos,composer.selectionEnd)
         composer.insert(pos,decoded)
@@ -326,13 +334,14 @@ ColumnLayout {
         function onHistoryReady() {
             if (root.conversation.searchAnchor) root.jump(root.conversation.searchAnchor,root.conversation.matchTerm)
             else Qt.callLater(list.positionViewAtEnd)
+            Qt.callLater(list.enablePaging)
         }
         function onPinnedHere(id) { root.jump(id,"") }
     }
     Connections {
         target: root.conversation.messages
         property bool follow: true
-        function onModelReset() { root.chosen = ({}); root.flashed=0; root.highlight="" }
+        function onModelReset() { list.pagingReady=false; prefetch.stop(); glide.stop(); root.chosen = ({}); root.flashed=0; root.highlight="" }
         function onRowsAboutToBeInserted(parent, first, last) {
             list.animateNew = first === list.count && first === last
             follow = list.count === 0 || (!scroller.pressed && !glide.running && list.remaining < 18) || (glide.running && glide.to >= list.originY+list.contentHeight+list.bottomMargin-list.height-2)
@@ -572,26 +581,30 @@ ColumnLayout {
                     event.accepted=true
                 }
             }
-            footer: Item {
-                width: list.width
-                height: root.conversation.hasNewer ? 54 : 0
-                visible: height>0
-                ActionButton {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: qsTr("Load newer messages")
-                    kind: "quiet"
-                    onClicked: root.conversation.loadNewer()
-                }
+            property bool pagingReady: false
+            function enablePaging() {
+                pagingReady=true
+                prefetch.start()
             }
-            header: Item {
-                width: list.width
-                height: root.conversation.hasMoreMessages ? 54 : 0
-                visible: height > 0
-                ActionButton {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: qsTr("Load earlier messages")
-                    kind: "quiet"
-                    onClicked: root.conversation.loadMore()
+            function schedulePage() {
+                if (pagingReady && !prefetch.running) prefetch.start()
+            }
+            onContentYChanged: schedulePage()
+            onCountChanged: schedulePage()
+            onVisibleChanged: if (visible) schedulePage()
+            Timer {
+                id: prefetch
+                // Throttle, don't debounce. Fast wheel/flick input must still
+                // start the next request while the user is moving.
+                interval: 24
+                onTriggered: {
+                    if (!list.visible || !list.pagingReady || !list.count || sweep.active) return
+                    const top=list.contentY-list.originY
+                    const margin=Math.max(1200,list.height*2)
+                    const older=root.conversation.hasMoreMessages && top<margin
+                    const newer=root.conversation.hasNewer && list.remaining<margin
+                    if (older && (!newer || top<=list.remaining)) root.conversation.loadMore()
+                    else if (newer) root.conversation.loadNewer()
                 }
             }
             delegate: Item {
@@ -692,8 +705,8 @@ ColumnLayout {
                                         author.visible ? author.implicitWidth+26 : 0, row.model.replyId ? 172 : 0,
                                         row.model.pinned ? 122 : 0, stamp.implicitWidth+24)))
                     height: row.media ? body.implicitHeight : Math.max(34,body.implicitHeight+12)
-                    color: message.singleEmoji ? "transparent" : row.selected ? (root.theme.dark ? (row.mine ? "#3074a8" : "#244b6b") : "#b6dff9")
-                                        : row.mine ? root.theme.bubbleOut : root.theme.bubbleIn
+                    color: row.selected ? (root.theme.dark ? (row.mine ? "#3074a8" : "#244b6b") : "#b6dff9")
+                                        : message.singleEmoji ? "transparent" : row.mine ? root.theme.bubbleOut : root.theme.bubbleIn
                     Behavior on color { ColorAnimation { duration: 140 } }
                     radius: root.theme.bubbleRadius
                     topRightRadius: row.mine && !row.first && !row.media ? 5 : radius
@@ -769,23 +782,30 @@ ColumnLayout {
                         TextEdit {
                             font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
                             id: message
-                            Keys.onPressed: event => Emoji.copySelection(event,message,Shell)
+                            Keys.onPressed: event => Emoji.copySelection(event,message,Shell,inlineBody)
                             visible: !row.attachment
                             width: singleEmoji ? 72 : parent.width
                             height:singleEmoji ? 74 : implicitHeight
                             anchors.horizontalCenter: parent.horizontalCenter
                             readonly property string raw: row.model.deleted ? qsTr("Message deleted") : row.model.text
-                            readonly property string formatted: singleEmoji ? "" : (row.flashing && root.marked(raw,root.highlight)) || (raw.includes(":") ? Emoji.richMessage(raw,Session.account.emoji) : "")
-                            text: singleEmoji ? "" : formatted || raw
+                            readonly property string markedBody: !singleEmoji && row.flashing ? root.marked(raw,root.highlight) : ""
+                            readonly property var inlineBody: singleEmoji || markedBody || !visible ? null : Emoji.inlineMessage(raw,Session.account.emoji,20,Screen.devicePixelRatio)
+                            readonly property string formatted: markedBody || inlineBody?.html || ""
+                            // Pooled delegates can switch from emoji markup to plain
+                            // text while pending rows are confirmed. Never reinterpret
+                            // a previous rich document as the next message's text.
+                            objectName: "messageBody-"+row.index
+                            text: singleEmoji || !raw ? "" : '<span style="white-space:pre-wrap">'+(formatted || Emoji.escapeText(raw))+'</span>'
                             font.italic: row.model.deleted
-                            textFormat: formatted ? TextEdit.RichText : TextEdit.PlainText
+                            textFormat: TextEdit.RichText
                             selectByMouse: true
                             readOnly: true
                             wrapMode: TextEdit.Wrap
                             color: singleEmoji ? "transparent" : root.theme.text
                             Image {
                                 anchors.centerIn: parent
-                                width: 68; height: 68; sourceSize:Qt.size(96,96)
+                                objectName: message.singleEmoji ? "messageEmoji-"+row.index : ""
+                                width: 68; height: 68; smooth:true; mipmap:true
                                 source: message.emojiImage
                             }
                             readonly property string emojiImage:!row.attachment && !row.model.deleted && raw.length<=128 ? Emoji.source(raw.trim(),Session.account.emoji) : ""
@@ -798,6 +818,8 @@ ColumnLayout {
                         }
                         ChatPhoto {
                             id: photo
+                            mediaChat: root.conversation
+                            SelectionTint { chosen: row.selected }
                             Loader {
                                 anchors.fill: parent
                                 active: photo.visible && !photo.pooled
@@ -815,8 +837,10 @@ ColumnLayout {
                             active: row.videoFile && !photo.pooled
                             visible: active
                             sourceComponent: ChatVideo {
+                                mediaChat: root.conversation
                                 fileName:row.model.fileName
                                 MediaCorners { fill: root.theme.chatBg }
+                                SelectionTint { chosen: row.selected }
                                 fileId: row.model.fileId
                                 selected: !!row.model.messageId && root.playingId === row.model.messageId
                                 inView: root.visible && !!root.Window.window && root.Window.window.visible && root.Window.window.visibility !== Window.Minimized && row.y + row.height > list.contentY && row.y < list.contentY + list.height
@@ -830,6 +854,7 @@ ColumnLayout {
                             active: row.voiceFile && !photo.pooled
                             visible: active
                             sourceComponent: VoicePlayer {
+                                mediaChat: root.conversation
                                 note:row.model.fileName.startsWith("Voice-") && row.model.fileName.endsWith(".ogg") && row.model.fileSize<=4194304
                                 fileId: row.model.fileId
                                 selected: !!row.model.messageId && root.playingId === row.model.messageId
@@ -875,18 +900,20 @@ ColumnLayout {
                                     readonly property bool mine: modelData.emoji === row.model.myReaction
                                     id: chip
                                     objectName: "reactionChip-" + modelData.emoji
-                                    width: reaction.implicitWidth + 9; height: 26; radius: 13
+                                    width: reaction.implicitWidth + 10; height: 26; radius: 13
                                     color: mine ? (root.theme.dark ? "#185987" : "#eefaff")
                                                 : (root.theme.dark ? "#20293b" : "#ffffff")
                                     border.color: mine ? (root.theme.dark ? "#72cff8" : "#4594ce") : root.theme.border
                                     Row {
                                         id: reaction
                                         anchors.centerIn: parent
-                                        spacing: 3
+                                        height: parent.height
+                                        spacing: 2
                                         Image {
-                                            width: 21; height: 21
-                                            mipmap: true
+                                            objectName: "reactionIcon"
+                                            width: 20; height: 20
                                             anchors.verticalCenter: parent.verticalCenter
+                                            sourceSize: Qt.size(width, height)
                                             source: Emoji.symbols.get(chip.modelData.emoji) || ""
                                         }
                                         Row {
@@ -896,7 +923,9 @@ ColumnLayout {
                                                 model: chip.modelData.count > 3 ? [] : chip.modelData.users
                                                 delegate: Avatar {
                                                     required property var modelData
-                                                    size: 22
+                                                    objectName: "reactionAvatar"
+                                                    allowFrame: false
+                                                    size: 20
                                                     userId:modelData.id
                                                     seed: modelData.id
                                                     name: modelData.name
@@ -907,7 +936,8 @@ ColumnLayout {
                                         }
                                         Label {
                                             visible: chip.modelData.count > 3
-                                            anchors.verticalCenter: parent.verticalCenter
+                                            height: parent.height
+                                            verticalAlignment: Text.AlignVCenter
                                             text: String(chip.modelData.count)
                                             font.weight: Font.DemiBold
                                             color: root.theme.dark ? "white" : "#175a91"
@@ -1175,6 +1205,7 @@ ColumnLayout {
                 }
             }
             ScrollView {
+                ScrollBar.vertical: ChatScrollBar {}
                 id: scroll
                 visible:!recorded.visible
                 Layout.fillWidth: true
@@ -1190,6 +1221,7 @@ ColumnLayout {
                     }
                     padding: 5
                     objectName: "composer"
+                    textFormat: TextEdit.PlainText
                     persistentSelection: emojis.visible
                     color: root.theme.text
                     placeholderTextColor: root.theme.textDim
@@ -1226,13 +1258,8 @@ ColumnLayout {
                             return
                         }
                         if (event.matches(StandardKey.Paste)) {
-                            const image = root.editingId ? "" : root.conversation.pasteImage()
-                            if (image.toString()) {
-                                root.removeImage()
-                                root.draftImage = image
-                                event.accepted = true
-                            }
-                            if (!event.accepted) Emoji.pasteCodes(event,composer,Shell,Session.account.emoji)
+                            root.pasteClipboard()
+                            event.accepted=true
                             return
                         }
                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
@@ -1265,7 +1292,7 @@ ColumnLayout {
                 onEnabledChanged: if (!enabled && emojis) emojis.close()
                 EmojiPicker {
                     id: emojis
-                    allowCustom: true
+                    custom: Session.account.emoji || []
                     property int first
                     property int last
                     width: Math.min(332, Math.max(274, root.width - 2 * (root.inset + 9)))

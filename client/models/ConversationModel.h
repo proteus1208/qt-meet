@@ -13,6 +13,7 @@ namespace qm {
 class ConversationModel : public QAbstractListModel
 {
     Q_OBJECT
+    Q_PROPERTY(int totalUnread READ totalUnread NOTIFY totalUnreadChanged)
 
 public:
     enum Role {
@@ -40,6 +41,10 @@ public:
     void deleted(ConversationId conversation, MessageId id, const QString &replacement = {});
     void syncSpaces(const QVariantList &spaces);
     void clear();
+    int totalUnread() const;
+
+Q_SIGNALS:
+    void totalUnreadChanged();
 
 private:
     struct Item

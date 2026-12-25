@@ -5,10 +5,12 @@
         <file>sounds/call_outgoing.mp3</file>
         <file>sounds/LICENSE</file>
         <file>qml/theme/AppIcon.svg</file>
+        <file>qml/theme/PremiumFrame.png</file>
         <file>qml/CallView.qml</file>
         <file>qml/ChannelsPage.qml</file>
         <file>qml/ChannelWatchView.qml</file>
         <file>qml/ChatPage.qml</file>
+        <file>qml/components/NoticeBoard.qml</file>
         <file>qml/components/PressFeedback.qml</file>
         <file>qml/components/PanelSurface.qml</file>
         <file>qml/components/Toggle.qml</file>
@@ -49,7 +51,6 @@
         <file>qml/components/RoleTag.qml</file>
         <file>qml/components/NotificationStack.qml</file>
         <file>qml/components/EmojiData.js</file>
-        <file>emoji/google32.png</file>
         <file>emoji/LICENSE.txt</file>
         <file>qml/components/Completions.qml</file>
         <file>qml/components/TransferStrip.qml</file>
@@ -84,5 +85,6 @@
         <file>qml/components/AppDialog.qml</file>
         <file>qml/components/EditMenu.qml</file>
         <file>qml/components/MiddleScroll.qml</file>
+        <file>qml/components/EmojiPreview.qml</file>
     </qresource>
 </RCC>

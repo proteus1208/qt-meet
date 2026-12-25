@@ -86,6 +86,7 @@ FocusScope {
                         Glyph { visible: tab.index===0; anchors.centerIn: parent; size: 18; name: "clock"; color: browser.theme.textMuted }
                         Image {
                             anchors.centerIn: parent; width: 20; height: width
+                            sourceSize: Qt.size(20, 20)
                             source: Emoji.symbols.get(tab.modelData) || ""
                             scale: tab.hovered ? 1.16 : 1
                             Behavior on scale { NumberAnimation { duration: 125 } }
@@ -212,7 +213,7 @@ FocusScope {
         }
         onMovementStarted: glide.stop()
         NumberAnimation { id: glide; target: grid; property: "contentY"; duration: 155; easing.type: Easing.OutCubic }
-        ScrollBar.vertical: ScrollBar { width: 5; policy: grid.contentHeight>grid.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
+        ScrollBar.vertical: ChatScrollBar { policy: grid.contentHeight>grid.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
         Label {
             anchors.centerIn: parent
             visible: !grid.count

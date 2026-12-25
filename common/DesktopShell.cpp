@@ -378,8 +378,9 @@ void DesktopShell::applyWindowShadow(QObject *object)
     setAttribute(hwnd,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));
     const BOOL dark = m_dark;
     const DWORD round = 2;
-    const DWORD border = window->isActive() && window->visibility()==QWindow::Windowed
-        ? (m_dark ? RGB(54,63,83) : RGB(169,174,192)) : 0xfffffffe;
+    const DWORD border = window->visibility()!=QWindow::Windowed ? 0xfffffffe :
+        window->isActive() ? (m_dark ? RGB(54,63,83) : RGB(169,174,192))
+                           : (m_dark ? RGB(39,46,63) : RGB(151,157,176));
     setAttribute(hwnd,20,&dark,sizeof(dark)); // immersive dark mode
     setAttribute(hwnd,33,&round,sizeof(round)); // DWMWCP_ROUND
     setAttribute(hwnd,34,&border,sizeof(border)); // DWMWA_BORDER_COLOR

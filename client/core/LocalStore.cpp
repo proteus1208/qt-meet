@@ -90,6 +90,15 @@ void LocalStore::close()
     }
 }
 
+void LocalStore::openTemporaryPreviews()
+{
+    close();
+    // The meeting panel owns this cache. No account index, drafts or durable thumbnails.
+    m_staging=std::make_unique<QTemporaryDir>();
+    if (m_staging->isValid() && QDir(m_staging->path()).mkdir("previews"))
+        m_root=m_staging->path();
+}
+
 void LocalStore::open(const QString &server, quint64 user)
 {
     close();

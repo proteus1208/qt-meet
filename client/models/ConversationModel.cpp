@@ -7,6 +7,17 @@ namespace qm {
 ConversationModel::ConversationModel(QObject *parent)
     : QAbstractListModel(parent)
 {
+    connect(this,&QAbstractItemModel::dataChanged,this,&ConversationModel::totalUnreadChanged);
+    connect(this,&QAbstractItemModel::rowsInserted,this,&ConversationModel::totalUnreadChanged);
+    connect(this,&QAbstractItemModel::rowsRemoved,this,&ConversationModel::totalUnreadChanged);
+    connect(this,&QAbstractItemModel::modelReset,this,&ConversationModel::totalUnreadChanged);
+}
+
+int ConversationModel::totalUnread() const
+{
+    int total=0;
+    for (const auto &item:m_items) total+=item.unread;
+    return total;
 }
 
 int ConversationModel::rowCount(const QModelIndex &parent) const

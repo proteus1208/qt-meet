@@ -6,6 +6,7 @@ import QtMeet
 
 Rectangle {
     id: tile
+    property var mediaChat: Chat
     required property string fileId
     required property bool selected
     required property bool inView
@@ -41,10 +42,10 @@ Rectangle {
         interval: 220
         running: true
         onTriggered: if (tile.visible && tile.inView && tile.fileId && !tile.active)
-                         poster.source = Chat.videoPoster(tile.fileId)
+                         poster.source = tile.mediaChat.videoPoster(tile.fileId)
     }
     Connections {
-        target: Chat
+        target: tile.mediaChat
         function onPreviewReady(key, url) {
             if (key === tile.fileId) poster.source = url
         }

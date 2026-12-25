@@ -9,7 +9,21 @@ ApplicationWindow {
     readonly property bool nativeCaption: Qt.platform.os === "windows"
     flags: Qt.Window | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
            | (nativeCaption ? Qt.FramelessWindowHint : 0)
-    header: DesktopHeader { host: window; admin: false; visible: window.nativeCaption }
+    header: DesktopHeader {
+        host: window; admin: false; visible: window.nativeCaption
+        id: caption
+        notices: Session.loggedIn ? Session.account.notices || [] : []
+        tools: [
+            ActionButton {
+                objectName:"headerNoticeButton"
+                visible:caption.notices.length>0
+                glyph:"announce"; kind:"quiet"; implicitHeight:32
+                hint:qsTr("Read notice")
+                onClicked:window.readNotice(caption.noticeId)
+            }
+        ]
+    }
+    signal readNotice(string id)
     width: 1240
     height: 800
     minimumWidth: 500
@@ -39,7 +53,10 @@ ApplicationWindow {
     Component {
         id: workspace
         StackView {
-            initialItem: HomePage {}
+            initialItem: HomePage {
+                id: home
+                Connections { target:window; function onReadNotice(id) { home.showNotice(id) } }
+            }
         }
     }
 }

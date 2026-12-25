@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QMimeDatabase>
 
@@ -151,7 +152,7 @@ void FolderService::onDirList(const RequestContext &context, const proto::Envelo
 
     QMimeDatabase mimeDb;
     QDir dir(absolute);
-    const auto entries = dir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot,
+    const auto entries = dir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::NoSymLinks,
                                            QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);
 
     for (const QFileInfo &entry : entries) {
@@ -160,7 +161,11 @@ void FolderService::onDirList(const RequestContext &context, const proto::Envelo
         e->set_is_dir(entry.isDir());
         e->set_size(entry.isDir() ? 0 : quint64(entry.size()));
         e->set_modified_ms(entry.lastModified().toMSecsSinceEpoch());
-        if (!entry.isDir())
+        if (entry.isDir()) {
+            // Stop on the first child directory. No recursive listing or client probes.
+            QDirIterator children(entry.absoluteFilePath(),QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+            e->set_has_subfolders(children.hasNext());
+        } else
             e->set_mime(mimeDb.mimeTypeForFile(entry).name().toStdString());
     }
 

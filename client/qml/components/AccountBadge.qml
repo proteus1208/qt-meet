@@ -15,6 +15,7 @@ RowLayout {
     RoleTag { objectName: "roleTag-"+badge.userId; value: badge.entry?.role || "" }
     Image {
         visible: !!badge.entry?.badge
+        sourceSize: Qt.size(18, 18)
         source: Emoji.symbols.get(badge.entry?.badge) || ""
         Layout.preferredWidth: 18; Layout.preferredHeight: 18
     }

@@ -75,16 +75,20 @@ private Q_SLOTS:
             qm::ActivityHistory counts(dir.path());
             counts.request();
             counts.request();
+            counts.observeActive(7);
+            counts.observeActive(2);
             counts.unexpectedExit();
         }
         qm::ActivityHistory reloaded(dir.path());
-        for (int days : {1,7,30}) {
+        for (int days : {1,7,30,365,0}) {
             auto report=reloaded.report(days);
+            QCOMPARE(report["active"].toInt(),7);
             QCOMPARE(report["requests"].toInt(),2);
             QCOMPARE(report["exits"].toInt(),1);
             auto rows=report["rows"].toList();
             if (days==30) QVERIFY(rows.size()>=28 && rows.size()<=31);
-            else QCOMPARE(rows.size(),days==1 ? 24 : 7);
+            else if (days==365) QVERIFY(rows.size()>=12 && rows.size()<=13);
+            else QCOMPARE(rows.size(),days==1 ? 24 : days==7 ? 7 : 1);
         }
     }
 
@@ -751,7 +755,12 @@ private Q_SLOTS:
         {
             QSqlQuery q(sql);
             QVERIFY(q.exec("SELECT count(*) FROM schema_migrations") && q.next());
-            QCOMPARE(q.value(0).toInt(),18);
+            QCOMPARE(q.value(0).toInt(),20);
+            QVERIFY(q.exec("DROP TABLE notices"));
+            QVERIFY(q.exec("DROP INDEX idx_uploaded_room"));
+            QVERIFY(q.exec("ALTER TABLE files DROP COLUMN upload_room"));
+            QVERIFY(q.exec("ALTER TABLE meetings DROP COLUMN ephemeral"));
+            QVERIFY(q.exec("ALTER TABLE plan_price DROP COLUMN announcement"));
             QVERIFY(q.exec("DROP INDEX idx_blocked_reverse"));
             QVERIFY(q.exec("ALTER TABLE users DROP COLUMN last_active_ms"));
             QVERIFY(q.exec("ALTER TABLE messages DROP COLUMN pin_rank"));
@@ -823,7 +832,7 @@ private Q_SLOTS:
         {
             QSqlQuery q(sql);
             QVERIFY(q.exec("SELECT count(*) FROM schema_migrations") && q.next());
-            QCOMPARE(q.value(0).toInt(),6);
+            QCOMPARE(q.value(0).toInt(),8);
             QVERIFY(q.exec("PRAGMA user_version=999"));
             qm::StorageManager newer(path);
             QVERIFY(!newer.start().result());
@@ -872,6 +881,17 @@ private Q_SLOTS:
         const auto uid=db.createUser(person).result()->id;
         auto plan=[&](QVariantMap request) { return db.account(0,request,true).result(); };
         auto status=[&] { return db.account(uid,{{"op","STATUS"}}).result(); };
+        const QVariantMap announcement{{"op","NOTICE_SAVE"},{"title","  Notice   for everyone  "}};
+        QVERIFY(db.account(uid,announcement).result().contains("error"));
+        const auto post=plan(announcement);
+        QCOMPARE(post["announcement"].toString(),QString("Notice for everyone"));
+        QCOMPARE(status()["announcement"].toString(),QString("Notice for everyone"));
+        QVERIFY(plan({{"op","NOTICE_SAVE"},{"title",QString(301,'a')}}).contains("error"));
+        const auto id=post["notices"].toList().first().toMap()["id"];
+        QVERIFY(!plan({{"op","NOTICE_SAVE"},{"id",id},{"title","Updated"}}).contains("error"));
+        QCOMPARE(status()["announcement"].toString(),QString("Updated"));
+        QVERIFY(!plan({{"op","NOTICE_DELETE"},{"id",id}}).contains("error"));
+        QVERIFY(status()["announcement"].toString().isEmpty());
         const QVariantMap legacy{{"op","ALLOWANCE"},{"bytes",100},{"resetPrice",30},{"freeMask",9}};
         auto rules=plan(legacy)["countedTraffic"].toMap();
         QCOMPARE(rules.size(),9);
@@ -1597,7 +1617,13 @@ private Q_SLOTS:
         QVERIFY(db.saveFile(presentation,true).result());
         QVERIFY(send(presentation,meeting.conversationId));
         QVERIFY(send(shared,meeting.conversationId));
+        QVERIFY(db.leaveMeetingChat(meeting.conversationId,a).result());
+        QVERIFY(!db.isMember(meeting.conversationId,a).result());
+        QVERIFY(db.isMember(meeting.conversationId,b).result());
         QVERIFY(db.closeMeeting(meeting.meetingId).result());
+        QVERIFY(!db.meetingById(meeting.meetingId).result());
+        QVERIFY(!db.isMember(meeting.conversationId,b).result());
+        QVERIFY(!QFile::exists(presentation.blobPath));
         QVERIFY(!db.isMember(meeting.conversationId,a,true).result());
         auto late=make(a,"late"); late.uploadRoom=meeting.conversationId;
         QVERIFY(!db.saveFile(late,true).result());
@@ -1605,10 +1631,10 @@ private Q_SLOTS:
         rule["cleanupAuto"]=0;
         QVERIFY(!db.account(0,rule,true).result().contains("error"));
         db.storageReport(qm::StorageManager::Automatic,later).waitForFinished();
-        QVERIFY(QFile::exists(presentation.blobPath));
+        QVERIFY(!QFile::exists(presentation.blobPath));
         const auto preview=db.storageReport(qm::StorageManager::Preview,later).result();
-        QCOMPARE(preview["messages"].toInt(),2);
-        QVERIFY(QFile::exists(presentation.blobPath));
+        QCOMPARE(preview["messages"].toInt(),0);
+        QVERIFY(!QFile::exists(presentation.blobPath));
         const auto done=db.storageReport(qm::StorageManager::Confirmed,later).result();
         QVERIFY(done["cleaned"].toBool());
         QCOMPARE(done["freed"].toLongLong(),preview["recoverable"].toLongLong());
@@ -2147,12 +2173,50 @@ private Q_SLOTS:
         const auto counted=newPlan["countedTraffic"].toMap();
         QVERIFY(!counted["images"].toBool() && !counted["messages"].toBool() && !counted["calls"].toBool());
         QVERIFY(counted["videos"].toBool() && counted["meetings"].toBool());
+        window->setProperty("currentPage",12);
+        auto *newNotice=window->findChild<QQuickItem *>("newNotice");
+        QVERIFY(newNotice);
+        QTRY_VERIFY(newNotice->isVisible() && newNotice->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(newNotice,"click"));
+        auto *noticeEditor=window->findChild<QObject *>("noticeEditor");
+        QVERIFY(noticeEditor);
+        QTRY_VERIFY(noticeEditor->property("visible").toBool());
+        window->findChild<QObject *>("noticeTitle")->setProperty("text","Service starts at 8 AM");
+        window->findChild<QObject *>("noticeText")->setProperty("text","See the attached schedule.");
+        const QVariantMap imageEntry{{"source",QUrl::fromLocalFile(original)},{"image",true},{"name","sample.png"}};
+        noticeEditor->setProperty("files",QVariantList{imageEntry,imageEntry,QVariantMap{{"source",QUrl::fromLocalFile(copy)},{"image",false},{"name","download.png"}}});
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("publishNotice"),"click"));
+        QTRY_VERIFY(!noticeEditor->property("visible").toBool());
+        const auto board=storage->account(user->id,{{"op","STATUS"}}).result();
+        QCOMPARE(board["announcement"].toString(),"Service starts at 8 AM");
+        const auto noticePost=board["notices"].toList().first().toMap();
+        const auto filesOnBoard=noticePost["attachments"].toList();
+        QCOMPARE(filesOnBoard.size(),3);
+        for (const auto &file:filesOnBoard) {
+            const auto info=file.toMap();
+            QVERIFY(!info.contains("source"));
+            QVERIFY(QFileInfo::exists(admin.noticeUrl(info["asset"].toString()).toLocalFile()));
+        }
+        QTest::qWait(200);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("notice-board.png");
+        admin.manageAccount(0,{{"op","NOTICE_DELETE"},{"id",noticePost["id"]}});
+        QTRY_VERIFY(!QFileInfo::exists(admin.noticeUrl(filesOnBoard.first().toMap()["asset"].toString()).toLocalFile()));
+        window->setProperty("currentPage",4);
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openPorts"),"click"));
         QTest::qWait(150);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("ports.png");
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("portsDialog"),"close"));
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openActivity"),"click"));
         QTest::qWait(150);
+        auto *activity=window->findChild<QObject *>("activityDialog");
+        QTRY_VERIFY(!activity->property("busy").toBool());
+        const auto generated=activity->property("dataSet").toMap()["calculated"].toDateTime();
+        QVERIFY(generated.isValid());
+        for (int period:{365,0,7,30,1}) {
+            activity->setProperty("days",period);
+            QTRY_VERIFY(!activity->property("busy").toBool());
+        }
+        QCOMPARE(activity->property("dataSet").toMap()["calculated"].toDateTime(),generated);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("activity.png");
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("activityDialog"),"close"));
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openDatabase"), "click"));

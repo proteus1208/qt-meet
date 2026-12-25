@@ -19,7 +19,7 @@ glyphByCode.set("+1","👍")
 glyphByCode.set("-1","👎")
 for (const row of Data.rows) {
     const symbol=row[0], description=row[1]
-    // Keep the full atlas for existing history. Only the picker is filtered.
+    // Keep the full catalog for existing history. Only the picker is filtered.
     symbols.set(symbol,"image://emoji/"+row[2]+"-"+row[3])
     names.set(symbol,description)
     firstUnits.add(symbol[0])
@@ -66,9 +66,15 @@ function expand(text,catalog) {
         return custom ? custom.glyph || token : glyphByCode.get(key.toLowerCase()) || token
     })
 }
-function copySelection(event,editor,shell) {
+function copySelection(event,editor,shell,rendered) {
     if ((!event.matches(Quick.StandardKey.Copy) && !event.matches(Quick.StandardKey.Cut)) || !editor.selectedText) return false
-    shell.copyText(portable(editor.selectedText))
+    let selection = editor.selectedText
+    if (rendered && rendered.tokens.length) {
+        // Inline images take one object-replacement character in a QTextDocument.
+        let index = editor.getText(0,editor.selectionStart).split("\ufffc").length - 1
+        selection = selection.replace(/\ufffc/g, () => rendered.tokens[index++] || "\ufffc")
+    }
+    shell.copyText(portable(selection))
     if (!editor.readOnly && event.matches(Quick.StandardKey.Cut)) editor.remove(editor.selectionStart,editor.selectionEnd)
     event.accepted=true
     return true
@@ -97,23 +103,62 @@ function customEntries(catalog,query) {
         .map(e => (e.glyph || ":"+e.pattern+":")+" :"+e.pattern+":")
 }
 function source(symbol,catalog) {
+    if (!symbol) return ""
     if (symbols.has(symbol)) return symbols.get(symbol)
-    if (!symbol || !symbol.startsWith(":")) return ""
-    return (catalog||[]).find(e => ":"+e.pattern+":" === symbol)?.picture || ""
+    if (!symbol.startsWith(":")) return ""
+    const entry=(catalog||[]).find(e => ":"+e.pattern+":" === symbol.toLowerCase())
+    if (!entry) return ""
+    if (entry.glyph) return symbols.get(entry.glyph) || ""
+    return /^data:image\/png;base64,[a-zA-Z0-9+/=]+$/.test(entry.picture) ? entry.picture : ""
 }
-// Never treat chat text as markup. The only image sources permitted are
-// thumbnails produced by the server's custom emoji importer.
-function richMessage(body,catalog) {
-    if (!body || !catalog?.length || !body.includes(":")) return ""
-    const safe=body.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
-    let changed=false
-    const html=safe.replace(/:([a-z0-9_+-]{1,32}):/gi,(token,name) => {
-        const e=catalog.find(x=>x.pattern===name.toLowerCase())
-        if (!e) return token
-        if (e.glyph && symbols.has(e.glyph)) { changed=true; return e.glyph }
-        if (!/^data:image\/png;base64,[a-zA-Z0-9+/=]+$/.test(e.picture)) return token
-        changed=true
-        return '<img src="'+e.picture+'" width="23" height="23" />'
-    })
-    return changed ? html.replace(/\n/g,"<br/>") : ""
+
+// Longest match keeps families, professions, modifiers and keycaps together.
+function tokenAt(body,i,catalog) {
+    if (firstUnits.has(body[i])) {
+        for (let end=Math.min(i+longest,body.length);end>i;--end) {
+            const glyph=body.slice(i,end)
+            if (symbols.has(glyph)) return glyph
+        }
+    } else if (body[i]===":" && catalog?.length) {
+        const match=/^:[a-z0-9_+-]{1,32}:/i.exec(body.slice(i,i+34))
+        if (match && source(match[0],catalog)) return match[0]
+    }
+    return ""
+}
+
+function onlyEmoji(text,catalog) {
+    const body=text.trim()
+    if (!body) return false
+    for (let i=0;i<body.length;) {
+        if (/\s/.test(body[i])) { ++i; continue }
+        const token=tokenAt(body,i,catalog)
+        if (!token) return false
+        i+=token.length
+    }
+    return true
+}
+
+function escapeText(text) {
+    return text.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\n/g,"<br/>")
+}
+
+// The model and composer always contain text. Only display delegates use this
+// markup, with image URLs from the local catalog or a validated custom PNG.
+function inlineMessage(body,catalog,pixels,scale) {
+    if (!body) return null
+    let start=0, html=""
+    const tokens=[]
+    for (let i=0;i<body.length;) {
+        const token=tokenAt(body,i,catalog)
+        if (!token) { ++i; continue }
+        html+=escapeText(body.slice(start,i))
+        let url=source(token,catalog)
+        if (scale && url.startsWith("image://emoji/")) url+="/"+Math.round(pixels*scale)
+        html+='<img src="'+url+'" width="'+pixels+'" height="'+pixels+'" align="middle" />'
+        tokens.push(token)
+        i+=token.length
+        start=i
+    }
+    if (!tokens.length) return null
+    return {html:html+escapeText(body.slice(start)), tokens:tokens}
 }

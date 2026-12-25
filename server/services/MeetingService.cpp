@@ -391,14 +391,16 @@ void MeetingService::onMeetingJoin(const RequestContext &context, const proto::E
                     QStringLiteral("Network allowance reached. Check Wallet.")));
                 return;
             }
+            if (it->conversationId && !m_storage->addMember(it->conversationId,context.user).result()) {
+                m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_INTERNAL,
+                    QStringLiteral("Unable to join meeting chat")));
+                return;
+            }
             it->members.insert(context.user);
             it->media.insert(context.user, {req.audio(), req.video()});
             room = *it;
         }
     }
-
-    if (room.conversationId != 0)
-        m_storage->addMember(room.conversationId, context.user).result();
 
     if (m_sfu) {
         m_sfu->openRoom(room.roomId,"meetings");
@@ -442,6 +444,8 @@ void MeetingService::leaveRoom(const QString &roomId, UserId user, bool notifyLe
         wasMeeting = !it->isCall;
         it->members.remove(user);
         it->media.remove(user);
+        if (wasMeeting && !it->members.isEmpty() && m_storage)
+            m_storage->leaveMeetingChat(before.conversationId,user).waitForFinished();
 
         if (it->members.isEmpty() || it->isCall) {
             if (!it->code.isEmpty())
@@ -460,8 +464,8 @@ void MeetingService::leaveRoom(const QString &roomId, UserId user, bool notifyLe
             m_sfu->removeParticipant(roomId, user);
     }
 
-    if (roomGone && wasMeeting && m_storage)
-        m_storage->closeMeeting(roomId).result();
+    if (roomGone && wasMeeting && m_storage && !m_storage->closeMeeting(roomId).result())
+        qCWarning(lcApp) << "Meeting cleanup queued for recovery" << roomId;
 
     // 1:1 call: when a peer disconnects / goes offline, hang up the remaining side.
     if (notifyLeft && before.isCall) {
@@ -539,40 +543,15 @@ proto::MeetingJoined MeetingService::makeJoined(const Room &room) const
 
 bool MeetingService::ensureRoomLoaded(const QString &code, Room *outRoom, QString *error)
 {
-    const QString key = code.trimmed().toUpper();
-    {
-        QMutexLocker locker(&m_mutex);
-        if (const QString roomId = m_codeToRoom.value(key); !roomId.isEmpty()) {
-            if (m_rooms.contains(roomId)) {
-                *outRoom = m_rooms.value(roomId);
-                return true;
-            }
-        }
-    }
-
-    const auto record = m_storage->meetingByCode(key).result();
-    if (!record || !record->active) {
-        if (error)
-            *error = QStringLiteral("Unknown meeting code");
+    // Only a live room accepts joins. A previous room may still be draining its
+    // database records between removal from the directory and transaction commit.
+    QMutexLocker locker(&m_mutex);
+    const auto it = m_rooms.constFind(m_codeToRoom.value(code.trimmed().toUpper()));
+    if (it == m_rooms.cend() || it->isCall) {
+        if (error) *error = QStringLiteral("Unknown meeting code");
         return false;
     }
-
-    Room room;
-    room.roomId = record->meetingId;
-    room.code = record->code;
-    room.title = record->title;
-    room.host = record->host;
-    room.conversationId = record->conversationId;
-    room.isCall = false;
-
-    {
-        QMutexLocker locker(&m_mutex);
-        if (!m_rooms.contains(room.roomId)) {
-            m_rooms.insert(room.roomId, room);
-            m_codeToRoom.insert(room.code.toUpper(), room.roomId);
-        }
-        *outRoom = m_rooms.value(room.roomId);
-    }
+    *outRoom = *it;
     return true;
 }
 

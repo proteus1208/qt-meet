@@ -39,6 +39,7 @@ public:
 
     QVariantList folderTree() const;
     QVariantMap selection() const { return m_selection; }
+    Q_INVOKABLE void selectFolder(const QString &path);
     Q_INVOKABLE void toggleFolder(const QString &path);
     Q_INVOKABLE QVariantList folderRows(const QString &query) const;
     Q_INVOKABLE QUrl thumbnail(int row);
@@ -72,7 +73,7 @@ Q_SIGNALS:
     void errorOccurred(const QString &message);
 
 private:
-    void requestListing(const QString &path, bool treeOnly = false);
+    void requestListing(const QString &path, bool treeOnly = false, bool expand = true);
     void updateTree(const proto::DirListRes &listing, bool expand);
     void onListing(const proto::DirListRes &listing);
 
@@ -87,6 +88,7 @@ private:
     QSet<QString>      m_pendingDownloads;
     QSet<QString> m_expanded;
     QHash<QString,QStringList> m_folders;
+    QSet<QString> m_branches;
     QHash<QString,quint64> m_treeRequests;
     QString previewKey(int row) const;
     QString m_previewKey;

@@ -1342,8 +1342,8 @@ QFuture<bool> StorageManager::saveMeeting(const MeetingRecord &meeting)
             return false;
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
         q.prepare(QStringLiteral(
-            R"(INSERT INTO meetings (meeting_id, code, title, host, conversation_id, active, created_ms)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
+            R"(INSERT INTO meetings (meeting_id, code, title, host, conversation_id, active, created_ms, ephemeral)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(meeting_id) DO UPDATE SET
                  code = excluded.code,
                  title = excluded.title,
@@ -1359,6 +1359,7 @@ QFuture<bool> StorageManager::saveMeeting(const MeetingRecord &meeting)
         q.addBindValue(meeting.active ? 1 : 0);
         q.addBindValue(meeting.createdMs > 0 ? meeting.createdMs
                                              : QDateTime::currentMSecsSinceEpoch());
+        q.addBindValue(m_meetingScope);
         if (!q.exec()) {
             qCWarning(lcStorage) << "saveMeeting failed:" << q.lastError().text();
             return false;
@@ -1411,20 +1412,41 @@ QFuture<std::optional<MeetingRecord>> StorageManager::meetingById(const QString 
     });
 }
 
+QFuture<bool> StorageManager::leaveMeetingChat(ConversationId conversation,UserId user)
+{
+    return post<bool>([this,conversation,user] {
+        QSqlQuery q(QSqlDatabase::database(m_connectionName,false));
+        q.prepare("DELETE FROM conversation_members WHERE conversation_id=? AND user_id=? "
+                  "AND EXISTS (SELECT 1 FROM meetings WHERE conversation_id=?)");
+        q.addBindValue(qint64(conversation));
+        q.addBindValue(qint64(user));
+        q.addBindValue(qint64(conversation));
+        return q.exec();
+    });
+}
+
 QFuture<bool> StorageManager::closeMeeting(const QString &meetingId)
 {
-    return post<bool>([this, meetingId] {
-        if (meetingId.isEmpty())
-            return false;
-        QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
-        q.prepare(QStringLiteral("UPDATE meetings SET active=0, ended_ms=CASE WHEN active=1 THEN ? ELSE ended_ms END WHERE meeting_id=?"));
-        q.addBindValue(QDateTime::currentMSecsSinceEpoch());
-        q.addBindValue(meetingId);
-        if (!q.exec()) {
-            qCWarning(lcStorage) << "closeMeeting failed:" << q.lastError().text();
-            return false;
-        }
-        return q.numRowsAffected() > 0;
+    return post<bool>([this,meetingId] {
+        return attachments::endMeeting(QSqlDatabase::database(m_connectionName,false),
+                                       defaultAttachmentRoot(),*this,meetingId);
+    });
+}
+
+QFuture<bool> StorageManager::clearTemporaryMeetings()
+{
+    return post<bool>([this] {
+        const auto db=QSqlDatabase::database(m_connectionName,false);
+        QSqlQuery q(db);
+        q.prepare("SELECT meeting_id FROM meetings WHERE ephemeral=?");
+        q.addBindValue(m_meetingScope);
+        if (!q.exec()) return false;
+        QStringList ids;
+        while (q.next()) ids.append(q.value(0).toString());
+        q.finish();
+        for (const auto &id:ids)
+            if (!attachments::endMeeting(db,defaultAttachmentRoot(),*this,id)) return false;
+        return true;
     });
 }
 
@@ -1646,6 +1668,16 @@ QList<Migration> migrations(bool pg)
         "ALTER TABLE collectibles ADD COLUMN original_price BIGINT NOT NULL DEFAULT 0",
         "UPDATE collectibles SET original_price=coalesce((SELECT price FROM inventory WHERE seller=0 AND item=collectibles.id),0)",
         "CREATE INDEX idx_blocked_reverse ON blocked_peers(peer,user_id)"
+    }});
+    steps.append({19, "Client header announcement", {
+        "ALTER TABLE plan_price ADD COLUMN announcement TEXT NOT NULL DEFAULT ''"
+    }});
+    steps.append({20, "Temporary meeting rooms and notice board", {
+        "ALTER TABLE meetings ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE files ADD COLUMN upload_room BIGINT NOT NULL DEFAULT 0",
+        "CREATE INDEX idx_uploaded_room ON files(upload_room)",
+        "CREATE TABLE notices(id TEXT PRIMARY KEY,title TEXT NOT NULL,body TEXT NOT NULL,attachments TEXT NOT NULL,updated_ms BIGINT NOT NULL)",
+        "INSERT INTO notices SELECT 'legacy',announcement,'','[]',0 FROM plan_price WHERE announcement<>''"
     }});
     return steps;
 }

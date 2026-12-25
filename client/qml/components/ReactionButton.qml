@@ -30,6 +30,7 @@ AbstractButton {
     contentItem: Item {
         Image {
             id: icon
+            sourceSize: Qt.size(width, width)
             source: Emoji.symbols.get(button.symbol) || ""
             width: button.quick ? 22 : 21
             height: width

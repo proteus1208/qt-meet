@@ -187,7 +187,7 @@ Item {
                     Label { text:qsTr("%1 recoverable").arg(page.bytes(page.stats.recoverable||0)); font.pixelSize:19; font.weight:Font.DemiBold }
                     Note {
                         Layout.fillWidth:true; wrapMode:Text.Wrap
-                        text:qsTr("Meeting files after %1 days · Unused uploads after %2 hours").arg(page.stats.meetingDays||0).arg(page.stats.graceHours||0)
+                        text:qsTr("Meeting chat clears on last exit · Unused uploads after %1 hours").arg(page.stats.graceHours||0)
                     }
                     ActionButton {
                         Layout.fillWidth:true; objectName:"previewCleanup"

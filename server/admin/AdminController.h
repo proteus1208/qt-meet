@@ -1,4 +1,5 @@
 #pragma once
+#include <QSet>
 
 #include "ChannelPreview.h"
 #include "NetworkHistory.h"
@@ -83,9 +84,10 @@ public:
     Q_INVOKABLE QVariantMap folderDisk(const QUrl &folder) const;
     Q_INVOKABLE void setAttachmentFolder(const QUrl &folder,qint64 quota,bool create);
     Q_INVOKABLE void inspectStorage(bool clean = false);
+    Q_INVOKABLE QUrl noticeUrl(const QString &asset) const;
     Q_INVOKABLE void manageAccount(qint64 uid, const QVariantMap &request);
     Q_INVOKABLE void searchAudit(qint64 chat, const QString &query, bool removedOnly, qint64 after = 0);
-    Q_INVOKABLE QVariantMap activity(int days) const;
+    Q_INVOKABLE void requestActivity(int days);
     Q_INVOKABLE QVariantList ports() const;
     Q_INVOKABLE QString configurePorts(int tcp, int http, int low, int high);
     Q_INVOKABLE QVariantMap databaseSettings() const;
@@ -150,6 +152,7 @@ Q_SIGNALS:
     void hostedFolderChanged();
     void storageReady(const QVariantMap &report);
     void accountReady(qint64 uid, const QVariantMap &payload);
+    void activityReady(int days,const QVariantMap &report);
     void auditReady(const QVariantMap &payload);
     void runningChanged();
     void statsChanged();
@@ -161,6 +164,8 @@ Q_SIGNALS:
     void errorOccurred(const QString &message);
 
 private:
+    QHash<int,QVariantMap> m_activityCache;
+    QSet<int> m_activityJobs;
     QVariantList m_spaces;
     QVariantList m_bots;
     quint64 m_spaceSession = 0;

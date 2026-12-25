@@ -192,7 +192,12 @@ void HttpMediaServer::handleClient(QTcpSocket *socket)
         return;
     }
 
-    if (req.path.startsWith("/collectibles/")) {
+    if (req.path.startsWith("/notices/")) {
+        const auto asset=req.path.mid(9);
+        static const QRegularExpression safe("^[a-f0-9-]{36}[.](png|bin)$");
+        if (!tokenFromRequest(req) || !safe.match(asset).hasMatch()) writeStatus(socket,403,statusReason(403));
+        else serveFileRange(socket,m_blobDir+"/notices/"+asset,req);
+    } else if (req.path.startsWith("/collectibles/")) {
         const auto asset=req.path.mid(14);
         static const QRegularExpression safe("^[a-f0-9-]{36}\\.(png|jpg|jpeg|gif|webp|mp4|webm|mov)$");
         if (!tokenFromRequest(req) || !safe.match(asset).hasMatch()) writeStatus(socket,403,statusReason(403));

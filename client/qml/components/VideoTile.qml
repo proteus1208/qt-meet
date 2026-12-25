@@ -42,6 +42,33 @@ Rectangle {
         fillMode: VideoOutput.PreserveAspectFit
     }
 
+    // Four narrow edge strips, no per-frame blur or offscreen texture.
+    Item {
+        id: glow
+        anchors.fill: parent
+        visible: opacity>0
+        opacity: tile.audioOn ? Math.min(0.76,Math.max(0,(tile.voiceLevel-3)/11)) : 0
+        Behavior on opacity { NumberAnimation { duration:130 } }
+        Repeater {
+            model: glow.visible ? 4 : 0
+            Rectangle {
+                required property int index
+                id: edge
+                readonly property bool vertical: index<2
+                readonly property int depth: Math.min(34,Math.round(Math.min(glow.width,glow.height)*0.10))
+                width: vertical ? depth : glow.width
+                height: vertical ? glow.height : depth
+                x: index===1 ? glow.width-depth : 0
+                y: index===3 ? glow.height-depth : 0
+                rotation: index%2 ? 180 : 0
+                gradient: Gradient {
+                    orientation: edge.vertical ? Gradient.Horizontal : Gradient.Vertical
+                    GradientStop { position:0; color:"#53e4ba" }
+                    GradientStop { position:1; color:"#0053e4ba" }
+                }
+            }
+        }
+    }
     Item {
         anchors.centerIn: portrait
         visible: portrait.visible && level > 0.01

@@ -10,6 +10,7 @@ QString selectFolder(QSqlDatabase db,const QString &root,qint64 size,const QStri
 QString setFolder(QSqlDatabase db,const QString &root,QString path,qint64 quota,bool create);
 void reclaim(QSqlDatabase db,const QString &root,const QStringList &hashes);
 qint64 limit(QSqlDatabase db,UserId owner);
+bool endMeeting(QSqlDatabase db,const QString &root,StorageManager &store,const QString &meeting);
 bool save(QSqlDatabase db,const QString &root,StorageManager &store,const FileRecord &file,bool bill);
 QVariantMap report(QSqlDatabase db,const QString &root,StorageManager &store,StorageManager::Cleanup mode,qint64 now);
 }

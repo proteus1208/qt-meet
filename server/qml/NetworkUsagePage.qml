@@ -117,6 +117,7 @@ ColumnLayout {
         }
     }
     ScrollView {
+        ScrollBar.vertical: ChatScrollBar {}
         id: scroller
         Layout.fillHeight: true; Layout.fillWidth: true; clip: true
         contentWidth: availableWidth

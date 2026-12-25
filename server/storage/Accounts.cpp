@@ -2,6 +2,7 @@
 #include "ChatSearch.h"
 #include "ChatSpaces.h"
 #include <QUuid>
+#include <QJsonDocument>
 #include <QSet>
 #include "common/Logger.h"
 #include <QSqlQuery>
@@ -189,7 +190,16 @@ Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
         out["receipts"]=receipts(db,uid);
         out["history"]=rows(db,"SELECT delta,reason,stamp FROM credit_log WHERE uid=? ORDER BY id DESC LIMIT 30",{uid});
     }
-    const auto plan=rows(db,"SELECT price,monthly_bytes,shared_mode,reset_price,free_mask,storage_free,storage_premium,meeting_days,grace_hours,cleanup_auto,pins_free,pins_premium,net_premium,badge_free,badge_premium,frame_premium FROM plan_price WHERE id=1").first().toMap();
+    const auto plan=rows(db,"SELECT price,monthly_bytes,shared_mode,reset_price,free_mask,storage_free,storage_premium,meeting_days,grace_hours,cleanup_auto,pins_free,pins_premium,net_premium,badge_free,badge_premium,frame_premium,announcement FROM plan_price WHERE id=1").first().toMap();
+    auto board=rows(db,"SELECT id,title,body,attachments,updated_ms FROM notices ORDER BY updated_ms DESC,id DESC");
+    for (auto &entry:board) {
+        auto notice=entry.toMap();
+        notice["attachments"]=QJsonDocument::fromJson(notice["attachments"].toByteArray()).toVariant().toList();
+        entry=notice;
+    }
+    out["notices"]=board;
+    // Keep the title available to clients with the original single-line header.
+    out["announcement"]=board.isEmpty() ? QStringLiteral("") : board.first().toMap()["title"].toString();
     out["resetPrice"]=plan["reset_price"];
     const int mask=plan["free_mask"].toInt();
     out["freeMask"]=mask & 15;
@@ -316,6 +326,7 @@ bool meter(QSqlDatabase db,UserId user,const QString &traffic,qint64 count,qint6
 Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
 {
     Change result;
+    QStringList removedAssets;
     if (!db.transaction()) { result.error=failure; return result; }
     try {
         const qint64 uid=user, now=QDateTime::currentMSecsSinceEpoch();
@@ -491,6 +502,41 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 msg.set_text(text.toStdString());
                 result.notices.append({UserId(target),msg});
             }
+        } else if (admin && !uid && (op=="NOTICE_SAVE" || op=="NOTICE_DELETE")) {
+            auto id=r.value("id").toString();
+            const bool create=id.isEmpty();
+            const auto old=value(db,"SELECT attachments FROM notices WHERE id=?",{id});
+            if (!create && !old.isValid()) throw QString("This notice no longer exists.");
+            for (const auto &attachment:QJsonDocument::fromJson(old.toByteArray()).toVariant().toList())
+                removedAssets.append(attachment.toMap()["asset"].toString());
+            if (op=="NOTICE_DELETE") {
+                if (create) throw QString("Choose a notice.");
+                run(db,"DELETE FROM notices WHERE id=?",{id});
+            } else {
+                const auto title=r.value("title").toString().simplified();
+                const auto body=r.value("body",QStringLiteral("")).toString().trimmed();
+                if (title.isEmpty() || title.size()>300 || body.size()>5000)
+                    throw QString("Use a title of 1–300 characters and up to 5,000 characters of text.");
+                if (create && value(db,"SELECT count(*) FROM notices").toInt()>=50)
+                    throw QString("Remove an older notice before adding another. The board holds 50 notices.");
+                const auto files=r.value("attachments").toList();
+                if (files.size()>16) throw QString("Choose up to 16 attachments.");
+                for (const auto &attachment:files) {
+                    const auto item=attachment.toMap();
+                    const auto asset=item["asset"].toString();
+                    if (!QRegularExpression("^[a-f0-9-]{36}[.](png|bin)$").match(asset).hasMatch()
+                        || item.contains("source") || item["name"].toString().size()>255)
+                        throw QString("Invalid attachment.");
+                    removedAssets.removeAll(asset);
+                }
+                const auto data=QJsonDocument::fromVariant(files).toJson(QJsonDocument::Compact);
+                if (create) id=QUuid::createUuid().toString(QUuid::WithoutBraces);
+                run(db,"INSERT INTO notices(id,title,body,attachments,updated_ms) VALUES(?,?,?,?,?) "
+                       "ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,"
+                       "attachments=excluded.attachments,updated_ms=excluded.updated_ms",
+                    {id,title,body.isEmpty()?QStringLiteral(""):body,QString::fromUtf8(data),now});
+            }
+            result.broadcast=true;
         } else if (admin && op=="PLANS") {
             constexpr qint64 maxBytes=9000000000000000LL;
             run(db,"UPDATE plan_price SET price=?,reset_price=?,monthly_bytes=?,net_premium=?,storage_free=?,storage_premium=?,"
@@ -519,9 +565,9 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 {trafficMask(r.value("countedTraffic").toMap())});
             result.broadcast=true;
         } else if (admin && op=="STORAGE") {
-            run(db,"UPDATE plan_price SET storage_free=?,storage_premium=?,meeting_days=?,grace_hours=?,cleanup_auto=? WHERE id=1",
+            run(db,"UPDATE plan_price SET storage_free=?,storage_premium=?,grace_hours=?,cleanup_auto=? WHERE id=1",
                 {number(r,"storageFree",1,9000000000000000LL),number(r,"storagePremium",1,9000000000000000LL),
-                 number(r,"meetingDays",1,36500),number(r,"graceHours",1,87600),number(r,"cleanupAuto",0,1)});
+                 number(r,"graceHours",1,87600),number(r,"cleanupAuto",0,1)});
             result.broadcast=true;
         } else if (admin && op=="PLAN") {
             const auto newPrice=number(r,"price",1,maxPrice);
@@ -683,6 +729,7 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
             }
         } else throw QString("Unknown account action.");
         if (op!="TICK" && op!="BULK" && op!="GIFT_PROFILE") result.state=snapshot(db,uid,now);
+        if (!removedAssets.isEmpty()) result.state["removedAssets"]=removedAssets;
         if (!db.commit()) throw failure;
     } catch (const QString &error) {
         db.rollback();

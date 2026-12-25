@@ -52,6 +52,7 @@ public:
     Q_INVOKABLE QString portrait(qint64 peer,qint64 version);
     Q_INVOKABLE void requestGifts(qint64 peer);
     Q_INVOKABLE void accountAction(const QVariantMap &request);
+    Q_INVOKABLE QUrl noticeUrl(const QString &asset) const;
     Q_INVOKABLE QUrl collectibleUrl(const QString &asset) const;
     bool    busy() const;
     UserId  userId() const;

@@ -1,4 +1,5 @@
 #pragma once
+#include <QSize>
 
 #include <QElapsedTimer>
 #include <QCapturableWindow>
@@ -182,6 +183,11 @@ private:
     SourceSpec                       m_screen;
     BandwidthProfile::ScreenMode     m_screenMode = BandwidthProfile::ScreenMode::Balanced;
     BandwidthProfile targetProfile() const;
+    void updateShareCeiling();
+    QSize m_sourcePixels;
+    QSize m_candidatePixels;
+    int m_sizeSamples=0;
+    bool m_nativeUnsupported=false;
     void onVideoFailure(const QString &message);
     void updateScreenRate();
     QString                          m_speakerId;

@@ -13,6 +13,7 @@ Rectangle {
     objectName: "adminChat"
     readonly property Theme theme: Theme {}
     property var inbox: []
+    property var catalog: []
     signal composeNews()
     property var peer: 0
     readonly property bool news: !!peer && Admin.running && peer===Admin.newsAuthor()
@@ -127,12 +128,12 @@ Rectangle {
     function submit() {
         if (!current || !composer.text.trim() || composer.length > 8192) return
         if(editing) {
-            Admin.directAction(peer,editing.id,"edit",Emoji.expand(composer.text,[]))
+            Admin.directAction(peer,editing.id,"edit",Emoji.expand(composer.text,root.catalog))
             cancelEdit()
             refresh.restart()
             return
         }
-        if (news ? Admin.postNews(Emoji.expand(composer.text,[])) : Admin.sendDirect(peer,Emoji.expand(composer.text,[]),reply?.id || 0)) {
+        if (news ? Admin.postNews(Emoji.expand(composer.text,root.catalog)) : Admin.sendDirect(peer,Emoji.expand(composer.text,root.catalog),reply?.id || 0)) {
             reply=null
             composer.clear()
             searching=false
@@ -224,6 +225,7 @@ Rectangle {
                     width: 36; height: 40
                     background: Rectangle { radius: 18; color: root.target.mineEmoji===parent.modelData ? root.theme.accentSoft : "transparent" }
                     contentItem: Image {
+                        sourceSize: Qt.size(36, 36)
                         source: Emoji.symbols.get(parent.modelData) || ""
                         fillMode: Image.PreserveAspectFit
                         scale: parent.hovered ? 0.95 : 0.69
@@ -327,10 +329,11 @@ Rectangle {
                                 RoleTag { id:roles; value:contact.person.roleName || ""; Layout.maximumWidth:Math.min(92,contact.width*0.26) }
                                 Item { Layout.fillWidth:true }
                             }
-                            Label {
-                                Layout.fillWidth:true; elide: Text.ElideRight; textFormat: Text.PlainText
-                                text:contact.chat?.preview || "@"+contact.person.username
-                                maximumLineCount:1; font.pixelSize:12; color:root.theme.textMuted
+                            EmojiPreview {
+                                Layout.fillWidth:true
+                                catalog:root.catalog
+                                body:contact.chat?.preview || "@"+contact.person.username
+                                font.pixelSize:12; color:root.theme.textMuted
                             }
                         }
                         ColumnLayout {
@@ -449,16 +452,15 @@ Rectangle {
                         bottomMargin:12
                         model:root.shown
                         ScrollBar.vertical:ChatScrollBar {}
-                        header:Item {
-                            width:list.width; height:root.older ? 44 : 0
-                            ActionButton {
-                                anchors.horizontalCenter:parent.horizontalCenter
-                                text:qsTr("Earlier messages"); kind:"quiet"; visible:root.older
-                                enabled:!root.loading; implicitHeight:36
-                                onClicked:{
-                                    root.loading=true
-                                    Admin.loadThread(root.peer,root.history[0].id)
-                                }
+                        onContentYChanged: if (!prefetch.running) prefetch.start()
+                        Timer {
+                            id:prefetch
+                            interval:24
+                            onTriggered:{
+                                if (!list.visible || !root.older || root.loading || root.searching ||
+                                    !root.history.length || list.contentY-list.originY>list.height*1.5) return
+                                root.loading=true
+                                Admin.loadThread(root.peer,root.history[0].id)
                             }
                         }
                         delegate:Item {
@@ -466,7 +468,7 @@ Rectangle {
                             required property int index
                             required property var modelData
                             readonly property bool mine:!!modelData.mine
-                            readonly property string emojiImage:!modelData.file && !modelData.deleted ? Emoji.source((modelData.text||"").trim(),[]) : ""
+                            readonly property string emojiImage:!modelData.file && !modelData.deleted ? Emoji.source((modelData.text||"").trim(),root.catalog) : ""
                             readonly property var previous:root.shown[index-1]
                             readonly property bool first:!root.together(previous,modelData)
                             readonly property bool last:!root.together(modelData,root.shown[index+1])
@@ -530,19 +532,22 @@ Rectangle {
                                     }
                                     Image {
                                         anchors.horizontalCenter:parent.horizontalCenter
-                                        width:68; height:68; sourceSize:Qt.size(96,96)
+                                        width:68; height:68; smooth:true; mipmap:true
                                         source:msg.emojiImage; visible:!!msg.emojiImage
                                     }
                                     TextEdit {
                                         id:body
                                         font.family:Qt.platform.os==="windows" ? "Segoe UI" : Qt.application.font.family
                                         width:parent.width
-                                        readOnly:true; selectByMouse:true; textFormat:TextEdit.PlainText
+                                        readOnly:true; selectByMouse:true
                                         wrapMode:TextEdit.Wrap; font.pixelSize:14
-                                        text:msg.emojiImage ? "" : msg.modelData.deleted ? qsTr("Message deleted") : msg.modelData.text
+                                        readonly property string raw:msg.emojiImage ? "" : msg.modelData.deleted ? qsTr("Message deleted") : msg.modelData.text
+                                        readonly property var rendered:Emoji.inlineMessage(raw,root.catalog,20,Screen.devicePixelRatio)
+                                        textFormat:TextEdit.RichText
+                                        text:raw ? '<span style="white-space:pre-wrap">'+(rendered?.html || Emoji.escapeText(raw))+'</span>' : ""
                                         visible:!!text
                                         color:root.theme.text; font.italic:msg.modelData.deleted
-                                        Keys.onPressed:event=>Emoji.copySelection(event,body,Shell)
+                                        Keys.onPressed:event=>Emoji.copySelection(event,body,Shell,rendered)
                                     }
                                     Row {
                                         id:reactions
@@ -556,9 +561,16 @@ Rectangle {
                                                 readonly property bool both:msg.modelData.mineEmoji===msg.modelData.peerEmoji
                                                 color:msg.modelData.mineEmoji===modelData ? root.theme.primary : root.theme.accentSoft
                                                 Row {
-                                                    anchors.centerIn:parent; spacing:4
-                                                    Image { width:17; height:17; source:Emoji.symbols.get(parent.parent.modelData) || "" }
-                                                    Label { visible:parent.parent.both; text:"2"; font.pixelSize:12; color:"white" }
+                                                    anchors.centerIn:parent; height:parent.height; spacing:3
+                                                    Image {
+                                                        anchors.verticalCenter:parent.verticalCenter
+                                                        width:17; height:17; sourceSize:Qt.size(width,height)
+                                                        source:Emoji.symbols.get(parent.parent.modelData) || ""
+                                                    }
+                                                    Label {
+                                                        visible:parent.parent.both; text:"2"; font.pixelSize:12; color:"white"
+                                                        height:parent.height; verticalAlignment:Text.AlignVCenter
+                                                    }
                                                 }
                                                 TapHandler { onTapped:root.react(msg.modelData,parent.modelData) }
                                             }
@@ -616,7 +628,7 @@ Rectangle {
                     implicitHeight:Math.max(50,scroll.implicitHeight+10)
                     radius:16; color:root.theme.bg; border.color:root.theme.border
                     Completions {
-                        id:complete; editor:composer; allowPeople:false
+                        id:complete; editor:composer; allowPeople:false; catalog:root.catalog
                         width:parent.width; y:-height-7
                     }
                     RowLayout {
@@ -628,6 +640,7 @@ Rectangle {
                         }
                         BusyIndicator { visible:!!root.uploading; running:visible; implicitWidth:38; implicitHeight:38 }
                         ScrollView {
+                            ScrollBar.vertical: ChatScrollBar {}
                             id:scroll
                             Layout.fillWidth:true; Layout.leftMargin:8
                             implicitHeight:Math.min(114,composer.implicitHeight)
@@ -645,7 +658,7 @@ Rectangle {
                                 onTextChanged:if (complete) complete.update()
                                 onActiveFocusChanged:if (complete) complete.update()
                                 Keys.onPressed:event=>{
-                                    if (Emoji.copySelection(event,composer,Shell) || complete.key(event) || Emoji.pasteCodes(event,composer,Shell,[])) return
+                                    if (Emoji.copySelection(event,composer,Shell) || complete.key(event) || Emoji.pasteCodes(event,composer,Shell,root.catalog)) return
                                     if(!inputMethodComposing && event.key===Qt.Key_Up && !event.modifiers && !length && !root.reply && !root.editing) {
                                         root.edit(root.history.slice().reverse().find(m=>root.editable(m)))
                                         event.accepted=!!root.editing
@@ -665,6 +678,7 @@ Rectangle {
                             onClicked:{ picker.start=composer.selectionStart; picker.end=composer.selectionEnd; picker.open() }
                             EmojiPicker {
                                 id:picker
+                                custom:root.catalog
                                 property int start
                                 property int end
                                 x:parent.width-width+45; y:-height-14

@@ -152,6 +152,7 @@ ColumnLayout {
         }
     }
     ScrollView {
+        ScrollBar.vertical: ChatScrollBar {}
         id: plan
         visible: page.tab===0
         Layout.fillWidth:true; Layout.fillHeight:true
@@ -223,7 +224,7 @@ ColumnLayout {
                 implicitHeight:74
                 RowLayout {
                     anchors.fill:parent; anchors.margins:16
-                    Image { visible:!!page.planState.badge; source:Emoji.symbols.get(page.planState.badge)||""; Layout.preferredWidth:28; Layout.preferredHeight:28 }
+                    Image { visible:!!page.planState.badge; sourceSize: Qt.size(28, 28); source:Emoji.symbols.get(page.planState.badge)||""; Layout.preferredWidth:28; Layout.preferredHeight:28 }
                     Heading { text:Session.displayName; textFormat:Text.PlainText; elide:Text.ElideRight }
                     ActionButton { visible:!!page.planState.badge; text:qsTr("Clear"); kind:"quiet"; onClicked:Session.accountAction({op:"BADGE",badge:""}) }
                     ActionButton { text:qsTr("Choose name emoji"); glyph:"smile"; onClicked:picker.open() }

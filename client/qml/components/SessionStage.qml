@@ -13,19 +13,25 @@ Rectangle {
     readonly property int participants: people.count
     readonly property var presenters: sessionCall.participants.presenters || []
     readonly property int shares: presenters.length
-    readonly property int gap: compact ? 5 : 10
+    readonly property int gap: compact ? 2 : 10
     readonly property bool side: width > height*1.22 && width >= 620
     readonly property real strip: side ? Math.min(width*0.3,Math.max(172,width*0.23)) :
                                         Math.min(height*0.34,Math.max(108,height*0.26))
     property string focusKey: ""
-    readonly property bool focused: !!host?.full && !!focusKey
+    readonly property bool focused: !!focusKey
     color: "#14171c"
     clip: true
 
-    Connections {
-        target: stage.host
-        function onFullChanged() { if (!stage.host.full) stage.focusKey="" }
-    }
+    // Animate changes of participants, not window or divider geometry.
+    property bool reflow: false
+    function beginReflow() { reflow=true; settle.restart() }
+    onParticipantsChanged: beginReflow()
+    onPresentersChanged: beginReflow()
+    onFocusKeyChanged: beginReflow()
+    onWidthChanged: reflow=false
+    onHeightChanged: reflow=false
+    Timer { id:settle; interval:270; onTriggered:stage.reflow=false }
+    Shortcut { sequence:"Escape"; enabled:stage.visible && stage.focused; onActivated:stage.focusKey="" }
     Item { objectName:"meetingSpotlight"; visible:stage.focused }
     function gridRect(n,i,x,y,w,h) {
         n=Math.max(1,n)
@@ -66,16 +72,16 @@ Rectangle {
         opacity: !ready || (stage.focused && !spotlight) ? 0 : 1
         scale: ready ? 1 : 0.95
         enabled: !stage.focused || spotlight
-        Behavior on x { enabled:card.ready; Glide {} }
-        Behavior on y { enabled:card.ready; Glide {} }
-        Behavior on width { enabled:card.ready; Glide {} }
-        Behavior on height { enabled:card.ready; Glide {} }
+        Behavior on x { enabled:card.ready && stage.reflow; Glide {} }
+        Behavior on y { enabled:card.ready && stage.reflow; Glide {} }
+        Behavior on width { enabled:card.ready && stage.reflow; Glide {} }
+        Behavior on height { enabled:card.ready && stage.reflow; Glide {} }
         Behavior on opacity { NumberAnimation { duration:150 } }
         Behavior on scale { Glide {} }
+        onVisibleChanged: if (!visible && spotlight) stage.focusKey=""
         TapHandler {
             onDoubleTapped: {
-                stage.focusKey=stage.host.full ? "" : card.objectName
-                stage.host.toggleFull()
+                stage.focusKey=card.spotlight ? "" : card.objectName
             }
         }
         Component.onCompleted: {

@@ -39,7 +39,7 @@ public:
     bool start();
     void stop();
     bool isRunning() const;
-    QVariantMap activity(int days);
+    void flushActivity();
 
     void    setHostedFolder(const QString &absolutePath);
     QString hostedFolder() const;

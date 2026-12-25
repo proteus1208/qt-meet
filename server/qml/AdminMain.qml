@@ -89,7 +89,7 @@ ApplicationWindow {
     property int currentPage: 0
     readonly property bool narrow: width < 970
     readonly property var pages: [qsTr("Service"), qsTr("Library"), qsTr("Live streams"), qsTr("Users"),
-        qsTr("Settings"), qsTr("Automations"), qsTr("Audit"), qsTr("Pricing & gifts"), qsTr("Groups & channels"), qsTr("Messages"), qsTr("Storage"), qsTr("Network usage")]
+        qsTr("Settings"), qsTr("Automations"), qsTr("Audit"), qsTr("Pricing & gifts"), qsTr("Groups & channels"), qsTr("Messages"), qsTr("Storage"), qsTr("Network usage"), qsTr("Notice board"), qsTr("Statistics")]
     function messageUser(id) {
         currentPage = 9
         direct.selectPeer(id)
@@ -235,6 +235,7 @@ ApplicationWindow {
                 }
 
                 ScrollView {
+                    ScrollBar.vertical: ChatScrollBar {}
                     id: nav
                     Layout.fillWidth: true; Layout.fillHeight: true
                     clip: true; contentWidth: availableWidth
@@ -243,7 +244,7 @@ ApplicationWindow {
                         width: nav.availableWidth
                         spacing: 3
                         Repeater {
-                            model: [0,3,8,9,1,2,10,11,7,5,6,4]
+                            model: [0,3,8,9,12,1,2,10,11,13,7,5,6,4]
                             Column {
                                 id: section
                                 required property int modelData
@@ -268,14 +269,15 @@ ApplicationWindow {
                                     readonly property string caption: window.pages[destination]
                                     objectName: "adminNav-"+destination
                                     width: parent.width
-                                    height: Math.min(42,Math.max(34,Math.floor((nav.availableHeight-(window.narrow ? 68 : 128))/12)))
+                                    height: Math.min(42,Math.max(34,Math.floor((nav.availableHeight-(window.narrow ? 68 : 128))/14)))
                                     alignLeft: !window.narrow
                                     font.pixelSize: 13
                                     kind: window.currentPage===destination ? "selected" : "quiet"
                                     text: window.narrow ? "" : caption
                                     hint: caption
-                                    glyph: ["server","folder","live","people","settings","bolt","search","gift","announce","chat","storage","transfer"][destination]
+                                    glyph: ["server","folder","live","people","settings","bolt","search","gift","announce","chat","storage","transfer","announce","activity"][destination]
                                     onClicked: {
+                                        if (destination===13) { activityDialog.open(); return }
                                         if (destination===7) plans.tab=0
                                         window.currentPage=destination
                                         if (destination===2) Admin.refreshChannels()
@@ -705,6 +707,7 @@ ApplicationWindow {
 
                 // 4 — Settings
                 ScrollView {
+                    ScrollBar.vertical: ChatScrollBar {}
                     id: settingsView
                     clip: true
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -759,6 +762,11 @@ ApplicationWindow {
                                 objectName: "openDatabase"; text: qsTr("Database settings"); glyph: "server"
                                 onClicked: databaseDialog.open()
                             }
+                        }
+                        ActionButton {
+                            text: qsTr("Edit client header notices")
+                            glyph: "announce"; kind: "selected"
+                            onClicked: window.currentPage=12
                         }
                         RowLayout {
                             Layout.fillWidth: true
@@ -991,8 +999,16 @@ ApplicationWindow {
                     }
                 }
                 Automations {}
-                AuditPage {}
-                PlansPage { id: plans; onAllowanceRequested:allowances.open() }
+                AuditPage { id: auditView; catalog: plans.planState.emoji || [] }
+                PlansPage {
+                    id: plans
+                    onAllowanceRequested:allowances.open()
+                    // Load the shared catalog once, even if Pricing was never opened.
+                    readonly property bool readingChat: Admin.running && (auditView.visible || direct.visible)
+                    onReadingChatChanged: if (readingChat) Qt.callLater(function() {
+                        if (readingChat && !busy && !planState.emoji) submit({op:"STATUS"})
+                    })
+                }
                 Item {
                     SpacePanel {
                         id: spaces
@@ -1009,9 +1025,22 @@ ApplicationWindow {
                         color: window.theme.textMuted
                     }
                 }
-                AdminChat { id: direct; onComposeNews: newsDialog.open() }
+                AdminChat { id: direct; catalog: plans.planState.emoji || []; onComposeNews: newsDialog.open() }
                 StoragePage { id: storagePage; onPolicyRequested:storagePolicy.open() }
                 NetworkUsagePage { onPricingRequested:allowances.open() }
+                NoticeBoard {
+                    admin:true; provider:Admin; busy:plans.busy || !Admin.running
+                    notices:plans.planState.notices || []
+                    onVisibleChanged: if (visible) plans.submit({op:"STATUS"})
+                    onEdit: entry => noticeEditor.start(entry)
+                    Connections {
+                        target: Admin
+                        function onRunningChanged() {
+                            if (Admin.running && window.currentPage===12) Qt.callLater(plans.submit,{op:"STATUS"})
+                        }
+                    }
+                    NoticeEditor { id:noticeEditor }
+                }
                 }
             }
         }
@@ -1037,6 +1066,7 @@ ApplicationWindow {
                 text: Admin.running ? qsTr("All approved users will receive this announcement.") : qsTr("Start the server to publish your announcement.")
             }
             ScrollView {
+                ScrollBar.vertical: ChatScrollBar {}
                 Layout.fillWidth: true
                 Layout.preferredHeight: 160
                 TextArea {

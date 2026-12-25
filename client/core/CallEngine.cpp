@@ -298,9 +298,7 @@ void CallEngine::setRemoteTracks(UserId publisher, const QList<proto::TrackInfo>
 void CallEngine::setTargetVideoBitrate(int bitsPerSecond)
 {
     m_targetVideoBitrate = bitsPerSecond > 0 ? qBound(200'000, bitsPerSecond, 8'000'000) : 0;
-    const int kbps = (m_targetVideoBitrate > 0 ? m_targetVideoBitrate : m_config.videoBitrateMax)
-                     / 1000;
-    m_bitrate.setCeiling(kbps);
+    updateShareCeiling();
     applyBandwidthProfile(targetProfile());
     Q_EMIT qualityChanged();
 }
@@ -368,6 +366,7 @@ bool CallEngine::deviceLimited() const
 void CallEngine::setAutomaticQuality(bool enabled)
 {
     m_bitrate.setAutomatic(enabled);
+    updateShareCeiling();
     applyBandwidthProfile(targetProfile());
     Q_EMIT qualityChanged();
 }
@@ -388,6 +387,11 @@ bool CallEngine::applyBandwidthProfile(const BandwidthProfile &profile, bool for
         auto screen=profile;
         screen.videoBitrate-=reserved*1000;
         if (!m_screenEncoder || !m_screenEncoder->configure(screen)) {
+            if (m_screenMode==BandwidthProfile::ScreenMode::Quality && !m_nativeUnsupported && !m_sourcePixels.isEmpty()) {
+                m_nativeUnsupported=true;
+                Q_EMIT errorOccurred(tr("The encoder cannot handle this screen size. Using a smaller resolution."));
+                return applyBandwidthProfile(targetProfile(),true);
+            }
             Q_EMIT errorOccurred(tr("Cannot configure the presentation encoder."));
             return false;
         }
@@ -549,6 +553,10 @@ BandwidthProfile CallEngine::targetProfile() const
     const int total=m_bitrate.targetKbps();
     auto profile=BandwidthProfile::fromVideoBitrateKbps(total-cameraShareKbps(),m_screenSharing,m_screenMode);
     profile.videoBitrate=total*1000;
+    if (m_screenSharing && m_screenMode==BandwidthProfile::ScreenMode::Quality &&
+        !m_sourcePixels.isEmpty() && !m_nativeUnsupported) {
+        profile.preserveDetail(m_sourcePixels.width(),m_sourcePixels.height(),total-cameraShareKbps());
+    }
     return profile;
 }
 
@@ -558,6 +566,15 @@ void CallEngine::onVideoFailure(const QString &message)
     const bool window = m_screenCapture && m_screenCapture->capturingWindow();
     setScreenSharing(false);
     if (window) Q_EMIT errorOccurred(message);
+}
+
+void CallEngine::updateShareCeiling()
+{
+    const bool detail=m_screenSharing && m_screenMode==BandwidthProfile::ScreenMode::Quality;
+    const int configured=m_targetVideoBitrate>0 ? m_targetVideoBitrate : m_config.videoBitrateMax;
+    // Automatic mode can spend more on small text. Keep congestion backoff,
+    // receiver feedback and an explicitly chosen manual bitrate in force.
+    m_bitrate.setCeiling(detail && m_bitrate.automatic() ? 8000 : configured/1000);
 }
 
 void CallEngine::updateScreenRate()
@@ -571,6 +588,8 @@ void CallEngine::setScreenMode(BandwidthProfile::ScreenMode mode)
 {
     if (m_screenMode == mode) return;
     m_screenMode = mode;
+    m_nativeUnsupported=false;
+    updateShareCeiling();
     if (!m_screenSharing || !m_screenCapture) return;
     if (!applyBandwidthProfile(targetProfile())) return;
     if (!m_screenCapture->capturingWindow()) {
@@ -688,6 +707,7 @@ bool CallEngine::startScreen(const QCapturableWindow *window)
             encoder->requestKeyFrame();
     });
     m_screenSharing=true;
+    updateShareCeiling();
     if (!applyBandwidthProfile(targetProfile(),true)) {
         stopScreen();
         return false;
@@ -699,8 +719,21 @@ bool CallEngine::startScreen(const QCapturableWindow *window)
     capture->setAudioEnabled(false);
     capture->setVideoEnabled(false);
     capture->start();
-    connect(capture,&CaptureSource::videoFrame,encoder,[encoder](const FrameRef &frame) {
-        if (frame) encoder->submit(frame,true);
+    connect(capture,&CaptureSource::videoFrame,encoder,[this,encoder](const FrameRef &frame) {
+        if (!frame) return;
+        // Window capture can change size on every resize event. Wait for a
+        // stable size before reopening the codec, except for the first frame.
+        const QSize pixels(frame->width,frame->height);
+        if (pixels!=m_candidatePixels) { m_candidatePixels=pixels; m_sizeSamples=0; }
+        if (pixels!=m_sourcePixels && (m_sourcePixels.isEmpty() || ++m_sizeSamples>=3)) {
+            m_sourcePixels=pixels;
+            m_nativeUnsupported=false;
+            if (m_screenMode==BandwidthProfile::ScreenMode::Quality) {
+                applyBandwidthProfile(targetProfile());
+                Q_EMIT qualityChanged();
+            }
+        }
+        encoder->submit(frame,true);
     });
     connect(capture,&CaptureSource::errorOccurred,this,&CallEngine::errorOccurred);
     const QPointer<CaptureSource> source(capture);
@@ -722,6 +755,8 @@ void CallEngine::stopScreen(bool restoreCamera)
     setShareAudio(false);
     if (!m_screenSharing) return;
     m_screenSharing=false;
+    m_sourcePixels={}; m_candidatePixels={}; m_sizeSamples=0; m_nativeUnsupported=false;
+    updateShareCeiling();
     m_screenCapture.reset();
     m_screenEncoder.reset();
     if (m_screenPreview) m_screenPreview->setVideoFrame({});

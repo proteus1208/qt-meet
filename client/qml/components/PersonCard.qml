@@ -23,8 +23,14 @@ Popup {
     contentItem: ColumnLayout {
         spacing: 12
         Item {
-            Layout.fillWidth: true; implicitHeight: 86
-            Avatar { anchors.centerIn: parent; name: Chat.activePeerName; userId:Chat.activePeerId; seed: Chat.activePeerId; size: 82 }
+            Layout.fillWidth: true
+            implicitHeight: Math.max(86, portrait.size + portrait.frameTop + portrait.frameBottom)
+            Avatar {
+                id: portrait
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: (frameTop - frameBottom) / 2
+                name: Chat.activePeerName; userId:Chat.activePeerId; seed: Chat.activePeerId; size: 82
+            }
             ActionButton { anchors.right: parent.right; glyph: "close"; kind: "quiet"; hint: qsTr("Close"); onClicked: card.close() }
         }
         RowLayout {

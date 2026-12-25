@@ -36,6 +36,8 @@ public:
     void updateProgress(const QString &transferId, quint64 done, quint64 total = 0);
     void setState(const QString &transferId, State state, const QString &localPath = {});
     void removeFinished();
+    void markTemporary(const QString &transferId, quint64 room);
+    QStringList takeTemporary(quint64 room);
     QVariantMap latest() const;
 Q_SIGNALS:
     void latestChanged();
@@ -46,6 +48,7 @@ private:
         QString transferId;
         QString name;
         QString localPath;
+        quint64 temporaryRoom = 0;
         quint64 done = 0;
         quint64 total = 0;
         bool    upload = true;

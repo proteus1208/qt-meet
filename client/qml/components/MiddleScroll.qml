@@ -3,13 +3,13 @@ import QtQuick.Controls
 import "../theme"
 
 MouseArea {
-    id:mouse
+    id:autoScroll
     required property Flickable view
     parent:view
     anchors.fill:parent
-    z:15
+    z:scrolling ? 1000 : 15
     preventStealing:true
-    acceptedButtons:latched ? Qt.AllButtons : Qt.MiddleButton
+    acceptedButtons:Qt.MiddleButton
     hoverEnabled:latched
     property bool latched:false
     property bool holding:false
@@ -21,7 +21,7 @@ MouseArea {
     readonly property bool scrolling:latched || holding
     cursorShape:scrolling ? Qt.SizeVerCursor : Qt.ArrowCursor
     onPressed:event=>{
-        if (latched) { stop(); return }
+        if (scrolling) { stop(); event.accepted=true; return }
         view.cancelFlick()
         started()
         centerX=event.x; centerY=event.y
@@ -32,23 +32,34 @@ MouseArea {
         if (holding && !moved && Math.abs(event.y-centerY)<6) latched=true
         holding=false
     }
-    function stop(){ latched=false; holding=false }
+    function stop(){ latched=false; holding=false; view.cancelFlick() }
     onVisibleChanged:if (!visible) stop()
     onCanceled:stop()
     onExited:if (latched) stop()
-    Shortcut { sequence:"Escape"; enabled:mouse.scrolling; onActivated:mouse.stop() }
+    // A selectable message or an overlay can take the left press before
+    // the flickable sees it. Consume the stop click above the view instead.
+    MouseArea {
+        parent: autoScroll.view.Window.window?.contentItem ?? null
+        anchors.fill: parent
+        z: 10000
+        enabled: autoScroll.latched || pressed
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        preventStealing: true
+        onPressed: event => autoScroll.stop()
+    }
+    Shortcut { sequence:"Escape"; enabled:autoScroll.scrolling; onActivated:autoScroll.stop() }
     Timer {
-        interval:16; repeat:true; running:mouse.scrolling && mouse.visible
+        interval:16; repeat:true; running:autoScroll.scrolling && autoScroll.visible
         onTriggered:{
-            const v=mouse.view, diff=mouse.mouseY-mouse.centerY
+            const v=autoScroll.view, diff=autoScroll.mouseY-autoScroll.centerY
             if(Math.abs(diff)<=6) return
             const step=Math.sign(diff)*Math.min(55,Math.pow((Math.abs(diff)-6)/13,1.3))
             v.contentY=Math.max(v.originY-v.topMargin,Math.min(v.originY+v.contentHeight-v.height+v.bottomMargin,v.contentY+step))
         }
     }
     Rectangle {
-        visible:mouse.scrolling; x:mouse.centerX-14; y:mouse.centerY-14
-        width:28; height:28; radius:14; color:mouse.theme.surface; border.color:mouse.theme.accent
-        Glyph { anchors.centerIn:parent; name:"transfer"; size:16; color:mouse.theme.accent }
+        visible:autoScroll.scrolling; x:autoScroll.centerX-14; y:autoScroll.centerY-14
+        width:28; height:28; radius:14; color:autoScroll.theme.surface; border.color:autoScroll.theme.accent
+        Glyph { anchors.centerIn:parent; name:"transfer"; size:16; color:autoScroll.theme.accent }
     }
 }

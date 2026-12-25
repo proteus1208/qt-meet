@@ -34,7 +34,6 @@ AppDialog {
             if (sent) { panel.close(); return }
             free.text=String(data.storageFree/1e9)
             premium.text=String(data.storagePremium/1e9)
-            days.text=String(data.meetingDays)
             grace.text=String(data.graceHours)
             automatic.checked=!!data.cleanupAuto
         }
@@ -48,6 +47,7 @@ AppDialog {
         spacing:14
         Label { text:qsTr("Storage limits"); font.pixelSize:22; font.bold:true }
         ScrollView {
+            ScrollBar.vertical: ChatScrollBar {}
             id:scroll
             Layout.fillWidth:true; Layout.fillHeight:true; clip:true
             contentWidth:availableWidth
@@ -69,14 +69,12 @@ AppDialog {
                 Toggle { id:automatic; text:qsTr("Automatic cleanup every 15 minutes") }
                 GridLayout {
                     columns:2; rowSpacing:8; Layout.fillWidth:true
-                    Label { text:qsTr("Keep meeting files after end (days)"); Layout.fillWidth:true }
-                    Field { id:days; Layout.preferredWidth:130; validator:IntValidator { bottom:1; top:36500 } }
                     Label { text:qsTr("Unused uploads and partial files (hours)") }
                     Field { id:grace; Layout.preferredWidth:130; validator:IntValidator { bottom:1; top:87600 } }
                 }
                 Label {
                     Layout.fillWidth:true; wrapMode:Text.Wrap; color:panel.theme.textMuted
-                    text:qsTr("Manual cleanup follows these periods. Upload limits always apply. Network resets leave storage unchanged.")
+                    text:qsTr("Meeting chat and unshared files are erased when the last participant leaves. Upload limits always apply. Network resets leave storage unchanged.")
                 }
             }
         }
@@ -87,11 +85,11 @@ AppDialog {
             ActionButton {
                 objectName:"saveStorage"; text:qsTr("Save limits"); kind:"primary"
                 enabled:!panel.loading && !panel.saving && free.acceptableInput && premium.acceptableInput &&
-                        free.bytes>0 && premium.bytes>0 && days.acceptableInput && grace.acceptableInput
+                        free.bytes>0 && premium.bytes>0 && grace.acceptableInput
                 onClicked: {
                     panel.saving=true
                     Admin.manageAccount(0,{op:"STORAGE",storageFree:String(free.bytes),storagePremium:String(premium.bytes),
-                                        meetingDays:days.text,graceHours:grace.text,cleanupAuto:automatic.checked?1:0})
+                                        graceHours:grace.text,cleanupAuto:automatic.checked?1:0})
                 }
             }
         }

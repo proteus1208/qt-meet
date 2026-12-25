@@ -1,4 +1,5 @@
 #include "SessionController.h"
+#include <QRegularExpression>
 #include "common/ChatSpaceModel.h"
 
 #include <QFutureWatcher>
@@ -310,6 +311,18 @@ void SessionController::logout()
     m_network->post(env);
     clearSession();
     m_network->disconnectFromServer();
+}
+
+QUrl SessionController::noticeUrl(const QString &asset) const
+{
+    static const QRegularExpression valid("^[a-f0-9-]{36}[.](png|bin)$");
+    if (!m_loggedIn || !valid.match(asset).hasMatch()) return {};
+    QUrl url(m_httpBaseUrl);
+    url.setPath("/notices/"+asset);
+    QUrlQuery query;
+    query.addQueryItem("t",m_token);
+    url.setQuery(query);
+    return url;
 }
 
 QUrl SessionController::collectibleUrl(const QString &asset) const

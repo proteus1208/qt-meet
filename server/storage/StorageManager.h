@@ -95,6 +95,9 @@ public:
     QFuture<bool>                         saveMeeting(const MeetingRecord &meeting);
     QFuture<std::optional<MeetingRecord>> meetingByCode(const QString &code);
     QFuture<std::optional<MeetingRecord>> meetingById(const QString &meetingId);
+    QFuture<bool> leaveMeetingChat(ConversationId conversation,UserId user);
+    void setMeetingScope(quint16 port) { m_meetingScope = int(port)+1; }
+    QFuture<bool> clearTemporaryMeetings();
     QFuture<bool>                         closeMeeting(const QString &meetingId);
 
 private:
@@ -110,6 +113,7 @@ private:
     DatabaseSettings m_database;
     QString m_databasePath;
     QString m_connectionName;
+    int m_meetingScope = 1; // Zero belongs to historical meetings from before schema 20.
     QThread m_thread;
     QObject *m_worker = nullptr;     // lives in m_thread; jobs are queued to it
 };

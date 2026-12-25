@@ -42,11 +42,39 @@ Item {
                 clip: true
                 reuseItems: true
                 spacing: 3
-                model: Explorer.folderTree
+                model: ListModel { id: treeNodes }
+                // Changing a QVariantList model resets ListView to row zero.
+                // Update just the changed branches and preserve the visual offset.
+                function syncTree() {
+                    const offset = contentY-originY
+                    const rows = Explorer.folderTree
+                    let common=0
+                    while (common<rows.length && common<treeNodes.count &&
+                           treeNodes.get(common).path===rows[common].path) {
+                        const old=treeNodes.get(common), next=rows[common]
+                        if (old.expandable!==next.expandable || old.expanded!==next.expanded)
+                            treeNodes.set(common,next)
+                        ++common
+                    }
+                    let tail=0
+                    while (tail+common<rows.length && tail+common<treeNodes.count) {
+                        const old=treeNodes.get(treeNodes.count-1-tail), next=rows[rows.length-1-tail]
+                        if (old.path!==next.path || old.expanded!==next.expanded || old.expandable!==next.expandable) break
+                        ++tail
+                    }
+                    if (treeNodes.count>common+tail) treeNodes.remove(common,treeNodes.count-common-tail)
+                    for (let i=common;i<rows.length-tail;++i) treeNodes.insert(i,rows[i])
+                    forceLayout()
+                    contentY=originY+Math.max(0,Math.min(offset,contentHeight-height))
+                }
+                Component.onCompleted: syncTree()
+                Connections { target: Explorer; function onTreeChanged() { folderTreeView.syncTree() } }
                 ScrollBar.vertical: ChatScrollBar {}
                 delegate: ItemDelegate {
                     id: branch
-                    required property var modelData
+                    required property var model
+                    readonly property var modelData: model
+                    objectName: 'branch-'+model.path
                     width: ListView.view.width
                     height: 43
                     topPadding:0; bottomPadding:0
@@ -90,7 +118,7 @@ Item {
                             Layout.alignment:Qt.AlignVCenter
                         }
                     }
-                    onClicked: Explorer.openPath(modelData.path)
+                    onClicked: Explorer.selectFolder(modelData.path)
                 }
             }
         }

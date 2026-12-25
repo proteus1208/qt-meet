@@ -4,11 +4,11 @@ The Qt 6.11.1 kit and the packaged native libraries require 64-bit Windows. The 
 
 See the [Windows compatibility review](WindowsCompatibility.md) for the binary dependencies, hardware constraints and options for older PCs.
 
-## Upgrade or reinstall 1.0.18
+## Upgrade or reinstall 1.0.19
 
 1. Stop the server, exit both apps including their tray icons and take a restorable backup. Preserve the active `server.ini`, the entire configured data directory, any external TLS key and certificate, and files referenced by live channels. The normal profile is `%APPDATA%\QtMeet\QtMeetServer` with a `data` subfolder. Check for a custom `--config` path and `dataDir`. For PostgreSQL, take a database backup separately with the database administrator's usual tools. Keep the backup outside the installation and data folders.
 2. Install the server first. A verified earlier combined installation upgrades in place. Keep every previously installed component selected. Setup blocks duplicate copies, downgrades and changing the directory during an upgrade. If you already uninstalled the app, reinstall under the original Windows account and check its settings before starting the service. An older standalone installation must be removed separately after backup.
-3. Confirm the original database and data directory. If the data itself was deleted, restore the matching database, attachments and configuration first. An empty database creates a blank installation. Changing SQLite to PostgreSQL selects another database and does not transfer existing records.
+3. Confirm the original database and data directory. Version 1.0.19 uses schema 18. See [the storage guide](Storage.md) before upgrading a server with existing uploads. If the data itself was deleted, restore the matching database, attachments and configuration first. An empty database creates a blank installation. Changing SQLite to PostgreSQL selects another database and does not transfer existing records.
 4. Start the service to apply pending migrations before it opens network listeners. To do this separately while stopped, use **Settings → Database settings → Set up or migrate** and check the reported version. Save any intended connection changes. Schema 14 adds a gift-sender index. A system upgrading from before version 13 also clears the legacy role label `Member` on ordinary accounts, including explicitly assigned labels with that exact text.
 5. Verify that a known account, older messages, a file and channel settings are available. Update the clients before using separate presentation cards. Make a test call with both cameras active, share a window, turn the camera off and back on, then stop sharing. The screen should stay visible throughout the camera changes.
 
@@ -18,7 +18,11 @@ For an existing, older SQLite file, the server first writes a consistent databas
 
 For the next schema change, append a numbered, named step to `migrations(bool pg)` in [StorageManager.cpp](../server/storage/StorageManager.cpp). Keep the earlier statements and version numbers unchanged. Use transactional SQL on both engines and include any dialect-specific work in that step. The runner reads SQLite `PRAGMA user_version` or PostgreSQL `qtmeet.schema_version` and records each newly applied step in `schema_migrations`. Databases from older releases retain their version baseline without invented historical timestamps. Exercise fresh creation, an older version with real rows, a forced failure, retry, a second startup and refusal of a newer version. See `AdminTests::upgradeSafety` in [the server tests](../tests/tst_admin.cpp).
 
-### Verification for this release
+### Release checks for 1.0.19
+
+Both staged apps opened with isolated profiles using the Qt offscreen platform. The server also started on loopback and created a fresh schema 18 SQLite database. Both executables contain the project's offline emoji bundle and the crown frame. The build checked the PostgreSQL payload, 121 client binaries and 124 server binaries. The combined setup passed the SHA-256 check. Installation, in-place upgrade and uninstall still need testing on a disposable Windows system.
+
+### Previous migration checks for 1.0.18
 
 The packaged 1.0.17 server created a temporary schema 13 SQLite profile. Starting the 1.0.18 server against that profile twice produced one backup, applied step 14 once, preserved the test message, role, blob, settings and certificate identity, and passed SQLite integrity and foreign key checks. A separate test forced a late SQL failure and checked rollback. A disposable PostgreSQL 17 cluster passed fresh creation and an upgrade from a simulated schema 13 with an existing user. The setup compiler and binary checks ran locally. Test the installation wizard and uninstall sequence on a disposable Windows machine before a fleet rollout.
 
@@ -110,12 +114,12 @@ The client keeps pending text, reply IDs and completed attachment references in 
 
 Right-click a message to see six quick reactions. Scroll over the strip for more, or use the chevron to expand the picker in place. Scroll horizontally through the category and face shortcuts with the wheel. Click the magnifier or type to search, then press Enter to send the first result. Selecting your current reaction again removes it. Recent choices stay in the current chat window until you sign out. All symbols and search terms come from the bundled offline catalog.
 
-## Publish 1.0.18 on the development PC
+## Publish 1.0.19 on the development PC
 
 From the folder containing `QtMeet.pro`, run the following in PowerShell. This uses the Qt kit at `D:\Background\Qt` and builds both applications before packaging them. Change the version for the next release.
 
 ```powershell
-.\packaging\Publish.ps1 -Version 1.0.18 -Jobs 6
+.\packaging\Publish.ps1 -Version 1.0.19 -Jobs 6
 Get-Content .\build\publish\SHA256SUMS.txt
 ```
 
@@ -126,21 +130,21 @@ For a quick check without installing, launch `build/release/stage/Server/QtMeetS
 Open PowerShell in the project root. Use the paths to your own Qt kit and compiler.
 
 ```powershell
-.\packaging\Publish.ps1 -QtRoot C:\Qt\6.11.1\mingw_64 -MinGW C:\Qt\Tools\mingw1310_64 -Version 1.0.18 -Jobs 6
+.\packaging\Publish.ps1 -QtRoot C:\Qt\6.11.1\mingw_64 -MinGW C:\Qt\Tools\mingw1310_64 -Version 1.0.19 -Jobs 6
 ```
 
-With the original D drive kit, running `.\packaging\Publish.ps1` uses the local defaults. Use a short project path without spaces. Use a fresh build directory if changing Qt kits. The script runs qmake and MinGW in production mode, checks the PostgreSQL payload hash, deploys the Qt and native runtimes separately for each application, compiles the installers and prints SHA-256 hashes.
+With the original D drive kit, running `.\packaging\Publish.ps1` uses the local defaults. Use a short project path without spaces. Use a fresh build directory if changing Qt kits. The script runs qmake and MinGW in production mode, checks the PostgreSQL payload hash, deploys the Qt and native runtimes separately for each application, compiles the combined setup and writes its SHA-256 checksum to `build/publish/SHA256SUMS.txt`.
 
 | Output | Purpose |
 | --- | --- |
-| `build/publish/QtMeet-Setup-1.0.18.exe` | Offline installation of Client, Server or both, including optional PostgreSQL |
+| `build/publish/QtMeet-Setup-1.0.19.exe` | Offline installation of Client, Server or both, including optional PostgreSQL |
 | `build/release/stage/Client` and `Server` | Self-contained application folders for pre-installation tests |
 
 Use `-StageOnly` to skip the installer compiler or `-SkipBuild` to redeploy an existing production build. Each run archives previous deployment folders under `build/release/previous-*`. Those folders can be removed after verification. Keep test databases, development certificates and sign-in data outside staging. The setup files are unsigned. Before external distribution, review the included dependency notices, sign the executables and installers with your organization's code-signing certificate, and test installation on a clean Windows machine.
 
 ## Setup behavior
 
-The single offline wizard requires administrator privileges. Select **Client only**, **Server only** or **Client and server**, a location and optional desktop shortcuts. Setup installs the apps in separate subfolders. It checks for the combined package and for previous standalone copies of the selected apps. Follow the [upgrade steps](#upgrade-or-reinstall-1018) for an existing installation.
+The single offline wizard requires administrator privileges. Select **Client only**, **Server only** or **Client and server**, a location and optional desktop shortcuts. Setup installs the apps in separate subfolders. It checks for the combined package and for previous standalone copies of the selected apps. Follow the [upgrade steps](#upgrade-or-reinstall-1019) for an existing installation.
 
 - The client enables **Start with Windows** in Settings for the current account.
 - The server uses SQLite by default. PostgreSQL is optional and initially unchecked. Setup checks the PostgreSQL registry keys, installed services and listeners on TCP 5432. Detection or an inconclusive check disables the optional install. Setup checks again before starting the included PostgreSQL wizard. The database wizard has its own location and password prompts.
@@ -173,7 +177,7 @@ Keep `packaging/`, `config/`, `docs/`, `.gitattributes` and the complete `vendor
 ```powershell
 git status --short
 git ls-files --others --ignored --exclude-standard vendor/win64
-git check-ignore build/publish/QtMeet-Setup-1.0.18.exe data/channels.json accounts/example/index.sqlite
+git check-ignore build/publish/QtMeet-Setup-1.0.19.exe data/channels.json accounts/example/index.sqlite
 ```
 
 The vendor check should print nothing. The last command should print all three paths. Retrieve the installers and checksum manifest from `build/publish/` separately from the source checkout.

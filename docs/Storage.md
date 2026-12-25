@@ -50,8 +50,8 @@ The default schedule checks once shortly after server start and every 15 minutes
 
 | Situation | Default behavior |
 | --- | --- |
-| Last participant leaves | Meeting attachments remain for seven days. The server rejects new posts and unfinished uploads to the closed meeting. After expiry the meeting messages keep a dated file notice. |
-| A file is also used outside the expired meeting | Only the expired meeting attachment is detached. Other messages still referencing the file keep it. |
+| Last participant leaves a new meeting | The room closes immediately. Its chat, reactions, read markers, audit records and meeting-only files are removed. The server rejects late uploads. This runs even with scheduled cleanup disabled. |
+| A meeting file also appears in another conversation | The other conversation keeps its attachment. Files already saved by users and recordings on their devices remain available. |
 | A message is deleted or both parties clear a direct chat | The last unused attachment enters a 24-hour grace period. Clearing one side leaves the other person's access intact. |
 | An upload completes but no message uses it | Its file record is eligible after 24 hours. |
 | Transfer cancelled or disconnected | Temporary files normally disappear immediately. A later server process can remove stale partial uploads after the grace period. |
@@ -62,9 +62,15 @@ The Storage page groups attachment bytes by media type. Each distinct content ha
 
 ## Upgrade and administration
 
+Schema 20 makes new meeting chats temporary. After a crash the server removes abandoned temporary rooms when it starts on the same TCP port. Previously stored meeting history keeps its old retention policy. Meeting chats stay out of the client's regular chat history and searches. Each meeting panel uses a temporary cache for image thumbnails, video posters and voice notes. Closing the meeting window removes this cache, clears its transfer list entries and cancels any incomplete transfers for that meeting.
+
+The **Notice board** page lets administrators publish and revise notices. The previous header announcement becomes a notice on upgrade. Back up the database with the notice assets in `blobs/notices`. Deleting a notice removes its attachments. Client access requires a signed-in session.
+
+**Statistics** shows requests, peak active chat users and unexpected exits. The server keeps hourly aggregates and caches each chart for an hour. Older installations may have already discarded records beyond their previous 31-day window.
+
 Schema 15 migrates SQLite and PostgreSQL. An existing 5 GB network setting changes to 10 GB, including an explicitly chosen value of exactly 5 GB. Other configured values are preserved. Existing closed meetings and unlinked uploads receive a fresh retention window at migration. Open chats keep their attachments. Existing over-limit accounts are trimmed on their next accepted upload.
 
-Follow the [backup procedure](Publishing.md#upgrade-or-reinstall-1018) before updating the server. Deploy the matching client to receive live removal notices. Keep the database, data directory and blob store together. Use a dedicated data directory per database. The server checks references in the active database only. It does not scan arbitrary untracked files for deletion. Audit history keeps text and filenames. Restore the matching database and files from a backup if the contents are needed later.
+Follow the [backup procedure](Publishing.md#upgrade-or-reinstall-1018) before updating the server. Deploy the matching client to receive live removal notices. Keep the database, data directory and blob store together. Use a dedicated data directory per database. The server checks references in the active database only. It does not scan arbitrary untracked files for deletion. Audit history for permanent chats keeps text and filenames. Restore the matching database and files from a backup if the contents are needed later.
 
 ## Returning to the free plan
 

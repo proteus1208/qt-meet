@@ -17,8 +17,8 @@ Page {
     readonly property real railWidth: width<740 ? 76 : Math.min(width-580,menuSize || (width<1100 ? 76 : 184))
     readonly property bool compact: railWidth < 150
     readonly property var sections: [qsTr("Chats"), qsTr("People"), qsTr("Meetings"),
-                                     qsTr("Files"), qsTr("Live channels"), qsTr("Transfers"),qsTr("Wallet")]
-    readonly property var icons: ["chat", "people", "video", "folder", "live", "transfer","gift"]
+                                     qsTr("Files"), qsTr("Live channels"), qsTr("Transfers"),qsTr("Wallet"),qsTr("Notices")]
+    readonly property var icons: ["chat", "people", "video", "folder", "live", "transfer","gift","announce"]
     background: Rectangle { color: page.theme.bg }
     readonly property bool chatFocused: visible && currentNav < 2 && !!Window.window &&
         Window.window.active && Window.window.visible && Window.window.visibility !== Window.Minimized
@@ -33,6 +33,10 @@ Page {
         source: "qrc:/sounds/msg_incoming.mp3"
     }
 
+    function showNotice(id) {
+        navigate(7)
+        board.select(id)
+    }
     function navigate(index) {
         currentNav = index
         if (index < 2 && chats.narrow) chats.showDirectory = true
@@ -53,6 +57,12 @@ Page {
         id: cards
         host: page.Window.window
         onOpenChat: (room, peer, title) => {
+            for (const win of page.windows) {
+                if (room && win?.kind==="MeetingView" && win.conversation?.activeConversationId===room) {
+                    win.openMeetingChat()
+                    return
+                }
+            }
             Shell.showWindow()
             if (!room && !peer) return
             page.navigate(0)
@@ -67,7 +77,13 @@ Page {
         const win = floating.createObject(page,values)
         if (!win) return
         windows = windows.concat([win])
-        win.closing.connect(() => { page.windows = page.windows.filter(w => w && w !== win) })
+        const temporaryRoom=win.kind==="MeetingView" ? win.sessionCall.meetingConversationId : 0
+        win.closing.connect(() => {
+            if (temporaryRoom) {
+                for (const card of cards.cards.slice()) if (card.room===temporaryRoom) card.dismiss(true)
+            }
+            page.windows = page.windows.filter(w => w && w !== win)
+        })
     }
     Connections {
         target: Call
@@ -142,20 +158,38 @@ Page {
                     compact: page.compact
                 }
                 Repeater {
-                    model: page.sections
+                    // Contacts are a tab within Chats. Keep the existing page IDs
+                    // for links from notifications and other windows.
+                    model: [0,2,3,4,5,6,7]
                     ActionButton {
-                        required property string modelData
-                        required property int index
-                        objectName: "nav" + index
+                        id: navButton
+                        required property int modelData
+                        objectName: "nav" + modelData
                         Layout.fillWidth: true
                         Layout.preferredHeight: page.height < 660 ? 37 : 43
                         alignLeft: !page.compact
-                        kind: page.currentNav === index ? "selected" : "quiet"
-                        glyph: page.icons[index]
+                        kind: (page.currentNav === modelData || (modelData === 0 && page.currentNav === 1)) ? "selected" : "quiet"
+                        glyph: page.icons[modelData]
                         iconSize: 21
-                        text: page.compact ? "" : modelData
-                        hint: page.compact ? modelData : ""
-                        onClicked: page.navigate(index)
+                        text: page.compact ? "" : page.sections[modelData]
+                        hint: page.compact ? page.sections[modelData] : ""
+                        onClicked: page.navigate(modelData)
+                        Rectangle {
+                            objectName: navButton.modelData===0 ? "chatsUnread" : ""
+                            readonly property int total: navButton.modelData===0 ? Chat.conversations.totalUnread : 0
+                            visible: total>0
+                            anchors.right: parent.right; anchors.rightMargin: page.compact ? 0 : 10
+                            y: page.compact ? 0 : (parent.height-height)/2
+                            width: Math.max(height,unreadText.implicitWidth+10)
+                            height: page.compact ? 17 : 20
+                            radius: height/2
+                            color: "#397bd7"
+                            Label {
+                                id: unreadText; anchors.centerIn: parent; color: "white"
+                                font.pixelSize: 11; font.weight: Font.DemiBold
+                                text: parent.total>99 ? "99+" : parent.total
+                            }
+                        }
                     }
                 }
                 Item { Layout.fillHeight: true }
@@ -212,6 +246,7 @@ Page {
                                 anchors.left:myName.right; anchors.leftMargin:4; anchors.verticalCenter:parent.verticalCenter
                                 Image {
                                     id:myEmoji; anchors.fill:parent
+                                    sourceSize: Qt.size(18, 18)
                                     source:Emoji.source(parent.parent.badge,Session.account.emoji)
                                 }
                                 Label { visible:!myEmoji.source.toString(); anchors.centerIn:parent; text:"✦"; color:page.theme.accent }
@@ -265,6 +300,14 @@ Page {
                 anchors.fill: parent; anchors.margins: 20
                 onAdminRequested: { page.navigate(0); Chat.openConversationWith(Session.account.adminId,"Admin"); chats.showThread() }
             } }
+            Item {
+                NoticeBoard {
+                    id: board
+                    anchors.fill:parent; anchors.margins:20
+                    provider:Session; notices:Session.account.notices || []
+                    onDownload: entry => Chat.downloadNotice(entry.asset,entry.name)
+                }
+            }
             }
         }
     }
@@ -308,6 +351,7 @@ Page {
         }
         background: PanelSurface { color: page.theme.surface; radius: 18; border.color: page.theme.border }
         contentItem: ScrollView {
+            ScrollBar.vertical: ChatScrollBar {}
             id: settingsScroll
             contentWidth: availableWidth
             clip:true
@@ -318,7 +362,12 @@ Page {
             Label { text: qsTr("Settings"); font.pixelSize: 23; font.weight: Font.DemiBold }
             RowLayout {
                 spacing:12
-                Avatar { name: Session.displayName; userId:Session.userId; seed: Session.userId; size:52 }
+                Avatar {
+                    name: Session.displayName; userId:Session.userId; seed: Session.userId; size:52
+                    Layout.leftMargin: framed ? 4 : 0
+                    Layout.topMargin: frameTop
+                    Layout.bottomMargin: frameBottom
+                }
                 ActionButton { text:qsTr("Change photo"); enabled:!Session.accountBusy; onClicked:avatarPicker.open() }
                 ActionButton {
                     text:qsTr("Remove"); kind:"quiet"

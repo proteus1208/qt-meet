@@ -1,11 +1,14 @@
 <RCC>
     <qresource prefix="/">
         <file>qml/theme/AppIcon.svg</file>
+        <file alias="qml/theme/PremiumFrame.png">../client/qml/theme/PremiumFrame.png</file>
         <file>reactions.txt</file>
         <file>qml/AdminMain.qml</file>
         <file>qml/ActivityDialog.qml</file>
         <file>qml/Automations.qml</file>
         <file>qml/AuditPage.qml</file>
+        <file alias="qml/components/NoticeBoard.qml">../client/qml/components/NoticeBoard.qml</file>
+        <file>qml/NoticeEditor.qml</file>
         <file>qml/PlansPage.qml</file>
         <file>qml/AllowanceDialog.qml</file>
         <file>qml/NetworkUsagePage.qml</file>
@@ -19,7 +22,6 @@
         <file>qml/AdminChat.qml</file>
         <file alias="qml/components/Emoji.js">../client/qml/components/Emoji.js</file>
         <file alias="qml/components/EmojiData.js">../client/qml/components/EmojiData.js</file>
-        <file alias="emoji/google32.png">../client/emoji/google32.png</file>
         <file alias="emoji/LICENSE.txt">../client/emoji/LICENSE.txt</file>
         <file alias="qml/components/EmojiPicker.qml">../client/qml/components/EmojiPicker.qml</file>
         <file alias="qml/components/Completions.qml">../client/qml/components/Completions.qml</file>
@@ -54,5 +56,6 @@
         <file alias="qml/components/AppDialog.qml">../client/qml/components/AppDialog.qml</file>
         <file alias="qml/components/EditMenu.qml">../client/qml/components/EditMenu.qml</file>
         <file alias="qml/components/MiddleScroll.qml">../client/qml/components/MiddleScroll.qml</file>
+        <file alias="qml/components/EmojiPreview.qml">../client/qml/components/EmojiPreview.qml</file>
     </qresource>
 </RCC>

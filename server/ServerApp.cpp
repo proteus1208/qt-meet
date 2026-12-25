@@ -119,6 +119,12 @@ bool ServerApp::start()
         Q_EMIT errorOccurred(msg);
     }
 
+    // Only after binding the service port: another instance may own the data directory.
+    if (!m_storage->clearTemporaryMeetings().result()) {
+        Q_EMIT errorOccurred(tr("Could not clear interrupted meeting rooms."));
+        stop();
+        return false;
+    }
     m_channels->startConfigured();
     m_running = true;
     Q_EMIT runningChanged();
@@ -137,6 +143,7 @@ void ServerApp::stop()
 
     m_channels = std::make_unique<ChannelService>(nullptr, nullptr, m_settings.dataDir + "/channels.json");
     m_channels->setDefaultBitrateKbps(m_settings.defaultChannelBitrateKbps);
+    if (m_running && m_storage) m_storage->clearTemporaryMeetings().waitForFinished();
     m_meetings.reset();
     m_folders.reset();
     m_files.reset();
@@ -157,9 +164,9 @@ void ServerApp::stop()
     }
 }
 
-QVariantMap ServerApp::activity(int days)
+void ServerApp::flushActivity()
 {
-    return m_activity->report(days);
+    m_activity->flush();
 }
 
 bool ServerApp::isRunning() const
@@ -363,6 +370,7 @@ void ServerApp::buildComponents()
 {
     m_storage = std::make_unique<StorageManager>(databasePath());
     m_storage->setDatabase(m_settings.database);
+    m_storage->setMeetingScope(m_settings.tcpPort);
     m_sessions = std::make_unique<SessionRegistry>();
     auto *storage=m_storage.get();
     connect(storage,&StorageManager::accountChanged,this,[this,storage](quint64 user) {
@@ -445,6 +453,19 @@ void ServerApp::buildComponents()
     m_channels->setDefaultBitrateKbps(m_settings.defaultChannelBitrateKbps);
 
     connect(m_sessions.get(),&SessionRegistry::chatActivityChanged,m_users.get(),&UserService::publishPresence);
+    // Only keep user IDs in memory. Historical buckets store the peak count.
+    const auto foreground=std::make_shared<QSet<UserId>>();
+    connect(m_sessions.get(),&SessionRegistry::chatActivityChanged,m_sessions.get(),[this,foreground](UserId id) {
+        if (m_sessions->chatActive(id)) foreground->insert(id);
+        else foreground->remove(id);
+        m_activity->observeActive(foreground->size());
+    });
+    connect(m_sessions.get(),&SessionRegistry::userOffline,m_sessions.get(),[foreground](UserId id) {
+        foreground->remove(id);
+    });
+    connect(expiry,&QTimer::timeout,m_sessions.get(),[this,foreground] {
+        m_activity->observeActive(foreground->size());
+    });
     m_dispatcher->registerHandler(proto::Envelope::kPresenceEvt,m_users.get());
     connect(m_sessions.get(), &SessionRegistry::userOffline, m_meetings.get(),
             &MeetingService::onUserOffline);

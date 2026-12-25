@@ -44,7 +44,9 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
     , m_transfers(transfers)
 {
     connect(m_files->store(), &LocalStore::indexChanged, this, &ChatController::sharedChanged);
-    connect(m_files->store(), &LocalStore::previewReady, this, &ChatController::previewReady);
+    connect(m_files->store(), &LocalStore::previewReady, this, [this](const QString &key,const QUrl &url) {
+        if (!m_meetings.contains(m_activeConversation)) Q_EMIT previewReady(key,url);
+    });
     connect(this, &ChatController::activeConversationChanged, this, &ChatController::unreadChanged);
     connect(this, &ChatController::activeConversationChanged, this, &ChatController::sharedChanged);
     m_typingTimeout = new QTimer(this);
@@ -84,7 +86,7 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
             // instead leaves the original id queued for the next authenticated session.
             item.sequence=0;
             item.failure=reason.isEmpty()?tr("Message rejected"):reason;
-            m_files->store()->saveOutgoing(item);
+            if (!m_meetings.contains(item.send.conversation_id())) m_files->store()->saveOutgoing(item);
             Q_EMIT outboxChanged();
             Q_EMIT errorOccurred(tr("Message not sent. %1").arg(reason));
             break;
@@ -173,6 +175,8 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
                    ConversationId conversation, UserId peer) {
                 if (m_primary || !m_session->loggedIn())
                     return;
+                // A file response may already be on the wire when the panel closes.
+                if (m_meetings.contains(conversation) && m_meetings.value(conversation).isNull()) return;
                 const auto destination = space(conversation);
                 if (!destination.isEmpty() && !destination.value("writable").toBool()) {
                     Q_EMIT errorOccurred(tr("You no longer have permission to post here."));
@@ -371,19 +375,30 @@ void ChatController::discardDraft(const QUrl &url) { m_files->store()->discard(u
 
 QUrl ChatController::attachmentUrl(const QString &id) const { return m_files->attachmentUrl(id); }
 
+LocalStore *ChatController::previewStore()
+{
+    if (!m_meetings.contains(m_activeConversation)) return m_files->store();
+    if (!m_roomPreviews) {
+        m_roomPreviews=new LocalStore(this);
+        m_roomPreviews->openTemporaryPreviews();
+        connect(m_roomPreviews,&LocalStore::previewReady,this,&ChatController::previewReady);
+    }
+    return m_roomPreviews;
+}
+
 QUrl ChatController::voiceNote(const QString &id)
 {
-    return m_files->store()->voiceNote(id,attachmentUrl(id));
+    return previewStore()->voiceNote(id,attachmentUrl(id));
 }
 
 QUrl ChatController::videoPoster(const QString &id)
 {
-    return m_files->store()->videoPoster(id,attachmentUrl(id));
+    return previewStore()->videoPoster(id,attachmentUrl(id));
 }
 
 QUrl ChatController::preview(const QString &id)
 {
-    return m_files->store()->preview(id, attachmentUrl(id));
+    return previewStore()->preview(id, attachmentUrl(id));
 }
 
 QVariantList ChatController::shared(const QString &kind, int limit) const
@@ -799,18 +814,39 @@ void ChatController::openConversation(qint64 conversationId, const QString &titl
         return;
     }
     m_meetings[conversationId] = name;
-    if (m_primary) m_primary->m_meetings[conversationId] = name;
+    if (m_primary && m_primary->m_meetings.value(conversationId).isNull()) {
+        m_primary->m_meetings[conversationId] = name;
+        connect(this,&QObject::destroyed,m_primary,[owner=m_primary,conversationId] {
+            if (!owner->m_meetings.contains(conversationId)) return;
+            // Keep only the closed ID until logout. Ignore delayed events without
+            // retaining a title, messages or attachments. A rejoin restores the title.
+            owner->m_meetings[conversationId]=QString();
+            owner->releaseMeetingTransfers(conversationId);
+            const auto removed=owner->m_outgoing.removeIf([conversationId](const auto &item) {
+                return item.send.conversation_id()==ConversationId(conversationId);
+            });
+            // The dying panel is still connected to this signal until QObject finishes teardown.
+            if (removed) QMetaObject::invokeMethod(owner,&ChatController::outboxChanged,Qt::QueuedConnection);
+        });
+    }
     openHistory(ConversationId(conversationId), name);
 }
 
 void ChatController::openHistory(ConversationId conversation, const QString &title,MessageId anchor)
 {
+    if (conversation!=m_activeConversation && m_meetings.contains(m_activeConversation))
+        releaseMeetingTransfers(m_activeConversation);
+    if (m_roomPreviews && conversation!=m_activeConversation) {
+        delete m_roomPreviews;
+        m_roomPreviews=nullptr;
+    }
     finishVoice(false);
     setTyping(false);
     ++m_mentionRequest;
     m_mentions.clear();
     Q_EMIT mentionsChanged();
     ++m_historyRequest;
+    m_loadingHistory=false;
     m_searchAnchor=anchor;
     m_hasNewer=bool(anchor);
     if (!anchor) m_matchTerm.clear();
@@ -918,7 +954,7 @@ void ChatController::receivePins(const proto::ChatHistoryRes &page,quint64 gener
         requestPins(generation,page.pins(page.pins_size()-1).id(),std::move(pins));
         return;
     }
-    if (pins.size()>1) {
+    if (pins.size()>1 && !m_meetings.contains(m_activeConversation)) {
         const auto order=m_files->store()->preferences("pins/"+QString::number(m_activeConversation)).value("order").toStringList();
         QHash<QString,int> ranks;
         for (int i=0;i<order.size();++i) ranks.insert(order[i],i);
@@ -937,7 +973,7 @@ void ChatController::moveMessagePin(int from,int to)
     pins.move(from,to);
     QStringList order;
     for (const auto &pin:pins) order.append(pin.toMap()["id"].toString());
-    if (!m_files->store()->savePreferences("pins/"+QString::number(m_activeConversation),{{"order",order}})) {
+    if (!m_meetings.contains(m_activeConversation) && !m_files->store()->savePreferences("pins/"+QString::number(m_activeConversation),{{"order",order}})) {
         Q_EMIT errorOccurred(tr("Could not save pinned message order."));
         return;
     }
@@ -1057,7 +1093,7 @@ void ChatController::enqueue(proto::ChatSend send)
     QueuedMessage item;
     item.send=std::move(send);
     item.created=QDateTime::currentMSecsSinceEpoch();
-    if (!m_files->store()->saveOutgoing(item))
+    if (!m_meetings.contains(item.send.conversation_id()) && !m_files->store()->saveOutgoing(item))
         Q_EMIT errorOccurred(tr("Cannot save the pending message locally. Keep this session open until it sends."));
     m_outgoing.append(item);
     Q_EMIT outboxChanged();
@@ -1125,7 +1161,7 @@ void ChatController::retryMessage(const QString &id)
         item.failure.clear();
         item.nextTry=0;
         item.attempts=0;
-        m_files->store()->saveOutgoing(item);
+        if (!m_meetings.contains(item.send.conversation_id())) m_files->store()->saveOutgoing(item);
         Q_EMIT owner->outboxChanged();
         owner->sendPending();
         break;
@@ -1166,7 +1202,8 @@ void ChatController::sendFile(const QUrl &localFile)
     if (path.isEmpty())
         return;
     returnToLatest();
-    m_files->upload(path, m_activeConversation, m_activePeer);
+    const auto transfer=m_files->upload(path, m_activeConversation, m_activePeer);
+    if (m_meetings.contains(m_activeConversation)) m_transfers->markTemporary(transfer,m_activeConversation);
 }
 
 void ChatController::loadMore()
@@ -1186,6 +1223,8 @@ void ChatController::loadNewer()
 
 void ChatController::requestHistory(MessageId before, MessageId after)
 {
+    if (m_loadingHistory && (before || after)) return;
+    m_loadingHistory=true;
     proto::Envelope env = EnvelopeFactory::request();
     auto *req = env.mutable_chat_history_req();
     req->set_conversation_id(m_activeConversation);
@@ -1193,7 +1232,7 @@ void ChatController::requestHistory(MessageId before, MessageId after)
     req->set_before_message_id(before);
     if (after) req->set_after_message_id(after);
     else if (!before && m_searchAnchor) req->set_around_message_id(m_searchAnchor);
-    req->set_limit(50);
+    req->set_limit(before || after ? 100 : 50);
 
     auto *watcher = new QFutureWatcher<proto::Envelope>(this);
     connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this,
@@ -1201,6 +1240,7 @@ void ChatController::requestHistory(MessageId before, MessageId after)
         watcher->deleteLater();
         if (request != m_historyRequest)
             return;
+        m_loadingHistory=false;
         try {
             const auto reply = watcher->result();
             if (!reply.has_chat_history_res()) {
@@ -1223,7 +1263,7 @@ void ChatController::requestHistory(MessageId before, MessageId after)
                 returnToLatest();
                 return;
             }
-            m_files->store()->index(messages);
+            if (!m_meetings.contains(m_activeConversation)) m_files->store()->index(messages);
             for (const auto &message:messages) {
                 if (message.from_user_id()!=m_session->userId() || message.client_msg_id().empty()) continue;
                 const auto &queue=m_primary ? m_primary->m_outgoing : m_outgoing;
@@ -1255,12 +1295,27 @@ void ChatController::requestHistory(MessageId before, MessageId after)
     watcher->setFuture(m_network->request(env));
 }
 
+void ChatController::releaseMeetingTransfers(ConversationId room)
+{
+    // Finished downloads belong to the user. Drop their rows and cancel only
+    // transfers still in flight for this meeting, leaving other sessions alone.
+    const auto ids=m_transfers->takeTemporary(room);
+    for (const auto &id:ids) m_files->cancel(id);
+}
+
+void ChatController::downloadNotice(const QString &asset,const QString &name)
+{
+    const auto url=m_session->noticeUrl(asset);
+    if (!url.isEmpty()) m_files->downloadUrl(url,name,{});
+}
+
 void ChatController::downloadAttachment(const QString &fileId, const QString &name)
 {
     if (fileId.isEmpty())
         return;
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    m_files->download(fileId, name, dir);
+    const auto transfer=m_files->download(fileId, name, dir);
+    if (m_meetings.contains(m_activeConversation)) m_transfers->markTemporary(transfer,m_activeConversation);
 }
 
 void ChatController::onEvent(const proto::Envelope &envelope)
@@ -1283,7 +1338,7 @@ void ChatController::onEvent(const proto::Envelope &envelope)
             deleted.set_conversation_id(a.conversation_id());
             deleted.set_deleted(a.kind()==A::DELETE_MESSAGE);
             if (!deleted.deleted()) deleted.set_text(a.replacement_text());
-            if (!m_primary) m_files->store()->index({deleted});
+            if (!m_primary && !m_meetings.contains(a.conversation_id())) m_files->store()->index({deleted});
             m_conversations->deleted(a.conversation_id(), a.message_id(), QString::fromStdString(deleted.text()));
             Q_EMIT searchInvalidated();
         }
@@ -1329,6 +1384,7 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
     const bool fromMe = from == me;
     if (fromMe) confirmed(message);
     const ConversationId conv = message.conversation_id();
+    if (m_meetings.contains(conv) && m_meetings.value(conv).isNull()) return;
 
     if (!message.from_display_name().empty())
         m_names[from] = QString::fromStdString(message.from_display_name());
@@ -1355,7 +1411,8 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
             m_conversations->markRead(conv);
     }
 
-    if (!m_primary) m_files->store()->index({message});
+    const bool temporary=m_meetings.contains(conv);
+    if (!m_primary && !temporary) m_files->store()->index({message});
     bool readElsewhere = false;
     if (!m_primary) {
         for (auto *panel : findChildren<ChatController *>(Qt::FindDirectChildrenOnly))
@@ -1365,7 +1422,9 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
     const bool unread = !fromMe && !readElsewhere && !(inActive && m_thread);
     if (!m_primary && peer && !m_searchResults->moveToFront(peer) && m_searchQuery.isEmpty())
         m_searchDebounce->start();
-    m_conversations->upsertFromMessage(message, peer ? m_names.value(peer,title) : title, peer, unread);
+    // Each session panel owns its own unread state, independent of Recents.
+    if (m_primary || !temporary)
+        m_conversations->upsertFromMessage(message, peer ? m_names.value(peer,title) : title, peer, unread);
 
     if (inActive) Q_EMIT unreadChanged();
     if (unread) {

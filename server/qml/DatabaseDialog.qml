@@ -59,11 +59,11 @@ AppDialog {
     }
     height: Math.min(Overlay.overlay.height-28,header.implicitHeight+form.implicitHeight+footer.implicitHeight+2*(padding+spacing))
     contentItem: ScrollView {
+        ScrollBar.vertical: ChatScrollBar {}
         id:scroll
         clip:true
         contentWidth:availableWidth
         ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
-        ScrollBar.vertical.policy:contentHeight>height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
         ColumnLayout {
             id:form
             width:scroll.availableWidth-(scroll.contentHeight>scroll.height ? 12 : 0)

@@ -13,8 +13,7 @@ Popup {
     readonly property var titles: [qsTr("Recently used"),qsTr("Smileys & emotion"),qsTr("People & gestures"),
         qsTr("Animals & nature"),qsTr("Food & drink"),qsTr("Travel & places"),qsTr("Activities"),
         qsTr("Objects"),qsTr("Symbols"),qsTr("Flags")]
-    property bool allowCustom: false
-    readonly property var custom: allowCustom ? Session.account.emoji || [] : []
+    property var custom: []
     property int category: 1
     property var recent: []
     readonly property string query: search.text.trim()
@@ -151,6 +150,7 @@ Popup {
                     Image {
                         width: 26; height: 26
                         anchors.centerIn: parent
+                        sourceSize: Qt.size(26, 26)
                         source: Emoji.source(cell.text,picker.custom)
                         asynchronous: true
                         scale: cell.hovered ? 1.12 : 1

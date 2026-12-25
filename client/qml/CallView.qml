@@ -14,6 +14,7 @@ Page {
     onSmallChanged: if (small && chatPanel) chatPanel.open=false
     objectName: "CallView"
     readonly property Theme theme: Theme {}
+    readonly property bool focused: remoteTile.focused
     readonly property bool inCall: page.sessionCall.state === 3
     readonly property bool incoming: page.sessionCall.state === 2
     MediaPlayer {
@@ -27,7 +28,7 @@ Page {
     background: Rectangle { color: "#14171c" }
     SessionStatus {
         sessionCall: page.sessionCall
-        visible: page.inCall
+        visible: page.inCall && !page.focused
         compact: page.small
         anchors.top: parent.top; anchors.topMargin: 14
         anchors.left: parent.left; anchors.leftMargin: 16
@@ -54,10 +55,10 @@ Page {
         compact: page.small
         sessionCall: page.sessionCall
         anchors.fill: parent
-        anchors.leftMargin: shares && !page.small ? 12 : 0
-        anchors.rightMargin: chatPanel.widthHint + (shares && !page.small ? 12 : 0)
-        anchors.topMargin: shares && !page.small ? 56 : 0
-        anchors.bottomMargin: page.small ? 54 : controls.height
+        anchors.leftMargin: page.small ? 2 : shares && !page.focused ? 12 : 0
+        anchors.rightMargin: chatPanel.widthHint + (page.small ? 2 : shares && !page.focused ? 12 : 0)
+        anchors.topMargin: page.small ? 2 : shares && !page.focused ? 56 : 0
+        anchors.bottomMargin: page.small ? 56 : page.focused ? 0 : controls.height
     }
     Column {
         visible: !page.inCall
@@ -149,7 +150,7 @@ Page {
         stage: remoteTile
         sessionCall: page.sessionCall
         conversation: page.conversation
-        visible: page.inCall && !page.small
+        visible: page.inCall && !page.small && !page.focused
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 0
@@ -157,5 +158,5 @@ Page {
         onLeaveRequested: page.sessionCall.hangup()
         onChatRequested: chatPanel.open = !chatPanel.open
     }
-    InCallChatPanel { sessionCall: page.sessionCall; conversation: page.conversation; id: chatPanel; title: page.sessionCall.peerName }
+    InCallChatPanel { visible: open && !page.focused; sessionCall: page.sessionCall; conversation: page.conversation; id: chatPanel; title: page.sessionCall.peerName }
 }

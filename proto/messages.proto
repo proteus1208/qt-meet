@@ -461,6 +461,7 @@ message DirEntry {
   uint64 size        = 3;
   int64  modified_ms = 4;
   string mime        = 5;
+  optional bool has_subfolders = 6;
 }
 
 message DirListReq {

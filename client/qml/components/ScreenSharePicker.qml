@@ -11,7 +11,7 @@ Popup {
     readonly property var modes: [qsTr("Balanced"), qsTr("Quality"), qsTr("Responsive")]
     readonly property var descriptions: [
         qsTr("Balance text clarity and motion as the connection changes."),
-        qsTr("Keep small text sharp. Motion may slow on busy connections."),
+        qsTr("Keep source resolution. Uses more bandwidth and slows motion when needed."),
         qsTr("Keep scrolling and motion smooth. Fine detail may soften.")
     ]
     readonly property bool live: sessionCall.screenSharing

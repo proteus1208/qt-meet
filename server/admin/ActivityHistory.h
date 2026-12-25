@@ -13,6 +13,7 @@ public:
     explicit ActivityHistory(const QString &dataDir);
     ~ActivityHistory() { flush(); }
     void request();
+    void observeActive(int count);
     void unexpectedExit();
     void flush();
     QVariantMap report(int days, const QDateTime &now = QDateTime::currentDateTime());

@@ -14,12 +14,27 @@ ScrollBar {
     HoverHandler { cursorShape:Qt.PointingHandCursor }
     minimumSize: height>0 ? Math.min(1,32/height) : 0
     z: 20
-    background: Item {}
-    contentItem: Rectangle {
-        implicitWidth: 8
-        radius: 4
-        color: bar.pressed ? bar.theme.accent : bar.theme.textDim
-        opacity: bar.size>=1 ? 0 : bar.pressed || bar.hovered ? 0.94 : bar.active ? 0.65 : 0.32
-        Behavior on opacity { NumberAnimation { duration: 130 } }
+    // Keep the full grab target even with a three-pixel thumb.
+    onPositionChanged: reveal.restart()
+    Timer { id: reveal; interval: 550 }
+    background: Item {
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 7; height: parent.height; radius: 3.5
+            color: bar.theme.textDim
+            opacity: bar.enabled && (bar.hovered || bar.active || bar.pressed || reveal.running) ? 0.16 : 0
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+        }
+    }
+    contentItem: Item {
+        Rectangle {
+            objectName: "scrollThumb"
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 3; height: parent.height; radius: 1.5
+            color: bar.pressed ? bar.theme.accent : bar.hovered ? bar.theme.text : bar.theme.textDim
+            opacity: !bar.enabled ? 0 : bar.pressed || bar.hovered ? 1 : bar.active || reveal.running ? 0.84 : 0.48
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+            Behavior on color { ColorAnimation { duration: 110 } }
+        }
     }
 }

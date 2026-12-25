@@ -1,6 +1,7 @@
 #include "ChatModel.h"
 
 #include <QDateTime>
+#include <algorithm>
 
 namespace qm {
 
@@ -124,7 +125,8 @@ void ChatModel::setContext(ConversationId conversation, UserId me)
 
 void ChatModel::appendLocal(const proto::ChatSend &send, qint64 created, const QString &failure)
 {
-    for (int i=m_items.size()-1;i>=0;--i) {
+    if (m_delivered.contains({m_me,QByteArray::fromStdString(send.client_msg_id())})) return;
+    for (int i=rowCount()-1;i>=0 && m_items.at(i).pending;--i) {
         auto &current=m_items[i];
         if (current.message.from_user_id()!=m_me || current.message.client_msg_id()!=send.client_msg_id()) continue;
         if (current.pending && current.failure!=failure) {
@@ -159,8 +161,9 @@ void ChatModel::appendLocal(const proto::ChatSend &send, qint64 created, const Q
 
 void ChatModel::reject(const QString &clientMsgId)
 {
-    for (int i=0;i<m_items.size();++i) {
-        if (!m_items[i].pending || m_items[i].message.client_msg_id()!=clientMsgId.toStdString()) continue;
+    const auto key=clientMsgId.toStdString();
+    for (int i=rowCount()-1;i>=0 && m_items.at(i).pending;--i) {
+        if (m_items[i].message.client_msg_id()!=key) continue;
         beginRemoveRows({},i,i);
         m_items.removeAt(i);
         endRemoveRows();
@@ -181,17 +184,16 @@ void ChatModel::appendOrConfirm(const proto::ChatEvt &message)
 
     // Keep confirmed rows in server order, even if a retry was acknowledged
     // after newer events. Local drafts stay together at the bottom.
-    int insertion = rowCount();
-    while (insertion > 0) {
-        const auto &previous = m_items.at(insertion - 1);
-        if (!previous.pending && previous.message.message_id() <= message.message_id()) break;
-        --insertion;
-    }
+    const int insertion = insertionRow(message.message_id());
+    if (message.message_id() && insertion < rowCount() &&
+        m_items.at(insertion).message.message_id() == message.message_id()) return;
     if (!message.client_msg_id().empty()) {
-        for (int row = 0; row < m_items.size(); ++row) {
-            if (m_items[row].message.from_user_id() != message.from_user_id() || m_items[row].message.client_msg_id() != message.client_msg_id())
-                continue;
-            if (!m_items[row].pending) return;
+        const QPair<UserId,QByteArray> key{message.from_user_id(),QByteArray::fromStdString(message.client_msg_id())};
+        if (m_delivered.contains(key)) return;
+        m_delivered.insert(key);
+        for (int row = rowCount()-1; row >= 0 && m_items.at(row).pending; --row) {
+            if (m_items.at(row).message.from_user_id() != message.from_user_id() ||
+                m_items.at(row).message.client_msg_id() != message.client_msg_id()) continue;
             if (insertion < row) {
                 beginMoveRows({}, row, row, {}, insertion);
                 m_items.move(row, insertion);
@@ -209,11 +211,6 @@ void ChatModel::appendOrConfirm(const proto::ChatEvt &message)
             Q_EMIT dataChanged(idx, idx);
             return;
         }
-    }
-
-    for (const Item &item : m_items) {
-        if (message.message_id() != 0 && item.message.message_id() == message.message_id())
-            return;
     }
 
     beginInsertRows({}, insertion, insertion);
@@ -236,20 +233,18 @@ void ChatModel::prependHistory(const QList<proto::ChatEvt> &messages, bool hasMo
     QList<Item> fresh;
     fresh.reserve(messages.size());
     for (const proto::ChatEvt &message : messages) {
-        bool known = false;
-        for (int row=0;row<m_items.size();++row) {
-            const auto &item=m_items.at(row);
-            if ((message.message_id() != 0 && item.message.message_id() == message.message_id())
-                || (!message.client_msg_id().empty()
-                    && item.message.from_user_id() == message.from_user_id()
-                    && item.message.client_msg_id() == message.client_msg_id())) {
-                if (item.pending) appendOrConfirm(message);
-                known = true;
-                break;
+        if (rowForMessage(message.message_id()) >= 0) continue;
+        if (!message.client_msg_id().empty()) {
+            if (m_delivered.contains({message.from_user_id(),QByteArray::fromStdString(message.client_msg_id())})) continue;
+            if (message.from_user_id()==m_me && !m_items.isEmpty() && m_items.constLast().pending) {
+                bool pending=false;
+                for (auto it=m_items.crbegin();it!=m_items.crend() && it->pending;++it) {
+                    if (it->message.client_msg_id()==message.client_msg_id()) { pending=true; break; }
+                }
+                if (pending) { appendOrConfirm(message); continue; }
             }
         }
-        if (!known)
-            fresh.append({message, false, {}});
+        fresh.append({message, false, {}});
     }
     // A replay may already have confirmed a row inside this history page.
     // Only the prefix preceding all loaded messages can be prepended in bulk.
@@ -260,8 +255,12 @@ void ChatModel::prependHistory(const QList<proto::ChatEvt> &messages, bool hasMo
         return;
 
     beginInsertRows({}, 0, int(fresh.size()) - 1);
-    for (int i = fresh.size() - 1; i >= 0; --i)
-        m_items.prepend(fresh.at(i));
+    for (int i = fresh.size() - 1; i >= 0; --i) {
+        const auto &message=fresh.at(i).message;
+        if (!message.client_msg_id().empty())
+            m_delivered.insert({message.from_user_id(),QByteArray::fromStdString(message.client_msg_id())});
+        m_items.prepend(std::move(fresh[i]));
+    }
     endInsertRows();
     regroup(fresh.size());
     Q_EMIT pinsChanged();
@@ -342,11 +341,20 @@ QVariantMap ChatModel::latestEditable() const
     return {};
 }
 
+int ChatModel::insertionRow(MessageId id) const
+{
+    const auto it = std::lower_bound(m_items.cbegin(),m_items.cend(),id,
+        [](const Item &item, MessageId target) {
+            return !item.pending && item.message.message_id()<target;
+        });
+    return int(it - m_items.cbegin());
+}
+
 int ChatModel::rowForMessage(qint64 id) const
 {
-    for (int i=0; i<m_items.size(); ++i)
-        if (qint64(m_items.at(i).message.message_id())==id) return i;
-    return -1;
+    if (id<=0) return -1;
+    const int row=insertionRow(MessageId(id));
+    return row<rowCount() && m_items.at(row).message.message_id()==MessageId(id) ? row : -1;
 }
 
 QVariantMap ChatModel::selection(int first, int last, QVariantMap base, bool select) const
@@ -381,6 +389,7 @@ void ChatModel::clear()
     }
     beginResetModel();
     m_items.clear();
+    m_delivered.clear();
     m_conversation = 0;
     endResetModel();
     Q_EMIT pinsChanged();

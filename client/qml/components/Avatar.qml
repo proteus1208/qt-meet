@@ -20,6 +20,11 @@ Rectangle {
     property int seed: 0
     property int presence: -1
     property int size: 42
+    property bool allowFrame: true
+    readonly property bool framed: allowFrame && !!account.badges?.[String(userId)]?.frame
+    // Extra space for layouts that place other controls directly against the avatar.
+    readonly property int frameTop: framed ? Math.ceil(size * 0.19) : 0
+    readonly property int frameBottom: framed ? Math.ceil(size * 0.08) : 0
     readonly property Theme theme: Theme {}
     implicitWidth: size
     implicitHeight: size
@@ -38,22 +43,35 @@ Rectangle {
         source:root.picture
         fillMode:Image.PreserveAspectCrop
     }
-    Rectangle {
-        visible:!!root.account.badges?.[String(root.userId)]?.frame
-        anchors.fill:parent; anchors.margins:-3; radius:width/2
-        border.width:2; border.color:root.theme.dark ? "#f9c969" : "#b67d18"; color:"transparent"
-    }
     Text {
         visible:photo.status!==Image.Ready
         font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
         anchors.centerIn: parent
-        font.pixelSize: Math.round(root.size * 0.36)
+        font.pixelSize: Math.round(root.size * (root.framed ? 0.33 : 0.36))
         font.weight: Font.DemiBold
         color: "white"
         textFormat: Text.PlainText
         text: {
             const parts = root.name.replace(/\s*\[bot\]$/i,"").trim().split(/\s+/)
             return ((parts[0][0] || "?") + (parts.length > 1 ? parts[parts.length-1][0] : "")).toUpperCase()
+        }
+    }
+    Loader {
+        id: frame
+        active: root.visible && root.framed
+        // Center the circular opening, measured in the 1254 px artwork.
+        // The crown and bottom jewel give the canvas asymmetric margins.
+        width: Math.round(root.size * 1.28)
+        height: width
+        x: root.width / 2 - width * 615 / 1254
+        y: root.height / 2 - height * 675 / 1254
+        sourceComponent: Image {
+            objectName: "premiumFrame"
+            source: "../theme/PremiumFrame.png"
+            sourceSize: Qt.size(frame.width, frame.height)
+            asynchronous: true
+            retainWhileLoading: true
+            smooth: true
         }
     }
     Rectangle {

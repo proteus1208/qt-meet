@@ -5,6 +5,7 @@ import "../theme"
 
 Item {
     id: photo
+    property var mediaChat: Chat
     required property string fileId
     property string fileName
     property bool failed: false
@@ -16,14 +17,14 @@ Item {
         picture.source = ""
         failed = false
         if (fileId && visible && !pooled)
-            picture.source = Chat.preview(fileId)
+            picture.source = photo.mediaChat.preview(fileId)
     }
     onFileIdChanged: Qt.callLater(load)
     onVisibleChanged: if (visible) Qt.callLater(load)
     onPooledChanged: load()
     Component.onCompleted: load()
     Connections {
-        target: Chat
+        target: photo.mediaChat
         function onPreviewReady(key, url) {
             if (photo.fileId !== key || photo.pooled) return
             photo.failed = !url.toString()

@@ -115,6 +115,27 @@ void TransferModel::setState(const QString &transferId, State state, const QStri
     Q_EMIT dataChanged(idx, idx, {StateRole, LocalPathRole, DoneRole, ProgressRole});
 }
 
+void TransferModel::markTemporary(const QString &transferId, quint64 room)
+{
+    const int row = indexOf(transferId);
+    if (row >= 0) m_items[row].temporaryRoom = room;
+}
+
+QStringList TransferModel::takeTemporary(quint64 room)
+{
+    QStringList ids;
+    if (!room) return ids;
+    for (int row = m_items.size() - 1; row >= 0; --row) {
+        const auto &item = m_items.at(row);
+        if (item.temporaryRoom != room) continue;
+        ids.append(item.transferId);
+        beginRemoveRows({}, row, row);
+        m_items.removeAt(row);
+        endRemoveRows();
+    }
+    return ids;
+}
+
 void TransferModel::removeFinished()
 {
     for (int row = m_items.size() - 1; row >= 0; --row) {

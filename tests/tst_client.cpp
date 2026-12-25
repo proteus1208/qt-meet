@@ -6,6 +6,8 @@
 #include <QSqlQuery>
 #include <QScopeGuard>
 #include <QSqlError>
+#include <QElapsedTimer>
+#include <algorithm>
 #include <QPainter>
 #include <QScreen>
 #include <QWidget>
@@ -29,6 +31,9 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QClipboard>
+#include <QMimeData>
+#include <QJsonArray>
+#include <QJSValue>
 #include <QPdfWriter>
 #include "../client/core/PlaybackCache.h"
 #include <QPainter>
@@ -160,6 +165,9 @@ private Q_SLOTS:
     void initTestCase() {
         QQuickStyle::setStyle("Basic");
         ResourceMonitor::configureGraphics();
+        // "ClientTests offlineEmoji" must work with no server or sockets.
+        const auto args=QCoreApplication::arguments();
+        if (args.size()==2 && args.at(1)=="offlineEmoji") return;
         HwDetector::startBenchmark();
         QVERIFY(temp.isValid());
         qputenv("QTMEET_DATA_DIR", temp.path().toUtf8());
@@ -804,6 +812,15 @@ private Q_SLOTS:
             QVERIFY(detail.height >= balanced.height && balanced.height >= responsive.height);
             QVERIFY(detail.fps < balanced.fps && balanced.fps < responsive.fps);
         }
+        auto native=BandwidthProfile::fromVideoBitrateKbps(1200,true,Mode::Quality);
+        native.preserveDetail(3840,2160,1200);
+        QCOMPARE(native.width,3840);
+        QCOMPARE(native.height,2160);
+        QCOMPARE(native.fps,1);
+        native.preserveDetail(2561,1441,8000);
+        QCOMPARE(native.width,2560);
+        QCOMPARE(native.height,1440);
+        QVERIFY(native.fps>1 && native.fps<=12);
         CallEngine engine(nullptr,nullptr,{});
         engine.setCameraEnabled(false);
         engine.setMicEnabled(false);
@@ -1293,7 +1310,9 @@ private Q_SLOTS:
     }
 
     void offlineEmoji() {
-        QVERIFY(QFile::exists(":/emoji/google32.png"));
+        EmojiProvider provider;
+        QVERIFY(QFile::exists(":/emoji/noto128.rcc"));
+        QVERIFY(!QFile::exists(":/emoji/google32.png"));
         QFile catalogue(":/qml/components/EmojiData.js");
         QVERIFY(catalogue.open(QIODevice::ReadOnly));
         const auto bytes=catalogue.readAll();
@@ -1307,6 +1326,12 @@ private Q_SLOTS:
             QtObject {
                 readonly property bool reversible: Array.from(Emoji.symbols.keys()).every(
                     s=>Emoji.expand(Emoji.portable(s),[])===s)
+                readonly property var urls: Array.from(Emoji.symbols.keys(), s=>Emoji.source(s,[]))
+                readonly property var preview: Emoji.inlineMessage("<img src=bad> 😀👩‍💻❤️",[],19)
+                readonly property bool escaped: preview.tokens.length===3 && preview.html.includes("&lt;img") &&
+                    preview.html.includes("32-47") && !preview.html.includes("<img src=bad")
+                    && !Emoji.inlineMessage(":foo:",[{pattern:"foo",picture:"qrc:/invalid.png"}],19)
+                    && Emoji.onlyEmoji("😀 👩‍💻❤️",[]) && !Emoji.onlyEmoji("hello 😀",[])
                 readonly property bool clean: !Emoji.entries.some(
                     s=>s.includes("skin tone") || s.startsWith("🇯🇵") || s.startsWith("🇺🇸"))
             }
@@ -1314,9 +1339,27 @@ private Q_SLOTS:
         std::unique_ptr<QObject> check(roundTrip.create());
         QVERIFY2(check,qPrintable(roundTrip.errorString()));
         QVERIFY(check->property("reversible").toBool());
+        QVERIFY(check->property("escaped").toBool());
         QVERIFY(check->property("clean").toBool());
-        EmojiProvider provider;
-        QCOMPARE(provider.requestImage("0-0",nullptr,{}).size(),QSize(32,32));
+        const auto urls=check->property("urls").value<QJSValue>().toVariant().toStringList();
+        QCOMPARE(urls.size(),3786);
+        int count=0;
+        for (auto line:bytes.split('\n')) {
+            if (!line.startsWith("[\"")) continue;
+            line=line.trimmed();
+            if (line.endsWith(',')) line.chop(1);
+            const auto entry=QJsonDocument::fromJson(line).array();
+            QCOMPARE(entry.size(),5);
+            const auto key=QString("%1-%2").arg(entry[2].toInt()).arg(entry[3].toInt());
+            QVERIFY(count<urls.size());
+            QCOMPARE(urls.at(count),"image://emoji/"+key);
+            QVERIFY2(provider.requestImage(key,nullptr,{}).size()==QSize(128,128),qPrintable(key));
+            ++count;
+        }
+        QCOMPARE(count,3786);
+        QCOMPARE(provider.requestImage("32-47",nullptr,{19,19}).size(),QSize(19,19));
+        QCOMPARE(provider.requestImage("32-47/40",nullptr,{}).size(),QSize(40,40));
+        QVERIFY(provider.requestImage("999-999",nullptr,{}).isNull());
         ChatModel model;
         model.setContext(1,5);
         proto::ChatEvt msg;
@@ -1648,6 +1691,11 @@ private Q_SLOTS:
             QVERIFY(seed.exec(QString("INSERT INTO collectibles(title,asset,media,supply,original_price) VALUES('Night sky','%1','image',10,25)").arg(asset)));
             QVERIFY(seed.exec("INSERT INTO inventory(item,seller,owned,listed,price) VALUES(1,0,10,10,25)"));
             QVERIFY(seed.exec("INSERT INTO custom_emoji(pattern,glyph,picture) VALUES('myrocket','🚀','')"));
+            QFile artwork(":/emoji/tiles/32-47.png");
+            QVERIFY(artwork.open(QIODevice::ReadOnly));
+            QVERIFY(seed.prepare("INSERT INTO custom_emoji(pattern,glyph,picture) VALUES('teamface','',?)"));
+            seed.addBindValue("data:image/png;base64,"+QString::fromLatin1(artwork.readAll().toBase64()));
+            QVERIFY(seed.exec());
             db.close();
         }
         QSqlDatabase::removeDatabase("wallet-fixture");
@@ -1691,6 +1739,22 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(item("walletTab-0"),"click"));
         QTRY_COMPARE(item("walletBalance")->property("text").toString(),QStringLiteral("350 credits"));
         snapshot("premium");
+        // The gold crown is asymmetric. The portrait must line up with the
+        // opening of the ring at chat, profile and video tile sizes.
+        QQmlComponent profile(&engine,QUrl("qrc:/qml/components/Avatar.qml"));
+        std::unique_ptr<QObject> portrait(profile.createWithInitialProperties({{"userId",a.session.userId()}}));
+        QVERIFY2(portrait,qPrintable(profile.errorString()));
+        auto *face=qobject_cast<QQuickItem *>(portrait.get());
+        QVERIFY(face && face->property("framed").toBool());
+        auto *crown=face->findChild<QQuickItem *>("premiumFrame");
+        QVERIFY(crown);
+        for (int edge : {32,42,52,82,128}) {
+            face->setProperty("size",edge);
+            QTRY_COMPARE(crown->property("status").toInt(),1);
+            const auto center=crown->mapToItem(face,{crown->width()*615/1254,crown->height()*675/1254});
+            QVERIFY(qAbs(center.x()-edge/2.0)<0.5 && qAbs(center.y()-edge/2.0)<0.5);
+        }
+        portrait.reset();
         QVERIFY(QMetaObject::invokeMethod(item("nav0"),"click"));
         QVERIFY(QMetaObject::invokeMethod(item("openSettings"), "click"));
         QTRY_VERIFY(item("settingsDialog")->property("visible").toBool());
@@ -1756,6 +1820,255 @@ private Q_SLOTS:
         QTRY_COMPARE(b.chats.rowCount(), 2);
         b.chat.openConversationWith(a.session.userId(), a.session.displayName());
         QTRY_COMPARE(b.messages.rowCount(), 1);
+        auto exerciseEmoji=[&] {
+            const auto smile=QStringLiteral("\U0001F600");
+            QImage photo(48,48,QImage::Format_RGB32);
+            photo.fill(Qt::red);
+            // A rich clipboard can advertise both Unicode and a raster fallback.
+            const int previous=b.messages.rowCount();
+            const auto files=a.chat.shared("image",50).size();
+            auto *mime=new QMimeData;
+            mime->setText(smile);
+            mime->setImageData(photo);
+            QGuiApplication::clipboard()->setMimeData(mime);
+            auto *composer=qobject_cast<QQuickItem *>(item("composer"));
+            QVERIFY(composer);
+            QCOMPARE(QGuiApplication::clipboard()->text(),smile);
+            QVERIFY(QGuiApplication::clipboard()->mimeData()->hasImage());
+            window->requestActivate();
+            composer->forceActiveFocus();
+            QTRY_VERIFY(composer->hasActiveFocus());
+            QTest::keyClick(window,Qt::Key_V,Qt::ControlModifier);
+            QTRY_COMPARE(composer->property("text").toString(),smile);
+            QVERIFY(!item("mainChatThread")->property("hasImage").toBool());
+            QTest::keyClick(window,Qt::Key_Return);
+            QTRY_COMPARE(b.messages.rowCount(),previous+1);
+            QCOMPARE(b.messages.index(previous).data(ChatModel::TextRole).toString(),smile);
+            QVERIFY(b.messages.index(previous).data(ChatModel::FileIdRole).toString().isEmpty());
+            const auto last="lastMessage-"+QString::number(a.chat.activeConversationId());
+            QTRY_VERIFY(item(last) && item(last)->property("text").toString().contains("image://emoji/32-47"));
+            QTest::qWait(350);
+            snapshot("emoji-preview");
+            const auto mixed=QStringLiteral("Nice work 😀 👩‍💻 ❤️");
+            b.chat.sendText(mixed);
+            QTRY_COMPARE(a.messages.index(previous+1).data(ChatModel::TextRole).toString(),mixed);
+            QTRY_VERIFY(item(last) && item(last)->property("text").toString().contains("Nice work")
+                        && item(last)->property("text").toString().count("image://emoji/")==3);
+            QTest::qWait(350);
+            snapshot("emoji-mixed");
+            // A catalog picture should round-trip solely as its short code.
+            const auto custom=QStringLiteral(":teamface:");
+            composer->setProperty("text",custom);
+            composer->forceActiveFocus();
+            QTest::keyClick(window,Qt::Key_Return);
+            QTRY_COMPARE(b.messages.rowCount(),previous+3);
+            QCOMPARE(b.messages.index(previous+2).data(ChatModel::TextRole).toString(),custom);
+            QVERIFY(b.messages.index(previous+2).data(ChatModel::FileIdRole).toString().isEmpty());
+            QTRY_VERIFY(item(last) && item(last)->property("text").toString().contains("data:image/png;base64,"));
+            QCOMPARE(a.chat.shared("image",50).size(),files);
+            QSqlDatabase sql=QSqlDatabase::addDatabase("QSQLITE","emoji-text-storage");
+            sql.setDatabaseName(temp.filePath("db/qtmeet.db"));
+            QVERIFY(sql.open());
+            {
+                QSqlQuery stored(sql);
+                stored.prepare("SELECT text,file_id FROM messages WHERE id=?");
+                for (int offset : {0,2}) {
+                    stored.bindValue(0,b.messages.index(previous+offset).data(ChatModel::MessageIdRole));
+                    QVERIFY(stored.exec() && stored.next());
+                    QCOMPARE(stored.value(0).toString(),offset==0 ? smile : custom);
+                    QVERIFY(stored.value(1).toString().isEmpty());
+                    stored.finish();
+                }
+            }
+            sql.close();
+            sql=QSqlDatabase();
+            QSqlDatabase::removeDatabase("emoji-text-storage");
+        };
+        if (QGuiApplication::platformName()=="offscreen" && qEnvironmentVariableIsSet("QTMEET_EMOJI_TEST")) {
+            exerciseEmoji();
+            return;
+        }
+        if (qEnvironmentVariableIsSet("QTMEET_SCROLL_TEST")) {
+            auto *input=qobject_cast<QQuickItem *>(item("composer"));
+            auto *list=qobject_cast<QQuickItem *>(item("messageList"));
+            QVERIFY(input && list);
+            window->requestActivate();
+            input->forceActiveFocus();
+            QTRY_VERIFY(input->hasActiveFocus());
+            QStringList burst;
+            for (int i=0;i<24;++i) {
+                const auto body=QString("burst %1  <b>test</b> & %2").arg(i).arg(i%2 ? "plain" : "😀");
+                burst.append(body);
+                input->setProperty("text",body);
+                QTest::keyClick(window,Qt::Key_Return);
+            }
+            QTRY_COMPARE_WITH_TIMEOUT(b.messages.rowCount(),1+burst.size(),15000);
+            QTRY_VERIFY(a.messages.index(burst.size()).data(ChatModel::MessageIdRole).toLongLong()>0);
+            QCOMPARE(a.messages.rowCount(),1+burst.size());
+            for (int i=0;i<burst.size();++i) {
+                QCOMPARE(a.messages.index(1+i).data(ChatModel::TextRole).toString(),burst.at(i));
+                QCOMPARE(b.messages.index(1+i).data(ChatModel::TextRole).toString(),burst.at(i));
+            }
+            QTest::qWait(450);
+            QVERIFY(QMetaObject::invokeMethod(list,"positionViewAtEnd"));
+            snapshot("chat-burst");
+            auto *body=item("messageBody-24");
+            QVERIFY(body);
+            QString plain;
+            QVERIFY(QMetaObject::invokeMethod(body,"getText",Q_RETURN_ARG(QString,plain),Q_ARG(int,0),
+                                               Q_ARG(int,body->property("length").toInt())));
+            QCOMPARE(plain,burst.last());
+            qInfo()<<"BENCH 24 rapid sends verified in order on both clients";
+            const auto room=a.chat.activeConversationId();
+            const auto peer=b.session.userId();
+            {
+                auto db=QSqlDatabase::addDatabase("QSQLITE","history-load");
+                db.setDatabaseName(temp.filePath("db/qtmeet.db"));
+                QVERIFY(db.open());
+                QSqlQuery seed(db);
+                QVERIFY(seed.exec("INSERT INTO notices VALUES('demo','Local network service · Maintenance at 8 AM','Schedule','[]',1798099200000),('other','Second notice','Details','[]',1798012800000)"));
+                QVERIFY(seed.prepare("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<100000) "
+                    "INSERT INTO messages(conversation_id,from_user,client_msg_id,text,timestamp_ms) "
+                    "SELECT ?,?, 'scroll-'||i, 'History '||i, ?+i*1000 FROM seq"));
+                seed.addBindValue(qint64(room));
+                seed.addBindValue(qint64(peer));
+                seed.addBindValue(QDateTime::currentMSecsSinceEpoch()-100000000);
+                QVERIFY2(seed.exec(),qPrintable(seed.lastError().text()));
+            }
+            QSqlDatabase::removeDatabase("history-load");
+            QTRY_VERIFY(!a.session.accountBusy());
+            const QString asset="d23b803d-be7f-4fca-91df-54bd69f886ef.bin";
+            QVERIFY(QDir().mkpath(temp.filePath("db/blobs/notices")));
+            QFile dataFile(temp.filePath("db/blobs/notices/"+asset));
+            QVERIFY(dataFile.open(QIODevice::WriteOnly));
+            QCOMPARE(dataFile.write("document"),8);
+            dataFile.close();
+            QNetworkAccessManager downloads;
+            auto link=a.session.noticeUrl(asset);
+            QVERIFY(!link.isEmpty());
+            auto *document=downloads.get(QNetworkRequest(link));
+            QTRY_VERIFY(document->isFinished());
+            QCOMPARE(document->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),200);
+            QCOMPARE(document->readAll(),QByteArray("document"));
+            link.setQuery(QString());
+            auto *noAccess=downloads.get(QNetworkRequest(link));
+            QTRY_VERIFY(noAccess->isFinished());
+            QCOMPARE(noAccess->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),403);
+            a.session.accountAction({});
+            QTRY_VERIFY(item("headerAnnouncement") && item("headerAnnouncement")->property("visible").toBool());
+            QTRY_COMPARE(item("noticeHeadline")->property("text").toString(),QString("Local network service · Maintenance at 8 AM"));
+            QVERIFY(QMetaObject::invokeMethod(item("headerNoticeButton"),"click"));
+            QTRY_VERIFY(item("noticeArticle")->property("visible").toBool());
+            snapshot("notice-client");
+            QTRY_COMPARE_WITH_TIMEOUT(item("noticeHeadline")->property("text").toString(),QString("Second notice"),6500);
+            QVERIFY(QMetaObject::invokeMethod(item("headerNoticeButton"),"click"));
+            QTRY_VERIFY(item("articleTitle"));
+            QCOMPARE(item("articleTitle")->property("text").toString(),QString("Second notice"));
+            QVERIFY(QMetaObject::invokeMethod(item("nav0"),"click"));
+            QVERIFY(item("chatsUnread"));
+            QCOMPARE(item("chatsUnread")->property("total").toInt(),a.chats.totalUnread());
+            a.chat.openConversationWith(peer,b.session.displayName());
+            QTRY_VERIFY(a.messages.rowCount()>=50);
+            QTest::qWait(400);
+            QCOMPARE(a.messages.index(a.messages.rowCount()-1).data(ChatModel::TextRole).toString(),"History 100000");
+            const int before=a.messages.rowCount();
+            QVERIFY(before<=150);
+            const auto top=list->property("originY").toReal()+300;
+            list->setProperty("contentY",top);
+            QVERIFY(QMetaObject::invokeMethod(list,"forceLayout"));
+            auto *anchor=qobject_cast<QQuickItem *>(item("chatRow-12"));
+            QVERIFY(anchor);
+            const qreal y=anchor->mapToScene({0,0}).y();
+            QTRY_COMPARE(a.messages.rowCount(),before+100);
+            QTest::qWait(150);
+            auto *after=qobject_cast<QQuickItem *>(item("chatRow-112"));
+            QVERIFY(after);
+            const qreal drift=qAbs(after->mapToScene({0,0}).y()-y);
+            qInfo()<<"BENCH auto page"<<before<<"->"<<a.messages.rowCount()<<"anchor drift px"<<drift;
+            QVERIFY(drift<3);
+            // Stress the same QML view with every row resident, independently
+            // of network timing. The pages above exercise the real server.
+            a.messages.clear();
+            a.messages.setContext(room,a.session.userId());
+            QElapsedTimer timer;
+            timer.start();
+            const auto base=QDateTime::currentMSecsSinceEpoch()-100000000;
+            for (int last=100000;last>0;last-=100) {
+                QList<proto::ChatEvt> page;
+                page.reserve(100);
+                for (int i=last-99;i<=last;++i) {
+                    auto &m=page.emplaceBack();
+                    m.set_conversation_id(room);
+                    m.set_message_id(i);
+                    m.set_client_msg_id(std::to_string(i));
+                    m.set_timestamp_ms(base+i*1000);
+                    m.set_from_user_id((i/4)%2 ? peer : a.session.userId());
+                    m.set_text(QString("Message %1%2").arg(i).arg(i%9 ? "" : " 😀\nAnother line").toStdString());
+                }
+                a.messages.prependHistory(page,false);
+            }
+            QCOMPARE(a.messages.rowCount(),100000);
+            for (int i=1;i<=100000;i+=317) QCOMPARE(a.messages.rowForMessage(i),i-1);
+            qInfo()<<"BENCH 100000 model rows in 1000 pages ms"<<timer.elapsed();
+            QVERIFY(QMetaObject::invokeMethod(list,"positionViewAtBeginning"));
+            QTest::qWait(300);
+            auto *content=list->property("contentItem").value<QQuickItem *>();
+            QVERIFY(content);
+            int peak=0;
+            QList<double> times;
+            const qreal start=list->property("contentY").toReal();
+            for (int i=1;i<=150;++i) {
+                timer.restart();
+                list->setProperty("contentY",start+42*i);
+                QCoreApplication::processEvents();
+                const auto frame=window->grabWindow();
+                times.append(timer.nsecsElapsed()/1e6);
+                QVERIFY(!frame.isNull());
+                int count=0;
+                for (auto *child:content->childItems())
+                    if (child->objectName().startsWith("chatRow-")) ++count;
+                QVERIFY(count>0);
+                peak=qMax(peak,count);
+            }
+            std::sort(times.begin(),times.end());
+            qInfo()<<"BENCH 150 x 42px scroll incl. grab ms median"<<times[75]<<"p95"<<times[142]
+                   <<"max"<<times.last()<<"peak row delegates"<<peak<<"window"<<window->size();
+            QVERIFY(peak<200);
+            QVERIFY(list->property("contentY").toReal()>start+6000);
+            QVERIFY(QMetaObject::invokeMethod(list,"positionViewAtEnd"));
+            QTRY_VERIFY(item("chatRow-99999"));
+            snapshot("scroll-end");
+            for (int i=100;i<180;++i) {
+                auto path=temp.filePath("library/folder"+QString::number(i));
+                if (i==143) path+="/child";
+                QVERIFY(QDir().mkpath(path));
+            }
+            QVERIFY(QMetaObject::invokeMethod(item("nav3"),"click"));
+            auto *tree=item("folderTree");
+            QVERIFY(tree);
+            QTRY_COMPARE(tree->property("count").toInt(),82);
+            const auto scrollTop=[&] {return tree->property("contentY").toReal()-tree->property("originY").toReal();};
+            tree->setProperty("contentY",tree->property("originY").toReal()+40*46);
+            QTest::qWait(150);
+            const auto offset=scrollTop();
+            QVERIFY(offset>1000);
+            const auto branch=QStringLiteral("branch-/folder143");
+            QTRY_VERIFY(item(branch));
+            QVERIFY(QMetaObject::invokeMethod(item(branch),"click"));
+            QTRY_COMPARE(tree->property("count").toInt(),83);
+            QTRY_COMPARE(a.explorer.currentPath(),QString("/folder143"));
+            QTest::qWait(120);
+            QVERIFY(qAbs(scrollTop()-offset)<1);
+            QVERIFY(item(branch+"/child"));
+            snapshot("folder-expanded");
+            QVERIFY(QMetaObject::invokeMethod(item(branch),"click"));
+            QTRY_COMPARE(tree->property("count").toInt(),82);
+            QTest::qWait(150);
+            QVERIFY(qAbs(scrollTop()-offset)<1);
+            qInfo()<<"BENCH tree toggle at offset"<<offset<<"drift"<<scrollTop()-offset;
+            QCOMPARE(warnings.count(),0);
+            return;
+        }
         b.chat.setTyping(true);
         const auto typingRow="typing-"+QString::number(b.chat.activeConversationId());
         QTRY_VERIFY(item(typingRow) && item(typingRow)->property("visible").toBool());
@@ -1849,6 +2162,9 @@ private Q_SLOTS:
             const auto symbolBubble=QString("bubble-%1").arg(symbolRow);
             snapshot("single-emoji");
             QTRY_VERIFY(item(symbolBubble) && item(symbolBubble)->property("color").value<QColor>().alpha()==0);
+            thread->setProperty("chosen",QVariantMap{{"9007",true}});
+            QTRY_VERIFY(item(symbolBubble)->property("color").value<QColor>().alpha()==255);
+            thread->setProperty("chosen",QVariantMap{});
             for (int i=8;i<42;++i)
                 fixture(i,i%2==1,0,{7,i},QString("Message %1").arg(i));
             auto *history=item("messageList");
@@ -1871,6 +2187,13 @@ private Q_SLOTS:
             const auto start=history->property("contentY").toReal();
             QTest::mouseMove(window,center+QPoint(0,92),30);
             QTRY_VERIFY(history->property("contentY").toReal()>start);
+            QTest::mouseClick(window,Qt::LeftButton,{},center+QPoint(0,92));
+            QVERIFY(!middle->property("scrolling").toBool());
+            const auto stopped=history->property("contentY").toReal();
+            QTest::qWait(80);
+            QCOMPARE(history->property("contentY").toReal(),stopped);
+            QTest::mouseClick(window,Qt::MiddleButton,{},center);
+            QVERIFY(middle->property("latched").toBool());
             QTest::mouseClick(window,Qt::MiddleButton,{},center+QPoint(0,92));
             QVERIFY(!middle->property("scrolling").toBool());
             auto *bar=qobject_cast<QQuickItem *>(item("chatScroll"));
@@ -2043,8 +2366,13 @@ private Q_SLOTS:
         const auto reactId = a.messages.index(0).data(ChatModel::MessageIdRole).toLongLong();
         auto *firstBubble = qobject_cast<QQuickItem *>(item("chatRow-0"));
         QVERIFY(firstBubble && firstBubble->property("mine").toBool());
-        const auto bubblePoint = firstBubble->mapToScene({firstBubble->width()-80,firstBubble->height()/2}).toPoint();
-        QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
+        // Reactions change bubble height and bottom alignment. Use the current
+        // location after each layout instead of clicking a stale screen point.
+        const auto bubblePoint = [&] {
+            auto *bubble=qobject_cast<QQuickItem *>(item("bubble-0"));
+            return bubble->mapToScene({bubble->width()/2,12}).toPoint();
+        };
+        QTest::mouseClick(window,Qt::RightButton,{},bubblePoint());
         QTRY_VERIFY(item("messageActions") && item("messageActions")->property("visible").toBool());
         QTest::qWait(320);
         snapshot("reaction-picker");
@@ -2054,7 +2382,7 @@ private Q_SLOTS:
         QTRY_COMPARE(item("composer")->property("text").toString(),a.messages.index(0).data(ChatModel::TextRole).toString());
         QTest::keyClick(window,Qt::Key_Escape);
         QTRY_VERIFY(item("composer")->property("text").toString().isEmpty());
-        QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
+        QTest::mouseClick(window,Qt::RightButton,{},bubblePoint());
         QTRY_VERIFY(item("messageActions")->property("visible").toBool());
         {
             auto clickAt = [&](const char *name, int x=-1) {
@@ -2095,7 +2423,7 @@ private Q_SLOTS:
             QTRY_COMPARE(a.messages.index(0).data(ChatModel::MyReactionRole).toString(),QStringLiteral("🐬"));
             QTRY_COMPARE(b.messages.index(0).data(ChatModel::ReactionsRole).toList().size(),1);
             QTRY_VERIFY(!item("messageActions")->property("visible").toBool());
-            QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
+            QTest::mouseClick(window,Qt::RightButton,{},bubblePoint());
             QTRY_VERIFY(item("messageActions")->property("visible").toBool());
             clickAt("expandReactions");
             QTRY_VERIFY(item("reaction-🐬"));
@@ -2103,7 +2431,10 @@ private Q_SLOTS:
             clickAt("reaction-🐬");
             QTRY_VERIFY(b.messages.index(0).data(ChatModel::ReactionsRole).toList().isEmpty());
             QTRY_VERIFY(!item("messageActions")->property("visible").toBool());
-            QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
+            QTRY_VERIFY(a.messages.index(0).data(ChatModel::ReactionsRole).toList().isEmpty());
+            QTest::qWait(180);
+            QTest::mouseClick(window,Qt::RightButton,{},bubblePoint());
+            QTRY_VERIFY(item("messageActions")->property("visible").toBool());
             QTest::qWait(250);
             clickAt("selectMessage");
             QTRY_COMPARE(item("mainChatThread")->property("selectedCount").toInt(),1);
@@ -2111,7 +2442,7 @@ private Q_SLOTS:
             QTest::keyClick(window,Qt::Key_Escape);
             QTRY_COMPARE(item("mainChatThread")->property("selectedCount").toInt(),0);
             QTest::qWait(250);
-            QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
+            QTest::mouseClick(window,Qt::RightButton,{},bubblePoint());
             QTest::qWait(300);
         }
         auto reactionButton = [window]() -> QQuickItem * {
@@ -2136,6 +2467,14 @@ private Q_SLOTS:
         {
             auto *chip=qobject_cast<QQuickItem *>(item("reactionChip-👍"));
             QVERIFY(chip);
+            auto *icon=qobject_cast<QQuickItem *>(item("reactionIcon"));
+            auto *mini=qobject_cast<QQuickItem *>(item("reactionAvatar"));
+            QVERIFY(icon && mini);
+            QCOMPARE(mini->property("userId").toLongLong(),qint64(a.session.userId()));
+            QVERIFY(!mini->property("framed").toBool());
+            QVERIFY(!mini->findChild<QQuickItem *>("premiumFrame"));
+            for (auto *part : {icon,mini})
+                QCOMPARE(part->mapToItem(chip,part->boundingRect().center()).y(),chip->height()/2);
             QTest::mouseClick(window,Qt::RightButton,{},chip->mapToScene({14,14}).toPoint());
             QTRY_VERIFY(item("reactionMembers") && item("reactionMembers")->property("visible").toBool());
             snapshot("reaction-people");
@@ -2231,6 +2570,8 @@ private Q_SLOTS:
         item("folderSearch")->setProperty("text","ALB");
         QTRY_COMPARE(item("folderTiles")->property("count").toInt(),1);
         QCOMPARE(a.explorer.folderTree().size(), 2);
+        QVERIFY(a.explorer.folderTree().first().toMap()["expandable"].toBool());
+        QVERIFY(!a.explorer.folderTree().last().toMap()["expandable"].toBool());
         a.explorer.toggleFolder("/");
         QCOMPARE(a.explorer.folderTree().size(), 1);
         a.explorer.toggleFolder("/");
@@ -2367,9 +2708,17 @@ private Q_SLOTS:
                 QWheelEvent event(p,viewer->mapToGlobal(p),{},{0,120},Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
                 QCoreApplication::sendEvent(viewer,&event);
                 const double ratio=i==1 ? 1.2 : 1.44;
-                QVERIFY(qAbs(vp->property("contentX").toDouble()-cursor.x()*(ratio-1))<1.5);
-                QVERIFY(qAbs(vp->property("contentY").toDouble()-cursor.y()*(ratio-1))<1.5);
+                QTRY_VERIFY(qAbs(vp->property("contentX").toDouble()-cursor.x()*(ratio-1))<1.5);
+                QTRY_VERIFY(qAbs(vp->property("contentY").toDouble()-cursor.y()*(ratio-1))<1.5);
             }
+            auto *page=viewer->findChild<QQuickItem *>("ImageView");
+            QVERIFY(page);
+            const auto p=vp->mapToScene(cursor).toPoint();
+            QWheelEvent out(p,viewer->mapToGlobal(p),{},{0,-1200},Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+            QCoreApplication::sendEvent(viewer,&out);
+            QTRY_COMPARE(page->property("zoom").toReal(),0.5);
+            QCOMPARE(vp->property("contentX").toReal(),0.0);
+            QCOMPARE(vp->property("contentY").toReal(),0.0);
             QVERIFY(QMetaObject::invokeMethod(viewer->findChild<QObject *>("imageFullscreen"),"click"));
             QTRY_COMPARE(viewer->visibility(),QWindow::FullScreen);
             auto *close=viewer->findChild<QQuickItem *>("closeImage");
@@ -2514,11 +2863,14 @@ private Q_SLOTS:
             const auto center = video->mapToScene({video->width()/2,video->height()/2}).toPoint();
             QTest::mouseDClick(window,Qt::LeftButton,{},center);
         };
+        const auto callGeometry=window->geometry();
         doubleClick("callStage");
-        QTRY_COMPARE(window->visibility(),QWindow::FullScreen);
+        QTRY_VERIFY(item("callStage")->property("focused").toBool());
+        QCOMPARE(window->geometry(),callGeometry);
         QTest::qWait(520);
         doubleClick("callStage");
-        QTRY_VERIFY(window->visibility() != QWindow::FullScreen);
+        QTRY_VERIFY(!item("callStage")->property("focused").toBool());
+        QCOMPARE(window->geometry(),callGeometry);
         QVERIFY(QMetaObject::invokeMethod(item("shareScreen"),"click"));
         QTRY_VERIFY(item("shareDesktop") && item("shareDesktop")->property("visible").toBool());
         QVERIFY(!item("confirmSharing")->property("enabled").toBool());
@@ -2875,23 +3227,43 @@ private Q_SLOTS:
         }
         compactWindow();
         const auto remoteTile = "meetingTile-" + QString::number(b.session.userId());
+        const auto meetingGeometry=window->geometry();
         doubleClick(remoteTile);
-        QTRY_COMPARE(window->visibility(),QWindow::FullScreen);
+        QCOMPARE(window->geometry(),meetingGeometry);
         QTRY_VERIFY(item("meetingSpotlight")->property("visible").toBool());
         QTRY_VERIFY(item(remoteTile)->property("width").toReal() > window->width()*0.85);
         snapshot("meeting-focus");
-        QTest::keyClick(window,Qt::Key_Escape);
+        doubleClick(remoteTile);
+        QCOMPARE(window->geometry(),meetingGeometry);
         QTRY_VERIFY(window->visibility() != QWindow::FullScreen);
         QTRY_VERIFY(!item("meetingSpotlight")->property("visible").toBool());
         QTRY_VERIFY(item(remoteTile)->property("width").toReal() < window->width()*0.60);
         b.chat.openConversation(b.call.meetingConversationId(), "Design review");
         QSignalSpy incoming(&a.chat, &ChatController::incomingMessage);
+        const auto chatCount=a.chats.rowCount();
+        const auto beforeChat=a.chat.activeConversationId();
+        const auto roomId=a.call.meetingConversationId();
         b.chat.sendText("Check the whiteboard");
         QTRY_COMPARE(meetingChat->activeUnread(), 1);
         QCOMPARE(incoming.size(), 1);
         QVERIFY(item("chatBadge")->property("visible").toBool());
         snapshot("badge");
-        QVERIFY(QMetaObject::invokeMethod(item("toggleChat"), "click"));
+        QCOMPARE(a.chats.rowCount(),chatCount);
+        QCOMPARE(a.chats.unread(roomId),0);
+        auto *notifications=mainWindow->findChild<QObject *>("notificationStack");
+        QVERIFY(notifications);
+        QVERIFY(QMetaObject::invokeMethod(notifications,"openChat",Q_ARG(double,double(roomId)),
+            Q_ARG(double,0.0),Q_ARG(QString,QString("Design review"))));
+        QTRY_VERIFY(item("sessionChatPanel")->property("visible").toBool());
+        QCOMPARE(a.chat.activeConversationId(),beforeChat);
+        auto *divider=qobject_cast<QQuickItem *>(item("sessionChatHandle"));
+        QVERIFY(divider);
+        const auto oldWidth=item("sessionChatPanel")->property("width").toReal();
+        const auto handlePoint=divider->mapToScene({0,divider->height()/2}).toPoint();
+        QTest::mousePress(window,Qt::LeftButton,{},handlePoint);
+        QTest::mouseMove(window,handlePoint-QPoint(48,0),30);
+        QTest::mouseRelease(window,Qt::LeftButton,{},handlePoint-QPoint(48,0));
+        QTRY_VERIFY(item("sessionChatPanel")->property("width").toReal()>oldWidth+30);
         QTRY_COMPARE(meetingChat->activeUnread(), 0);
         b.chat.sendText("Second message");
         QTRY_COMPARE(meetingMessages.rowCount(), 2);
@@ -2906,6 +3278,7 @@ private Q_SLOTS:
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(b.messages.rowCount(), 3);
         QCOMPARE(b.messages.index(2).data(ChatModel::TextRole).toString(), smile);
+        QVERIFY(b.messages.index(2).data(ChatModel::FileIdRole).toString().isEmpty());
         snapshot("meeting-sent");
         const auto mid = b.messages.index(2).data(ChatModel::MessageIdRole).toLongLong();
         b.chat.pinMessage(mid, true);
@@ -2923,13 +3296,59 @@ private Q_SLOTS:
         QTRY_COMPARE(b.messages.rowCount(), 4);
         QVERIFY(b.messages.index(2).data(ChatModel::DeletedRole).toBool());
         QVERIFY(b.messages.index(3).data(ChatModel::SeenRole).toBool());
+        const auto meetingPicture=temp.filePath("meeting-only.png");
+        QImage slide(96,64,QImage::Format_RGB32);
+        slide.fill(Qt::cyan);
+        QVERIFY(slide.save(meetingPicture));
+        const auto previousTransfers=b.transfers.rowCount();
+        b.chat.sendFile(QUrl::fromLocalFile(meetingPicture));
+        QTRY_COMPARE(meetingMessages.rowCount(),5);
+        const auto slideId=meetingMessages.index(4).data(ChatModel::FileIdRole).toString();
+        QVERIFY(!slideId.isEmpty());
+        QTRY_VERIFY(meetingChat->preview(slideId).isLocalFile());
+        const auto thumbnail=meetingChat->preview(slideId).toLocalFile();
+        QVERIFY(QFileInfo::exists(thumbnail));
+        QCOMPARE(b.transfers.rowCount(),previousTransfers+1);
         b.chat.openConversationWith(a.session.userId(), a.session.displayName());
+        QCOMPARE(b.transfers.rowCount(),previousTransfers);
         QTRY_COMPARE(b.messages.rowCount(), 3);
         b.call.leaveMeeting();
         QTRY_COMPARE(a.participants.rowCount(), 1);
         a.call.leaveMeeting();
         window = mainWindow;
         QTRY_VERIFY(!floating("MeetingView"));
+        QCOMPARE(a.chats.rowCount(),chatCount);
+        QTRY_VERIFY(!QFileInfo::exists(thumbnail));
+        {
+            const int notificationsBefore=incoming.size();
+            const auto pendingBefore=a.chat.outbox();
+            proto::Envelope delayed;
+            auto *event=delayed.mutable_chat_evt();
+            event->set_message_id(mid);
+            event->set_conversation_id(roomId);
+            event->set_from_user_id(b.session.userId());
+            event->set_text("Delayed meeting message");
+            Q_EMIT a.network.envelopeReceived(delayed);
+            proto::ChatAttachment delayedFile;
+            delayedFile.set_file_id(slideId.toStdString());
+            Q_EMIT a.transfer.uploaded("late-upload",delayedFile,roomId,0);
+            QCOMPARE(a.chat.outbox(),pendingBefore);
+            QCOMPARE(a.chats.rowCount(),chatCount);
+            QCOMPARE(incoming.size(),notificationsBefore);
+        }
+        {
+            auto db=QSqlDatabase::addDatabase("QSQLITE","meeting-cleanup");
+            db.setDatabaseName(temp.filePath("db/qtmeet.db"));
+            QVERIFY(db.open());
+            auto cleaned=[&] {
+                QSqlQuery query(db);
+                const auto sql=QString("SELECT (SELECT count(*) FROM conversations WHERE id=%1) + "
+                    "(SELECT count(*) FROM messages WHERE conversation_id=%1) + (SELECT count(*) FROM audit_deleted WHERE conversation_id=%1)").arg(roomId);
+                return query.exec(sql) && query.next() && query.value(0).toInt()==0;
+            };
+            QTRY_VERIFY(cleaned());
+        }
+        QSqlDatabase::removeDatabase("meeting-cleanup");
         window->requestActivate();
         const auto file = temp.filePath("notes.txt");
         QFile notes(file);
@@ -2975,6 +3394,8 @@ private Q_SLOTS:
             QTRY_VERIFY_WITH_TIMEOUT(b.chat.preview(imageId).isLocalFile(), 6000);
             QCOMPARE(QImage(b.chat.preview(imageId).toLocalFile()).size(), photo.size());
             snapshot("images");
+            exerciseEmoji();
+            if (QTest::currentTestFailed()) return;
         }
         if (!clip.isEmpty()) {
             a.chat.sendFile(QUrl::fromLocalFile(clip));

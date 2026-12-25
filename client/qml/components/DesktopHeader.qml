@@ -11,6 +11,8 @@ Rectangle {
     property bool admin: false
     property bool session: false
     property bool multimedia: false
+    property var notices: []
+    readonly property string noticeId: notices[ticker.current]?.id || ""
     property string symbol: "video"
     property alias tools: toolsRow.data
     property bool maxHovered: false
@@ -44,12 +46,79 @@ Rectangle {
         Glyph { visible: bar.session; name: bar.symbol; color: bar.ink; size: 17 }
         Label {
             text: bar.session ? bar.host.title : "QtMeet"
-            Layout.fillWidth: !bar.admin
+            Layout.fillWidth: !bar.admin && !ticker.visible
             color: bar.ink
             textFormat: Text.PlainText
             font.pixelSize: bar.session ? 14 : 16
             font.weight: Font.DemiBold
             elide: Text.ElideMiddle
+        }
+        Item {
+            id: ticker
+            objectName: "headerAnnouncement"
+            Layout.fillWidth:true
+            Layout.minimumWidth:0
+            Layout.preferredHeight:bar.height
+            visible:bar.notices.length>0
+            clip:true
+            property int current: 0
+            readonly property string titles: JSON.stringify(bar.notices.map(n=>[n.id,n.title]))
+            readonly property real overflow: Math.max(0,banner.implicitWidth+32-width)
+            readonly property real startX: overflow>0 ? 16 : (width-banner.implicitWidth)/2
+            function reset() {
+                cycle.stop()
+                current=0
+                banner.y=0
+                banner.x=startX
+                if (visible && width>0) cycle.start()
+            }
+            onWidthChanged: Qt.callLater(reset)
+            onVisibleChanged: Qt.callLater(reset)
+            onTitlesChanged: Qt.callLater(reset)
+            Label {
+                id: banner
+                objectName: "noticeHeadline"
+                height: ticker.height
+                verticalAlignment: Text.AlignVCenter
+                text: bar.notices[ticker.current]?.title || ""
+                textFormat: Text.PlainText
+                font.pixelSize: 14
+                font.weight: Font.Medium
+                color: bar.ink
+            }
+            SequentialAnimation {
+                id:cycle
+                paused: bar.host.visibility===Window.Minimized
+                PauseAnimation { duration:1500 }
+                NumberAnimation {
+                    target:banner; property:"x"; to:ticker.startX-ticker.overflow
+                    duration:Math.round(ticker.overflow*1000/65)
+                }
+                PauseAnimation { duration:1500 }
+                NumberAnimation { target:banner; property:"y"; to:-ticker.height; duration:230; easing.type:Easing.InQuad }
+                ScriptAction { script: {
+                    ticker.current=(ticker.current+1)%Math.max(1,bar.notices.length)
+                    banner.x=ticker.startX
+                    banner.y=ticker.height
+                } }
+                NumberAnimation { target:banner; property:"y"; to:0; duration:250; easing.type:Easing.OutCubic }
+                onFinished: if (ticker.visible) cycle.start()
+            }
+            Repeater {
+                model: ticker.visible ? 2 : 0
+                Rectangle {
+                    required property int index
+                    width:Math.min(16,ticker.width/5); height:ticker.height
+                    x:index ? ticker.width-width : 0
+                    rotation:index ? 180 : 0
+                    gradient:Gradient {
+                        orientation:Gradient.Horizontal
+                        GradientStop { position:0; color:bar.color }
+                        GradientStop { position:0.5; color:Qt.alpha(bar.color,0.5) }
+                        GradientStop { position:1; color:Qt.alpha(bar.color,0) }
+                    }
+                }
+            }
         }
         Rectangle { visible: bar.admin; width: 1; height: 16; color: bar.theme.border }
         Label { visible: bar.admin; Layout.fillWidth: true; text: qsTr("Server administration"); color: bar.theme.dark ? "#d2e5ff" : bar.theme.textMuted }

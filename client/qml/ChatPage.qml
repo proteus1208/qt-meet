@@ -228,6 +228,7 @@ RowLayout {
             Field { id: aliasField; Layout.fillWidth: true; placeholderText: qsTr("Contact name"); maximumLength: 80 }
             Field { id: address; Layout.fillWidth: true; placeholderText: qsTr("Address"); maximumLength: 300 }
             ScrollView {
+                ScrollBar.vertical: ChatScrollBar {}
                 Layout.fillWidth: true
                 Layout.preferredHeight: 110
                 TextArea {
@@ -351,7 +352,7 @@ RowLayout {
                 Layout.leftMargin: 6
                 Label {
                     Layout.fillWidth: true
-                    text: root.people ? qsTr("People") : qsTr("Chats")
+                    text: qsTr("Chats")
                     font.pixelSize: 25
                     font.weight: Font.DemiBold
                 }
@@ -408,6 +409,23 @@ RowLayout {
                     glyph: "close"
                     hint: qsTr("Clear search")
                     onClicked: root.closeSearch()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !root.searchRoom
+                spacing: 4
+                ActionButton {
+                    objectName: "recentTab"
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 34
+                    text: qsTr("Recent"); kind: root.people ? "quiet" : "selected"
+                    onClicked: root.chatsRequested()
+                }
+                ActionButton {
+                    objectName: "nav1"
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 34
+                    text: qsTr("Contacts"); kind: root.people ? "selected" : "quiet"
+                    onClicked: root.peopleRequested()
                 }
             }
             ChatSearchPane {
@@ -543,14 +561,14 @@ RowLayout {
                                 visible: !!contact.typing
                                 sender: contact.typing
                             }
-                            Label {
+                            EmojiPreview {
+                                objectName: contact.directory ? "" : "lastMessage-" + contact.model.conversationId
                                 Layout.fillWidth: true
                                 visible: !contact.typing
-                                text: contact.queued ? (contact.queued.failed ? qsTr("Not sent · ") : "")+contact.queued.body
+                                catalog: Session.account.emoji || []
+                                body: contact.queued ? (contact.queued.failed ? qsTr("Not sent · ") : "")+contact.queued.body
                                     : contact.directory ? root.theme.presenceText(contact.model.presence,Chat.presenceTimes[String(contact.peer)])
-                                    : contact.model.lastText.replace(/\s+/g, " ")
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
+                                    : contact.model.lastText
                                 font.pixelSize: 13
                                 color: root.theme.textMuted
                             }

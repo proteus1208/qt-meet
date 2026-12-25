@@ -79,6 +79,17 @@ BandwidthProfile BandwidthProfile::fromTier(int tier)
     return fromVideoBitrateKbps(kAnchors[clampTier(tier)].kbps);
 }
 
+void BandwidthProfile::preserveDetail(int sourceWidth,int sourceHeight,int availableKbps)
+{
+    if (sourceWidth<2 || sourceHeight<2) return;
+    // H.264 4:2:0 requires even dimensions. Reserve about 0.2 bits per
+    // pixel per update and sacrifice motion before shrinking UI text.
+    width=sourceWidth & ~1;
+    height=sourceHeight & ~1;
+    fps=qBound(1,int(qint64(availableKbps)*5000/(qint64(width)*height)),12);
+    gopFrames=qMax(4,fps*2);
+}
+
 BandwidthProfile BandwidthProfile::fromVideoBitrateKbps(int kbps, bool screen, ScreenMode mode)
 {
     BandwidthProfile p;
@@ -99,8 +110,7 @@ BandwidthProfile BandwidthProfile::fromVideoBitrateKbps(int kbps, bool screen, S
     p.fps = geo.fps;
     // Trade motion for the extra pixels needed to read small desktop text.
     if (screen && mode == ScreenMode::Quality) {
-        // Spend the same network budget on detail. Keep a minimum motion rate
-        // and still step down resolution when a slow receiver requires it.
+        // Startup and codec fallback until actual capture dimensions are available.
         if (kbps >= 1900) {
             p.width = 1920; p.height = 1080;
         } else if (kbps >= 1000) {

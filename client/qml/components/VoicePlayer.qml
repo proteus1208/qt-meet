@@ -7,13 +7,14 @@ import "../theme"
 
 RowLayout {
     id: root
+    property var mediaChat: Chat
     required property string fileId
     required property bool selected
     property bool note:false
     property bool failed:false
     onSelectedChanged: failed=false
     Connections {
-        target:Chat
+        target: root.mediaChat
         function onPreviewReady(key,url) {
             if (!root.note || key!=="voice:"+root.fileId || !root.selected) return
             if (!url.toString()) { root.stop(); root.failed=true }
@@ -33,7 +34,7 @@ RowLayout {
             objectName: "voicePlayback"
             audioOutput: AudioOutput {}
             Component.onCompleted: {
-                source=root.note ? Chat.voiceNote(root.fileId) : Chat.attachmentUrl(root.fileId)
+                source=root.note ? root.mediaChat.voiceNote(root.fileId) : Chat.attachmentUrl(root.fileId)
                 if (source.toString()) play()
             }
             onMediaStatusChanged: if (mediaStatus === MediaPlayer.EndOfMedia) root.stop()

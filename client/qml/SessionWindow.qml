@@ -67,6 +67,11 @@ ApplicationWindow {
     palette.highlightedText: "white"
     palette.placeholderText: theme.textDim
 
+    function openMeetingChat() {
+        if (mini) switchSize()
+        bringForward()
+        if (kind==="MeetingView" && view.item) view.item.openChat()
+    }
     function bringForward() {
         if (visibility === Window.Minimized) Shell.setMaximized(win,false)
         show()
@@ -109,7 +114,7 @@ ApplicationWindow {
         function onSessionChanged() { if (!Session.loggedIn && !win.closingNow) win.close() }
     }
     Shortcut { sequence: "F11"; onActivated: win.toggleFull() }
-    Shortcut { enabled: win.kind !== "PlayerPage" && win.full; sequence: "Escape"; onActivated: win.toggleFull() }
+    Shortcut { enabled: win.kind !== "PlayerPage" && win.full && !view.item?.focused; sequence: "Escape"; onActivated: win.toggleFull() }
     header: DesktopHeader {
         host: win
         visible: !win.full

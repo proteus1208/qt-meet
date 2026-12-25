@@ -16,25 +16,30 @@ Page {
     background: Rectangle { color: "#14171c" }
     readonly property var host: Window.window
     readonly property bool focused: stage.focused
+    function openChat() {
+        stage.focusKey=""
+        chatPanel.open=true
+    }
     Component.onCompleted: {
         if (page.sessionCall.meetingConversationId && page.conversation.activeConversationId !== page.sessionCall.meetingConversationId)
             page.conversation.openConversation(page.sessionCall.meetingConversationId, page.sessionCall.meetingTitle)
     }
 
     SessionStatus {
+        visible: !page.focused
         sessionCall: page.sessionCall
         compact: page.small
         participants: stage.participants
         anchors.top: parent.top; anchors.topMargin: 10
         anchors.left: parent.left; anchors.leftMargin: 16
-        anchors.right: parent.right; anchors.rightMargin: codeButton.visible ? codeButton.width+30 : 12
+        anchors.right: parent.right; anchors.rightMargin: chatPanel.widthHint+(codeButton.visible ? codeButton.width+30 : 12)
         z: 3
     }
     ActionButton {
         id: codeButton
         visible: !page.small && !page.focused
         anchors.top: parent.top; anchors.topMargin: 10
-        anchors.right: parent.right; anchors.rightMargin: 16
+        anchors.right: parent.right; anchors.rightMargin: chatPanel.widthHint+16
         glyph: copied.running ? "check" : "copy"
         text: copied.running ? qsTr("Copied") : page.sessionCall.meetingCode
         hint: qsTr("Copy meeting code")
@@ -50,14 +55,14 @@ Page {
         objectName: "meetingStage"
         color: "#14171c"
         anchors.fill: parent
-        anchors.margins: page.small || page.focused ? 0 : 8
-        anchors.topMargin: page.focused || page.small ? 0 : 48
-        anchors.rightMargin: chatPanel.widthHint + (page.focused || page.small ? 0 : 8)
-        anchors.bottomMargin: page.small ? 55 : 80
+        anchors.margins: page.small ? 2 : page.focused ? 0 : 8
+        anchors.topMargin: page.small ? 2 : page.focused ? 0 : 48
+        anchors.rightMargin: chatPanel.widthHint + (page.small ? 2 : page.focused ? 0 : 8)
+        anchors.bottomMargin: page.small ? 56 : page.focused ? 0 : 80
     }
     CallMediaControls {
         stage: stage
-        visible: !page.small
+        visible: !page.small && !page.focused
         sessionCall: page.sessionCall
         conversation: page.conversation
         anchors.horizontalCenter: parent.horizontalCenter
@@ -68,5 +73,5 @@ Page {
         onLeaveRequested: page.sessionCall.leaveMeeting()
         onChatRequested: chatPanel.open = !chatPanel.open
     }
-    InCallChatPanel { sessionCall: page.sessionCall; conversation: page.conversation; id: chatPanel; title: qsTr("Meeting chat") }
+    InCallChatPanel { visible: open && !page.focused; sessionCall: page.sessionCall; conversation: page.conversation; id: chatPanel; title: qsTr("Meeting chat") }
 }

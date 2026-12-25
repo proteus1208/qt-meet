@@ -5,7 +5,7 @@ param(
     [ValidateRange(1,64)] [int]$Jobs = 6,
     [switch]$SkipBuild,
     [switch]$StageOnly,
-    [string]$Version = '1.0.18'
+    [string]$Version = '1.0.19'
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected major.minor.patch' }

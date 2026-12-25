@@ -61,6 +61,7 @@ ExplorerController::ExplorerController(NetworkClient *network, SessionController
             m_files->clear();
             m_expanded.clear();
             m_folders.clear();
+            m_branches.clear();
             m_treeRequests.clear();
             selectEntry(-1);
             Q_EMIT treeChanged();
@@ -125,7 +126,7 @@ QVariantList ExplorerController::folderTree() const
         const auto name = depth ? path.section('/', -1) : tr("Library");
         result.append(QVariantMap{{"name",name},{"path",path},{"depth",depth},
                                   {"expanded",m_expanded.contains(path)},
-                                  {"expandable",!m_folders.contains(path) || !m_folders.value(path).isEmpty()}});
+                                  {"expandable",m_branches.contains(path)}});
         if (!m_expanded.contains(path)) return;
         const auto children = m_folders.value(path);
         for (const auto &child : children) self(self,child,depth + 1);
@@ -134,8 +135,20 @@ QVariantList ExplorerController::folderTree() const
     return result;
 }
 
+void ExplorerController::selectFolder(const QString &path)
+{
+    // One request opens the folder and refreshes its children. A delayed
+    // response must never expand a branch the user has already closed.
+    if (m_branches.contains(path)) {
+        if (!m_expanded.remove(path)) m_expanded.insert(path);
+        Q_EMIT treeChanged();
+    }
+    requestListing(path,false,false);
+}
+
 void ExplorerController::toggleFolder(const QString &path)
 {
+    if (!m_branches.contains(path)) return;
     if (!m_expanded.remove(path)) {
         m_expanded.insert(path);
         requestListing(path, true);
@@ -150,11 +163,26 @@ void ExplorerController::updateTree(const proto::DirListRes &listing, bool expan
     QStringList children;
     for (const auto &entry : listing.entries()) {
         if (!entry.is_dir()) continue;
-        children.append((path == "/" ? path : path + "/") + QString::fromStdString(entry.name()));
+        const QString child=(path == "/" ? path : path + "/") + QString::fromStdString(entry.name());
+        children.append(child);
+        // Older servers do not send a hint. Learn the actual value on open.
+        if (entry.has_has_subfolders() ? entry.has_subfolders() : !m_folders.value(child).isEmpty())
+            m_branches.insert(child);
+        else {
+            m_branches.remove(child);
+            m_expanded.remove(child);
+            m_folders.remove(child);
+        }
     }
     m_folders[path] = children;
+    if (children.isEmpty()) {
+        m_branches.remove(path);
+        m_expanded.remove(path);
+    } else {
+        m_branches.insert(path);
+        if (expand) m_expanded.insert(path);
+    }
     if (expand) {
-        m_expanded.insert(path);
         while (path != "/") {
             path = path.left(qMax(qsizetype(1),path.lastIndexOf('/')));
             m_expanded.insert(path);
@@ -268,7 +296,7 @@ void ExplorerController::selectEntry(int row)
     Q_EMIT selectionChanged();
 }
 
-void ExplorerController::requestListing(const QString &path, bool treeOnly)
+void ExplorerController::requestListing(const QString &path, bool treeOnly, bool expand)
 {
     if (!m_session->loggedIn())
         return;
@@ -287,7 +315,7 @@ void ExplorerController::requestListing(const QString &path, bool treeOnly)
     }
 
     auto *watcher = new QFutureWatcher<proto::Envelope>(this);
-    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, seq, path, treeOnly] {
+    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, seq, path, treeOnly, expand] {
         watcher->deleteLater();
         if (treeOnly) {
             if (m_treeRequests.value(path) != seq) return;
@@ -313,7 +341,7 @@ void ExplorerController::requestListing(const QString &path, bool treeOnly)
         }
         if (!reply.has_dir_list_res())
             return;
-        updateTree(reply.dir_list_res(), !treeOnly);
+        updateTree(reply.dir_list_res(), !treeOnly && expand);
         if (!treeOnly) onListing(reply.dir_list_res());
     });
     watcher->setFuture(m_network->request(env, 15000));

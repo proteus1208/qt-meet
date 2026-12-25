@@ -100,7 +100,7 @@ std::optional<proto::ChatSearchRes> searchVisible(QSqlDatabase db,UserId viewer,
         LEFT JOIN meetings mt ON mt.conversation_id=c.id
         LEFT JOIN cleared_chats h ON h.user_id=own.user_id AND h.conversation_id=c.id
         LEFT JOIN files f ON f.file_id=m.file_id
-        WHERE (m.recipient=0 OR m.recipient=own.user_id) AND m.deleted=0 AND m.id>coalesce(h.through_id,0) AND coalesce(s.archived,0)=0
+        WHERE c.kind<>1 AND (m.recipient=0 OR m.recipient=own.user_id) AND m.deleted=0 AND m.id>coalesce(h.through_id,0) AND coalesce(s.archived,0)=0
         AND m.id<?)";
     QVariantList args{qint64(viewer),r.before_message_id() ? qint64(r.before_message_id()) : std::numeric_limits<qint64>::max()};
     if (r.conversation_id()) {

@@ -82,7 +82,7 @@ PanelSurface {
         onCountChanged: if (count) currentIndex = 0
         orientation: box.people ? ListView.Vertical : ListView.Horizontal
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: box.people ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        ScrollBar.vertical: ChatScrollBar { policy: box.people ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
         WheelHandler {
             enabled: !box.people
             target: null
@@ -122,6 +122,7 @@ PanelSurface {
                 Image {
                     width: 26; height: 26
                     anchors.centerIn: parent
+                    sourceSize: Qt.size(26, 26)
                     source: choice.person ? "" : Emoji.source(choice.modelData.split(" ")[0],box.catalog)
                 }
                 text: choice.text

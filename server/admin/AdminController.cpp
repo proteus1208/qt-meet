@@ -1,5 +1,6 @@
 #include "AdminController.h"
 #include <QStorageInfo>
+#include <QRegularExpression>
 
 #include <algorithm>
 
@@ -17,6 +18,7 @@
 #include <QTimer>
 #include "rtc/MulticastVideo.h"
 #include <QtConcurrent>
+#include "ActivityHistory.h"
 #include <QFutureWatcher>
 #include <QtGlobal>
 
@@ -209,6 +211,13 @@ void AdminController::inspectStorage(bool clean)
     job->setFuture(m_server->storage()->storageReport(clean ? StorageManager::Confirmed : StorageManager::Preview));
 }
 
+QUrl AdminController::noticeUrl(const QString &asset) const
+{
+    static const QRegularExpression valid("^[a-f0-9-]{36}[.](png|bin)$");
+    if (!valid.match(asset).hasMatch()) return {};
+    return QUrl::fromLocalFile(m_server->settings().dataDir+"/blobs/notices/"+asset);
+}
+
 void AdminController::manageAccount(qint64 uid,const QVariantMap &request)
 {
     if (!running()) return;
@@ -240,6 +249,81 @@ void AdminController::manageAccount(qint64 uid,const QVariantMap &request)
         watcher->setFuture(m_server->storage()->account(uid,command,true));
     };
     const auto op=request.value("op").toString();
+    if (!uid && (op=="NOTICE_SAVE" || op=="NOTICE_DELETE")) {
+        // The picker supplies local URLs only to this desktop controller.
+        // Never send paths to the database or to subscribed clients.
+        const auto folder=m_server->settings().dataDir+"/blobs/notices/";
+        auto *importer=new QFutureWatcher<QVariantMap>(this);
+        connect(importer,&QFutureWatcherBase::finished,this,[this,importer,epoch,folder,op] {
+            importer->deleteLater();
+            auto command=importer->result();
+            const auto created=command.take("createdPaths").toStringList();
+            if (command.contains("error") || !running() || epoch!=m_spaceSession) {
+                for (const auto &path:created) QFile::remove(path);
+                if (running() && epoch==m_spaceSession) Q_EMIT accountReady(0,command);
+                return;
+            }
+            auto *job=new QFutureWatcher<QVariantMap>(this);
+            connect(job,&QFutureWatcherBase::finished,this,[this,job,created,epoch,op] {
+                job->deleteLater();
+                auto result=job->result();
+                if (result.contains("error")) {
+                    for (const auto &path:created) QFile::remove(path);
+                } else {
+                    for (const auto &asset:result.take("removedAssets").toStringList()) {
+                        const auto path=noticeUrl(asset).toLocalFile();
+                        if (!path.isEmpty()) QFile::remove(path);
+                    }
+                }
+                result["adminCommand"]=op;
+                if (running() && epoch==m_spaceSession) Q_EMIT accountReady(0,result);
+            });
+            job->setFuture(m_server->storage()->account(0,command,true));
+        });
+        importer->setFuture(QtConcurrent::run([request,folder,op] {
+            auto data=request;
+            QStringList created;
+            const auto fail=[&](const QString &message) {
+                return QVariantMap{{"error",message},{"createdPaths",created},{"adminCommand",op}};
+            };
+            QVariantList attachments;
+            if (op=="NOTICE_SAVE") {
+                if (data["attachments"].toList().size()>16) return fail(tr("Choose up to 16 attachments."));
+                if (!QDir().mkpath(folder)) return fail(tr("Cannot create the notices folder."));
+                for (const auto &input:data["attachments"].toList()) {
+                    const auto row=input.toMap();
+                    const auto source=row.value("source").toUrl().toLocalFile();
+                    if (source.isEmpty()) {
+                        if (row.value("asset").toString().isEmpty()) return fail(tr("Choose a local file."));
+                        attachments.append(row);
+                        continue;
+                    }
+                    const QFileInfo file(source);
+                    if (!file.isFile() || !file.size()) return fail(tr("Cannot read %1.").arg(file.fileName()));
+                    const bool image=row.value("image").toBool();
+                    const auto asset=QUuid::createUuid().toString(QUuid::WithoutBraces)+(image?".png":".bin");
+                    const auto path=folder+asset;
+                    created.append(path);
+                    if (image) {
+                        QImageReader reader(source);
+                        const auto size=reader.size();
+                        if (!size.isValid() || qint64(size.width())*size.height()>64000000)
+                            return fail(tr("Choose a readable image under 64 megapixels."));
+                        reader.setAutoTransform(true);
+                        if (size.width()>2560 || size.height()>2560)
+                            reader.setScaledSize(size.scaled(2560,2560,Qt::KeepAspectRatio));
+                        if (!reader.read().save(path,"PNG")) return fail(tr("Cannot store this image."));
+                    } else if (!QFile::copy(source,path)) return fail(tr("Cannot store this attachment."));
+                    attachments.append(QVariantMap{{"asset",asset},{"image",image},{"name",file.fileName()},
+                                                  {"size",QFileInfo(path).size()}});
+                }
+            }
+            data["attachments"]=attachments;
+            data["createdPaths"]=created;
+            return data;
+        }));
+        return;
+    }
     const auto source=request.value("source").toUrl().toLocalFile();
     if (op!="ISSUE" && (op!="EMOJI" || source.isEmpty())) { submit(request); return; }
     const auto folder=m_server->settings().dataDir+"/blobs/collectibles/";
@@ -297,9 +381,33 @@ void AdminController::searchAudit(qint64 chat,const QString &query,bool removedO
     watcher->setFuture(m_server->storage()->audit(chat,query,removedOnly,after));
 }
 
-QVariantMap AdminController::activity(int days) const
+void AdminController::requestActivity(int days)
 {
-    return m_server->activity(days);
+    if (!QList<int>{1,7,30,365,0}.contains(days) || m_activityJobs.contains(days)) return;
+    const auto now=QDateTime::currentDateTime();
+    const auto cached=m_activityCache.value(days);
+    const auto stamp=cached.value("calculated").toDateTime();
+    if (stamp.date()==now.date() && stamp.secsTo(now)>=0 && stamp.secsTo(now)<3600) {
+        Q_EMIT activityReady(days,cached);
+        return;
+    }
+    m_server->flushActivity();
+    m_activityJobs.insert(days);
+    const auto folder=m_server->settings().dataDir;
+    auto *job=new QFutureWatcher<QVariantMap>(this);
+    connect(job,&QFutureWatcherBase::finished,this,[this,job,days] {
+        m_activityJobs.remove(days);
+        job->deleteLater();
+        const auto data=job->result();
+        m_activityCache.insert(days,data);
+        Q_EMIT activityReady(days,data);
+    });
+    job->setFuture(QtConcurrent::run([days,folder,now] {
+        ActivityHistory reader(folder);
+        auto result=reader.report(days,now);
+        result["calculated"]=now;
+        return result;
+    }));
 }
 
 QVariantList AdminController::ports() const

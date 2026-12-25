@@ -147,6 +147,7 @@ ColumnLayout {
             spacing:12
             Note { text:qsTr("Leave data or pins blank for unlimited use. Zero disables them. Choose metered services in Network usage.") }
             ScrollView {
+                ScrollBar.vertical: ChatScrollBar {}
                 id:planScroll; Layout.fillWidth:true; Layout.fillHeight:true
                 contentWidth:availableWidth; clip:true
                 RowLayout {
@@ -306,6 +307,7 @@ ColumnLayout {
             enabled: !page.busy && !!page.planState.price
             currentIndex: page.tab
             ScrollView {
+                ScrollBar.vertical: ChatScrollBar {}
                 id: settings
                 clip: true
                 contentWidth: availableWidth

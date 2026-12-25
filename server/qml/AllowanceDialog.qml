@@ -45,6 +45,7 @@ AppDialog {
         spacing:14
         Label { text:qsTr("Pricing & usage"); font.pixelSize:22; font.bold:true }
         ScrollView {
+            ScrollBar.vertical: ChatScrollBar {}
             id:scroll
             Layout.fillWidth:true; Layout.fillHeight:true
             contentWidth:availableWidth; clip:true

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QSet>
 #include <QList>
 
 #include "common/Ids.h"
@@ -69,6 +70,9 @@ private:
 
     bool grouped(int previous) const;
     void regroup(int row);
+    int insertionRow(MessageId id) const;
+    // Confirmed messages are sorted by server id. Pending sends form a short suffix.
+    QSet<QPair<UserId,QByteArray>> m_delivered;
     QList<Item>    m_items;
     ConversationId m_conversation = 0;
     UserId         m_me = 0;

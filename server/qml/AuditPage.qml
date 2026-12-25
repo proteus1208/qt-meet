@@ -9,6 +9,7 @@ import "components/Emoji.js" as Emoji
 Item {
     id: page
     readonly property Theme theme: Theme {}
+    property var catalog: []
     property var rooms: []
     property var lookup: ({})
     property var results: []
@@ -255,7 +256,7 @@ Item {
                             leftPadding: 13; rightPadding: 13; topPadding: 5; bottomPadding: 5
                             background: Rectangle { color: page.theme.surfaceHover; radius: 15 }
                         }
-                        readonly property string emojiImage:!modelData.attachment ? Emoji.source((modelData.body||"").trim(),[]) : ""
+                        readonly property string emojiImage:!modelData.attachment ? Emoji.source((modelData.body||"").trim(),page.catalog) : ""
                         readonly property bool outgoing: modelData.username===page.primaryAuthor
                         Avatar {
                             id: face; visible:entry.last
@@ -315,14 +316,16 @@ Item {
                                 }
                                 Image {
                                     anchors.horizontalCenter:parent.horizontalCenter
-                                    width:68; height:68; sourceSize:Qt.size(96,96)
+                                    width:68; height:68; smooth:true; mipmap:true
                                     source:entry.emojiImage; visible:!!entry.emojiImage
                                 }
                                 Label {
                                     id: body; visible:!entry.emojiImage
                                     width: parent.width
-                                    text: page.message(entry.modelData)
-                                    textFormat: Text.PlainText
+                                    readonly property string raw: page.message(entry.modelData)
+                                    readonly property var rendered: visible ? Emoji.inlineMessage(raw,page.catalog,20) : null
+                                    text: rendered?.html || Emoji.escapeText(raw)
+                                    textFormat: Text.StyledText
                                     wrapMode: Text.Wrap
                                     font.pixelSize: 15
                                 }
@@ -330,13 +333,15 @@ Item {
                             }
                         }
                     }
-                    footer: ActionButton {
-                        width: entries.width-10
-                        visible: !!page.next
-                        height: visible ? 44 : 0
-                        text: page.busy ? qsTr("Loading…") : qsTr("Load newer messages")
-                        enabled: !page.busy
-                        onClicked: page.refresh(true)
+                    onContentYChanged: if (!fetchNext.running) fetchNext.start()
+                    Timer {
+                        id: fetchNext
+                        interval: 24
+                        onTriggered: {
+                            if (!entries.visible || page.busy || !page.next || delay.running || page.error) return
+                            const remaining=entries.contentHeight-(entries.contentY-entries.originY)-entries.height
+                            if (remaining < entries.height*1.5) page.refresh(true)
+                        }
                     }
                     Label {
                         anchors.centerIn: parent
@@ -375,6 +380,7 @@ Item {
                 color: page.theme.danger
             }
             ScrollView {
+                ScrollBar.vertical: ChatScrollBar {}
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 TextArea {

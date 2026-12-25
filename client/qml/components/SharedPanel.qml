@@ -56,7 +56,13 @@ Rectangle {
             visible: panel.personal
             Layout.fillWidth: true
             spacing: 8
-            Avatar { Layout.alignment: Qt.AlignHCenter; size: panel.height>600 ? 72 : 44; userId:panel.peer; seed: panel.peer; name: Chat.activePeerName }
+            Avatar {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: frameTop
+                Layout.bottomMargin: frameBottom
+                size: panel.height>600 ? 72 : 44
+                userId:panel.peer; seed: panel.peer; name: Chat.activePeerName
+            }
             Label { Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter; textFormat:Text.PlainText; elide:Text.ElideRight; text:Chat.activePeerName; font.pixelSize:17; font.bold:true }
             Label { Layout.alignment:Qt.AlignHCenter; color:panel.theme.textMuted; text:panel.theme.presenceText(Chat.activePeerPresence,Chat.presenceTimes[String(Chat.activePeerId)]); font.pixelSize:12 }
             RowLayout {

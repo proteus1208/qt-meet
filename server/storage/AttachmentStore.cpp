@@ -338,9 +338,9 @@ bool save(QSqlDatabase db,const QString &root,StorageManager &store,const FileRe
             if (!found) throw QStringLiteral("Unknown attachment folder.");
         }
         // Attachment IDs are immutable. Changed content always gets a new ID.
-        run(db,"INSERT INTO files(file_id,name,mime,sha256,blob_path,size,received,owner,complete,created_ms,orphan_ms,folder) "
-               "VALUES(?,?,?,?,?,?,?,?,1,?,?,?)",{file.fileId,file.name,file.mime,file.sha256,path,
-               qint64(file.size),qint64(file.size),qint64(file.owner),file.createdMs ? file.createdMs : now,now,key});
+        run(db,"INSERT INTO files(file_id,name,mime,sha256,blob_path,size,received,owner,complete,created_ms,orphan_ms,folder,upload_room) "
+               "VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?)",{file.fileId,file.name,file.mime,file.sha256,path,
+               qint64(file.size),qint64(file.size),qint64(file.owner),file.createdMs ? file.createdMs : now,now,key,qint64(file.uploadRoom)});
         run(db,"DELETE FROM blob_cleanup WHERE sha256=?",{file.sha256});
         fit(db,changes,file,cap,now);
         if (!db.commit()) throw QStringLiteral("Could not commit file.");
@@ -355,6 +355,43 @@ bool save(QSqlDatabase db,const QString &root,StorageManager &store,const FileRe
     }
     changes.owners.insert(file.owner);
     publish(db,root,store,changes);
+    return true;
+}
+
+bool endMeeting(QSqlDatabase db,const QString &root,StorageManager &store,const QString &meeting)
+{
+    // Revoke access and remove history atomically. Only unlink unreferenced
+    // content after commit, using the same durable retry queue as quota cleanup.
+    if (meeting.isEmpty() || !db.transaction()) return false;
+    Changes changes;
+    qint64 room=0;
+    try {
+        room=scalar(db,"SELECT t.conversation_id FROM meetings t JOIN conversations c "
+            "ON c.id=t.conversation_id WHERE t.meeting_id=? AND c.kind=?",
+            {meeting,int(ConversationRecord::Kind::Meeting)});
+        if (!room) { db.rollback(); return false; }
+        auto files=run(db,"SELECT file_id,sha256,owner FROM files WHERE upload_room=? OR file_id IN "
+                       "(SELECT file_id FROM messages WHERE conversation_id=? AND file_id IS NOT NULL)",{room,room});
+        QList<QVariantList> candidates;
+        while (files.next()) candidates.append({files.value(0),files.value(1),files.value(2)});
+        files.finish();
+        run(db,"DELETE FROM meetings WHERE meeting_id=?",{meeting});
+        run(db,"DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?)",{room});
+        run(db,"DELETE FROM chat_reads WHERE conversation_id=?",{room});
+        run(db,"DELETE FROM audit_deleted WHERE conversation_id=?",{room});
+        run(db,"DELETE FROM audit_rooms WHERE conversation_id=?",{room});
+        run(db,"DELETE FROM conversations WHERE id=?",{room});
+        const auto now=QDateTime::currentMSecsSinceEpoch();
+        for (const auto &f:candidates)
+            dropRecord(db,changes,f[0].toString(),f[1].toString(),f[2].toULongLong(),now);
+        if (!db.commit()) throw QStringLiteral("Could not finish meeting cleanup.");
+    } catch (const QString &error) {
+        db.rollback();
+        qCWarning(lcStorage)<<error;
+        return false;
+    }
+    publish(db,root,store,changes);
+    Q_EMIT store.messageChanged(room);
     return true;
 }
 

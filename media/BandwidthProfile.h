@@ -23,6 +23,7 @@ struct BandwidthProfile
 
     bool sameGeometry(const BandwidthProfile &other) const;
 
+    void preserveDetail(int sourceWidth,int sourceHeight,int availableKbps);
     enum class ScreenMode { Balanced, Quality, Responsive };
     static BandwidthProfile fromVideoBitrateKbps(int kbps, bool screen = false,
                                                  ScreenMode mode = ScreenMode::Balanced);
