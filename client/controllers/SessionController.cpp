@@ -1,4 +1,5 @@
 #include "SessionController.h"
+#include "common/ChatSpaceModel.h"
 
 #include <QFutureWatcher>
 #include <QJsonDocument>
@@ -18,6 +19,10 @@ SessionController::SessionController(NetworkClient *network, QObject *parent)
     : QObject(parent)
     , m_network(network)
 {
+    m_presenceHeartbeat=new QTimer(this);
+    m_presenceHeartbeat->setInterval(25000);
+    connect(m_presenceHeartbeat,&QTimer::timeout,this,&SessionController::publishChatFocus);
+    connect(this,&SessionController::sessionChanged,this,&SessionController::publishChatFocus);
     connect(m_network,&NetworkClient::envelopeReceived,this,[this](const proto::Envelope &e) {
         if (!m_loggedIn || !e.has_account_changed()) return;
         if (m_accountBusy) m_refreshAccount=true;
@@ -48,6 +53,31 @@ SessionController::SessionController(NetworkClient *network, QObject *parent)
         if (m_busy)
             failLogin(msg, true);
     });
+}
+
+void SessionController::chatViewDestroyed(QObject *source)
+{
+    if (m_focusedChats.remove(source) && m_focusedChats.isEmpty()) publishChatFocus();
+}
+
+void SessionController::setChatFocused(QObject *source,bool active)
+{
+    if (!source || m_focusedChats.contains(source)==active) return;
+    if (!active) { chatViewDestroyed(source); return; }
+    if (source!=this) connect(source,&QObject::destroyed,this,&SessionController::chatViewDestroyed,Qt::UniqueConnection);
+    m_focusedChats.insert(source);
+    if (m_focusedChats.size()==1) publishChatFocus();
+}
+
+void SessionController::publishChatFocus()
+{
+    const bool active=!m_focusedChats.isEmpty();
+    if (!active || !m_loggedIn) m_presenceHeartbeat->stop();
+    if (!m_loggedIn) return;
+    if (active && !m_presenceHeartbeat->isActive()) m_presenceHeartbeat->start();
+    auto e=EnvelopeFactory::event();
+    e.mutable_presence_evt()->set_presence(active ? proto::PRESENCE_ONLINE : proto::PRESENCE_OFFLINE);
+    m_network->post(e);
 }
 
 bool SessionController::loggedIn() const
@@ -315,6 +345,37 @@ void SessionController::requestGifts(qint64 peer)
     watcher->setFuture(m_network->request(e));
 }
 
+QString SessionController::portrait(qint64 peer,qint64 version)
+{
+    if (!m_loggedIn || peer<=0 || version<=0) return {};
+    const auto key=QString::number(peer)+"/"+QString::number(version);
+    if (auto *cached=m_portraits.object(key)) return *cached;
+    if (m_loadingPortraits.contains(key)) return {};
+    m_loadingPortraits.insert(key);
+    auto envelope=EnvelopeFactory::request();
+    auto *req=envelope.mutable_account_request();
+    req->set_action(proto::AccountRequest::STATUS);
+    req->set_recipient(peer);
+    auto *watcher=new QFutureWatcher<proto::Envelope>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,peer,version,key,session=m_accountSession] {
+        watcher->deleteLater();
+        if (session!=m_accountSession || !m_loggedIn) return;
+        m_loadingPortraits.remove(key);
+        try {
+            const auto reply=watcher->result();
+            const auto data=QJsonDocument::fromJson(QByteArray::fromStdString(reply.account_result().state_json())).toVariant().toMap();
+            const auto image=data.value("picture").toString();
+            if (image.isEmpty()) return;
+            m_portraits.insert(key,new QString(image));
+            Q_EMIT portraitReady(peer,version,image);
+        } catch (const std::exception &) {
+            // Leave initials visible. A later view can retry this portrait.
+        }
+    });
+    watcher->setFuture(m_network->request(envelope));
+    return {};
+}
+
 void SessionController::accountAction(const QVariantMap &request)
 {
     if (!m_loggedIn || m_accountBusy) return;
@@ -326,6 +387,14 @@ void SessionController::accountAction(const QVariantMap &request)
     r->set_item(request.value("item").toLongLong());
     r->set_seller(request.value("seller").toLongLong());
     if (op==proto::AccountRequest::GIFT_PROFILE) return;
+    if (op==proto::AccountRequest::AVATAR) {
+        proto::SpaceRequest image;
+        if (!prepareSpacePhoto(&image,request.value("source").toUrl())) {
+            Q_EMIT accountResult(tr("Choose a readable image under 64 megapixels."),true);
+            return;
+        }
+        r->set_photo(image.photo());
+    }
     r->set_amount(request.value("amount").toLongLong());
     r->set_recipient(request.value("recipient").toULongLong());
     r->set_price(request.value("price").toLongLong());
@@ -363,6 +432,8 @@ void SessionController::clearSession()
     m_loggedIn = false;
     ++m_accountSession;
     m_account.clear();
+    m_portraits.clear();
+    m_loadingPortraits.clear();
     m_accountBusy=m_refreshAccount=false;
     Q_EMIT accountChanged();
     m_token.clear();

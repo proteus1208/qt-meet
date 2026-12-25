@@ -18,8 +18,8 @@ Popup {
     }
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(910,parent.width - 32)
-    height: Math.min(600,parent.height - 32)
+    width: Math.min(panel.creating ? 490 : panel.focusedRoom ? 610 : 910,parent.width - 32)
+    height: Math.min(panel.creating ? 480 : 600,parent.height - 32)
     padding: 0
     modal: true
     focus: true

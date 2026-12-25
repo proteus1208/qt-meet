@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtMeet
+import QtMultimedia
 import "components"
 import "theme"
 
@@ -15,11 +16,27 @@ Page {
     readonly property Theme theme: Theme {}
     readonly property bool inCall: page.sessionCall.state === 3
     readonly property bool incoming: page.sessionCall.state === 2
-    background: Rectangle { color: page.theme.bg }
+    MediaPlayer {
+        id: ring; objectName: "callTone"
+        audioOutput: AudioOutput {}
+        loops: MediaPlayer.Infinite
+        source: page.incoming && Shell.notificationsEnabled ? "qrc:/sounds/call_incoming.mp3"
+                : page.sessionCall.state === 1 ? "qrc:/sounds/call_outgoing.mp3" : ""
+        autoPlay: true
+    }
+    background: Rectangle { color: "#14171c" }
+    SessionStatus {
+        sessionCall: page.sessionCall
+        visible: page.inCall
+        compact: page.small
+        anchors.top: parent.top; anchors.topMargin: 14
+        anchors.left: parent.left; anchors.leftMargin: 16
+        width: Math.max(0,parent.width-chatPanel.widthHint-30)
+        z: 3
+    }
     function connectCall() {
         if (!inCall || !page.sessionCall.peerId)
             return
-        page.sessionCall.attachLocalPreview(localTile.videoSink)
         if (page.conversation.activePeerId !== page.sessionCall.peerId)
             page.conversation.openConversationWith(page.sessionCall.peerId, page.sessionCall.peerName)
     }
@@ -29,50 +46,18 @@ Page {
     }
     Component.onCompleted: connectCall()
 
-    Item {
+    SessionStage {
         id: remoteTile
         objectName: "callStage"
         visible: page.inCall
-        TapHandler { onDoubleTapped: page.Window.window.toggleFull() }
+        direct: true
+        compact: page.small
+        sessionCall: page.sessionCall
         anchors.fill: parent
-        anchors.margins: page.theme.gapLg
-        anchors.rightMargin: chatPanel.widthHint + 16
-        anchors.bottomMargin: page.small ? 57 : 103
-        Repeater {
-            model: page.inCall ? page.sessionCall.participants : null
-            delegate: Loader {
-                id: participant
-                required property var model
-                anchors.fill: parent
-                active: model.userId === page.sessionCall.peerId
-                sourceComponent: VideoTile {
-                    objectName: "remoteVideo"
-                    displayName: participant.model.displayName
-                    seed: participant.model.userId
-                    voiceLevel: participant.model.voiceLevel
-                    audioOn: participant.model.audioOn
-                    videoOn: participant.model.videoOn
-                    Component.onCompleted: page.sessionCall.attachVideoSink(seed, videoSink)
-                    Component.onDestruction: if (seed) page.sessionCall.detachVideoSink(seed)
-                }
-            }
-        }
-    }
-    VideoTile {
-        id: localTile
-        visible: page.inCall && (!page.small || videoOn)
-        anchors.right: remoteTile.right
-        anchors.bottom: remoteTile.bottom
-        anchors.margins: 18
-        width: Math.min(240, remoteTile.width * 0.31)
-        height: Math.min(remoteTile.height * 0.40, width / Math.max(0.2, contentAspect))
-        isLocal: true
-        voiceLevel: page.sessionCall.localLevel
-        audioOn: page.sessionCall.micEnabled
-        videoOn: page.sessionCall.cameraEnabled || page.sessionCall.screenSharing
-        screenShare: page.sessionCall.screenSharing
-        displayName: Session.displayName
-        seed: Session.userId
+        anchors.leftMargin: shares && !page.small ? 12 : 0
+        anchors.rightMargin: chatPanel.widthHint + (shares && !page.small ? 12 : 0)
+        anchors.topMargin: shares && !page.small ? 56 : 0
+        anchors.bottomMargin: page.small ? 54 : controls.height
     }
     Column {
         visible: !page.inCall
@@ -95,13 +80,14 @@ Page {
                     NumberAnimation { from: 1.15; to: 1; duration: 950; easing.type: Easing.InOutSine }
                 }
             }
-            Avatar { anchors.centerIn: parent; name: page.sessionCall.peerName; seed: page.sessionCall.peerId; size: 128 }
+            Avatar { gradient: null; color: shades[1]; anchors.centerIn: parent; name: page.sessionCall.peerName; userId:page.sessionCall.peerId; seed: page.sessionCall.peerId; size: 128 }
         }
         Label {
             anchors.horizontalCenter: parent.horizontalCenter
             font.pixelSize: 28
             font.weight: Font.DemiBold
             textFormat: Text.PlainText
+            color: "white"
             text: page.sessionCall.peerName
             width: Math.min(implicitWidth, page.width - 140)
             horizontalAlignment: Text.AlignHCenter
@@ -109,7 +95,7 @@ Page {
         }
         Label {
             anchors.horizontalCenter: parent.horizontalCenter
-            color: page.theme.textMuted
+            color: "#c8cee3"
             font.pixelSize: 17
             text: page.incoming ? (page.sessionCall.videoCall ? qsTr("Incoming video call") : qsTr("Incoming voice call"))
                                 : qsTr("Calling…")
@@ -133,7 +119,7 @@ Page {
                 hint: cancelLabel.text
                 onClicked: page.incoming ? page.sessionCall.rejectCall() : page.sessionCall.hangup()
             }
-            Label { id: cancelLabel; anchors.horizontalCenter: parent.horizontalCenter; text: page.incoming ? qsTr("Decline") : qsTr("Cancel") }
+            Label { id: cancelLabel; color:"white"; anchors.horizontalCenter: parent.horizontalCenter; text: page.incoming ? qsTr("Decline") : qsTr("Cancel") }
         }
         Column {
             visible: page.incoming
@@ -155,14 +141,18 @@ Page {
                 }
                 onClicked: page.sessionCall.acceptCall()
             }
-            Label { id: answerLabel; anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("Answer") }
+            Label { id: answerLabel; color:"white"; anchors.horizontalCenter: parent.horizontalCenter; text: qsTr("Answer") }
         }
     }
-    CallMediaControls { sessionCall: page.sessionCall; conversation: page.conversation;
+    CallMediaControls {
+        id: controls
+        stage: remoteTile
+        sessionCall: page.sessionCall
+        conversation: page.conversation
         visible: page.inCall && !page.small
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 16
+        anchors.bottomMargin: 0
         chatOpen: chatPanel.open
         onLeaveRequested: page.sessionCall.hangup()
         onChatRequested: chatPanel.open = !chatPanel.open

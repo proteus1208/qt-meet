@@ -12,6 +12,7 @@
 #include "common/Ids.h"
 #include "common/Logger.h"
 #include "storage/StorageManager.h"
+#include "storage/Accounts.h"
 
 namespace qm {
 
@@ -389,6 +390,7 @@ void HttpMediaServer::serveBlob(QTcpSocket *socket, const QString &fileId, const
         return;
     }
 
+    socket->setProperty("qm_attachment_mime",file->mime);
     socket->setProperty("qm_admin_attachment",m_storage->adminAttachment(fileId).result());
     serveFileRange(socket, file->blobPath, request);
 }
@@ -440,7 +442,9 @@ void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolute
     const bool userFile=request.path=="/hosted" || request.path.startsWith("/files/");
     const auto payer=userFile && request.method=="GET" && !socket->property("qm_admin_attachment").toBool()
         ? tokenFromRequest(request) : 0;
-    const QString category=request.path=="/hosted" ? "downloads" : "chat_downloads";
+    const QString category=request.path=="/hosted"
+        ? (mime.startsWith("video/") ? QStringLiteral("folderVideo") : QStringLiteral("downloads"))
+        : accounts::attachmentTraffic(socket->property("qm_attachment_mime").toString(),true);
     // A decoder often opens the full file, reads only its header and seeks.
     // Charge the bytes queued, never the entire requested range on open.
     if (payer && m_storage && !m_storage->meter(payer,category,1,qMin<qint64>(length,65536),true).result()) {

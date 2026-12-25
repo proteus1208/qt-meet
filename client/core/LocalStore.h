@@ -13,6 +13,15 @@
 namespace qm {
 
 // Account-local media index and derived previews. Never persist the authenticated URLs.
+struct QueuedMessage {
+    proto::ChatSend send;
+    qint64 created=0;
+    QString failure;
+    quint64 sequence=0;
+    qint64 nextTry=0;
+    int attempts=0;
+};
+
 class LocalStore : public QObject
 {
     Q_OBJECT
@@ -21,6 +30,9 @@ public:
     ~LocalStore() override;
     void open(const QString &server, quint64 user);
     void close();
+    bool saveOutgoing(const QueuedMessage &item);
+    QList<QueuedMessage> outgoing() const;
+    void removeOutgoing(const QString &id);
     void index(const QList<proto::ChatEvt> &messages);
     QVariantList shared(quint64 conversation, const QString &kind, int limit) const;
     QVariantMap preferences(const QString &key) const;

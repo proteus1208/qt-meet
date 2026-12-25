@@ -53,7 +53,7 @@ ColumnLayout {
         spacing: 8
         clip: true
         model: Admin.bots
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: ChatScrollBar {}
         Label { visible: !bots.count; anchors.centerIn: parent; text: qsTr("No bots yet"); color: root.theme.textMuted }
         delegate: Rectangle {
             id: row
@@ -80,7 +80,7 @@ ColumnLayout {
             }
         }
     }
-    Dialog {
+    AppDialog {
         id: rotate
         width: 390
         property var botId
@@ -88,18 +88,18 @@ ColumnLayout {
         anchors.centerIn: parent
         modal: true
         title: qsTr("Replace this bot’s key?")
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        confirmLabel:qsTr("Replace key"); destructive:true
         contentItem: Label { text: qsTr("The current key will stop working immediately.") }
         onAccepted: root.issue(botId)
     }
-    Dialog {
+    AppDialog {
         id: secret
         parent: Overlay.overlay
         width: Math.min(650,parent.width-64)
         anchors.centerIn: parent
         title: qsTr("Copy the key now. It will only be shown once.")
         modal: true
-        standardButtons: Dialog.Close
+        closeOnly:true
         contentItem: RowLayout {
             Field { id: key; readOnly: true; Layout.fillWidth: true; selectByMouse: true }
             ActionButton { text: qsTr("Copy"); onClicked: { key.selectAll(); key.copy() } }

@@ -20,11 +20,9 @@ public:
 
     void handle(const RequestContext &context, const proto::Envelope &envelope) override;
 
-    void publishPresence(qm::UserId user, proto::Presence presence);
+    void publishPresence(qm::UserId user);
 
-public Q_SLOTS:
-    void onUserOnline(qm::UserId user);
-    void onUserOffline(qm::UserId user);
+
 
 private:
     void onSearch(const RequestContext &context, const proto::Envelope &envelope);

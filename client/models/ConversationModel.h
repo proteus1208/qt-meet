@@ -37,7 +37,7 @@ public:
     void order(const QStringList &pins);
     bool clearThrough(ConversationId id, MessageId through, bool remove);
     void markRead(ConversationId conversation);
-    void deleted(ConversationId conversation, MessageId id);
+    void deleted(ConversationId conversation, MessageId id, const QString &replacement = {});
     void syncSpaces(const QVariantList &spaces);
     void clear();
 

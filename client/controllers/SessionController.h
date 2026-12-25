@@ -1,5 +1,8 @@
 #pragma once
 #include <QVariantMap>
+#include <QCache>
+#include <QSet>
+#include <QTimer>
 #include <QUrl>
 
 #include <QObject>
@@ -42,9 +45,11 @@ class SessionController : public QObject
 public:
     explicit SessionController(NetworkClient *network, QObject *parent = nullptr);
 
+    Q_INVOKABLE void setChatFocused(QObject *source,bool active);
     bool    loggedIn() const;
     QVariantMap account() const { return m_account; }
     bool accountBusy() const { return m_accountBusy; }
+    Q_INVOKABLE QString portrait(qint64 peer,qint64 version);
     Q_INVOKABLE void requestGifts(qint64 peer);
     Q_INVOKABLE void accountAction(const QVariantMap &request);
     Q_INVOKABLE QUrl collectibleUrl(const QString &asset) const;
@@ -94,6 +99,7 @@ Q_SIGNALS:
     void sessionChanged();
     void giftsReady(qint64 peer,const QVariantList &items,const QVariantList &receipts);
     void accountChanged();
+    void portraitReady(qint64 peer,qint64 version,const QString &image);
     void accountResult(const QString &message,bool error);
     void busyChanged();
     void serverHostChanged();
@@ -124,10 +130,16 @@ private:
     quint64 m_attempt = 0;
     void onLoginReply(const proto::Envelope &reply);
 
+    QCache<QString,QString> m_portraits{128};
+    QSet<QString> m_loadingPortraits;
     QVariantMap m_account;
     bool m_accountBusy=false;
     bool m_refreshAccount=false;
     quint64 m_accountSession=0;
+    void publishChatFocus();
+    void chatViewDestroyed(QObject *source);
+    QSet<QObject *> m_focusedChats;
+    QTimer *m_presenceHeartbeat=nullptr;
     NetworkClient  *m_network = nullptr;
     proto::UserInfo m_me;
     QString         m_serverHost;

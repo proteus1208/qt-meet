@@ -10,8 +10,38 @@
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QVariant>
+#include <QRegularExpression>
 
 namespace qm {
+QString profilePicture(const std::string &data)
+{
+    QString picture = QStringLiteral("");
+    if (!data.empty()) {
+        if (data.size()>65536) return {};
+        QBuffer bytes;
+        bytes.setData(QByteArray::fromStdString(data));
+        bytes.open(QIODevice::ReadOnly);
+        QImageReader reader(&bytes,"PNG");
+        reader.setAutoDetectImageFormat(false);
+        if (reader.size()!=QSize(80,80)) return {};
+        const auto image=reader.read();
+        if (image.isNull()) return {};
+        QImage circle(80,80,QImage::Format_ARGB32_Premultiplied);
+        circle.fill(Qt::transparent);
+        QPainter p(&circle);
+        p.setRenderHint(QPainter::Antialiasing);
+        QPainterPath mask;
+        mask.addEllipse(QRectF(0,0,80,80));
+        p.setClipPath(mask);
+        p.drawImage(0,0,image);
+        p.end();
+        QBuffer out;
+        out.open(QIODevice::WriteOnly);
+        if (!circle.save(&out,"PNG")) return {};
+        picture = "data:image/png;base64," + QString::fromLatin1(out.data().toBase64());
+    }
+    return picture;
+}
 namespace {
 using Request = proto::SpaceRequest;
 using Kind = ConversationRecord::Kind;
@@ -62,16 +92,17 @@ bool directory(QSqlDatabase db, qint64 me, bool admin, proto::SpaceList &out)
                u.service,s.departing,
                (SELECT count(*) FROM messages x WHERE x.conversation_id=m.conversation_id
                 AND (x.recipient=0 OR x.recipient=m.user_id) AND x.from_user<>m.user_id AND x.deleted=0 AND x.id>coalesce((SELECT last_seen FROM chat_reads
-                   WHERE user_id=m.user_id AND conversation_id=m.conversation_id),0)),s.picture
+                   WHERE user_id=m.user_id AND conversation_id=m.conversation_id),0)),s.picture,s.handle,s.hidden,i.user_id
           FROM chat_spaces s JOIN conversations c ON c.id=s.conversation_id
           JOIN users u ON u.id=s.owner_id
           LEFT JOIN conversation_members m ON m.conversation_id=s.conversation_id AND m.user_id=?
+          LEFT JOIN chat_invites i ON i.conversation_id=s.conversation_id AND i.user_id=?
           LEFT JOIN chat_applications a ON a.conversation_id=s.conversation_id AND a.user_id=?
           LEFT JOIN chat_writers w ON w.conversation_id=s.conversation_id AND w.user_id=?
           LEFT JOIN messages lastmsg ON lastmsg.id=(SELECT max(id) FROM messages WHERE conversation_id=m.conversation_id AND (recipient=0 OR recipient=m.user_id))
           LEFT JOIN files f ON f.file_id=lastmsg.file_id
-         WHERE s.archived=0 OR ?=1 ORDER BY lower(s.title),s.conversation_id)",
-         {me,me,me,int(admin)})) return false;
+         WHERE (s.archived=0 AND (s.hidden=0 OR m.user_id IS NOT NULL OR i.user_id IS NOT NULL)) OR ?=1 ORDER BY lower(s.title),s.conversation_id)",
+         {me,me,me,me,int(admin)})) return false;
     while (q.next()) {
         auto *s = out.add_spaces();
         s->set_id(q.value(0).toULongLong());
@@ -90,6 +121,9 @@ bool directory(QSqlDatabase db, qint64 me, bool admin, proto::SpaceList &out)
         s->set_departing(q.value(13).toBool());
         s->set_unread(q.value(14).toUInt());
         s->set_picture(q.value(15).toString().toStdString());
+        s->set_handle(q.value(16).toString().toStdString());
+        s->set_private_space(q.value(17).toBool());
+        s->set_invited(!q.value(18).isNull());
         if (s->news() && s->count()) s->set_count(s->count()-1);
         if (!s->news() && (admin || qint64(s->owner()) == me)
                 && (!roster(db,*s,false) || !roster(db,*s,true))) return false;
@@ -105,9 +139,19 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
     const QString denied = QObject::tr("You cannot perform this action.");
     const QString failed = QObject::tr("Could not save changes. Refresh and try again.");
     const QString stale = QObject::tr("This request or membership has changed. Refresh the list.");
-    if ((action == Request::CREATE || action == Request::RENAME) && (title.isEmpty() || title.size() > 80))
+    if ((action == Request::CREATE || action == Request::RENAME || action == Request::PROFILE) && (title.isEmpty() || title.size() > 80))
         return QObject::tr("Enter a name of 1–80 characters.");
     QSqlQuery q(db);
+    QString handle=QString::fromStdString(r.handle()).trimmed().toLower();
+    if (handle.startsWith('@')) handle.remove(0,1);
+    if (handle.isEmpty()) handle=QStringLiteral("");
+    if ((action==Request::CREATE || action==Request::PROFILE) && !handle.isEmpty()) {
+        static const QRegularExpression valid("^[a-z][a-z0-9_]{2,31}$");
+        if (!valid.match(handle).hasMatch()) return QObject::tr("Use 3–32 letters, numbers or underscores, starting with a letter.");
+        if (!run(q,"SELECT 1 FROM chat_spaces WHERE handle=? AND conversation_id<>?",
+                 {handle,action==Request::CREATE ? 0LL : qint64(r.id())})) return failed;
+        if (q.next()) return QObject::tr("That ID is already in use. Choose another.");
+    }
     if (action == Request::CREATE) {
         if (admin || me <= 0) return denied;
         if (!run(q,"SELECT can_group,can_channel FROM users WHERE id=? AND service='' AND approved=1 "
@@ -119,19 +163,20 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
         if (!run(q,"INSERT INTO conversations(kind,created_ms) VALUES(?,?) RETURNING id",
                  {int(r.channel() ? Kind::Channel : Kind::Group),now}) || !q.next()) return failed;
         const qint64 id = q.value(0).toLongLong();
-        if (!run(q,"INSERT INTO chat_spaces(conversation_id,title,owner_id) VALUES(?,?,?)",{id,title,me})
+        if (!run(q,"INSERT INTO chat_spaces(conversation_id,title,owner_id,handle,hidden) VALUES(?,?,?,?,?)",{id,title,me,handle,int(r.private_space())})
             || !run(q,"INSERT INTO conversation_members(conversation_id,user_id) VALUES(?,?)",{id,me})) return failed;
         out.set_created(id);
         return {};
     }
     const qint64 id = r.id();
-    if (!run(q,"SELECT s.owner_id,c.kind,s.archived,s.departing,u.service FROM chat_spaces s JOIN conversations c ON c.id=s.conversation_id "
+    if (!run(q,"SELECT s.owner_id,c.kind,s.archived,s.departing,u.service,s.hidden FROM chat_spaces s JOIN conversations c ON c.id=s.conversation_id "
                "JOIN users u ON u.id=s.owner_id "
                "WHERE s.conversation_id=?",{id}) || !q.next()) return stale;
     const qint64 owner = q.value(0).toLongLong();
     const bool channel = q.value(1).toInt() == int(Kind::Channel);
     const bool archived = q.value(2).toBool();
     const bool departing = q.value(3).toBool();
+    const bool hidden=q.value(5).toBool();
     const bool newsPhoto = admin && action==Request::PHOTO && q.value(4).toString()=="news";
     if (q.value(4).toString()=="news" && !newsPhoto) return denied;
     if (admin && action == Request::DELETE_SPACE) {
@@ -141,6 +186,8 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
         // Shared content can still be referenced by another upload or chat.
         if (!run(q,"DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?)",{id})
             || !run(q,"DELETE FROM chat_reads WHERE conversation_id=?",{id})
+            || !run(q,"INSERT INTO blob_cleanup(sha256,due_ms) SELECT DISTINCT f.sha256,0 FROM files f JOIN messages m "
+                       "ON m.file_id=f.file_id WHERE m.conversation_id=? ON CONFLICT(sha256) DO NOTHING",{id})
             || !run(q,"DELETE FROM files WHERE file_id IN (SELECT file_id FROM messages WHERE conversation_id=?) "
                        "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.file_id=files.file_id AND m.conversation_id<>?)",{id,id})
             || !run(q,"DELETE FROM conversations WHERE id=?",{id})) return failed;
@@ -150,34 +197,34 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
         if (!newsPhoto && action != Request::RENAME && action != Request::TRANSFER && action != Request::ARCHIVE
             && action != Request::RESTORE && action != Request::REMOVE) return denied;
     } else if (archived || (me != owner && action != Request::APPLY && action != Request::CANCEL
-                            && action != Request::LEAVE)) return denied;
+                            && action != Request::LEAVE && action!=Request::ACCEPT_INVITE && action!=Request::DECLINE_INVITE)) return denied;
+    if (action==Request::PROFILE) {
+        if (!run(q,"UPDATE chat_spaces SET title=?,handle=?,hidden=? WHERE conversation_id=?",
+                 {title,handle,int(r.private_space()),id})) return failed;
+        if (r.private_space() && !hidden && !run(q,"DELETE FROM chat_applications WHERE conversation_id=?",{id})) return failed;
+        return {};
+    }
+    if (action==Request::INVITE) {
+        auto username=QString::fromStdString(r.invite_username()).trimmed();
+        if (username.startsWith('@')) username.remove(0,1);
+        if (!run(q,"SELECT id FROM users WHERE lower(username)=lower(?) AND service='' AND approved=1 "
+                   "AND id NOT IN (SELECT user_id FROM conversation_members WHERE conversation_id=?) "
+                   "AND id NOT IN (SELECT user_id FROM blocked_peers WHERE peer=?)",{username,id,me}) || !q.next())
+            return QObject::tr("Account unavailable or already a member.");
+        const auto invitee=q.value(0);
+        if (!run(q,"INSERT INTO chat_invites(conversation_id,user_id) VALUES(?,?) ON CONFLICT DO NOTHING",{id,invitee})) return failed;
+        if (!q.numRowsAffected()) return QObject::tr("This person already has an invitation.");
+        return run(q,"DELETE FROM chat_applications WHERE conversation_id=? AND user_id=?",{id,invitee}) ? QString{} : failed;
+    }
+    if (action==Request::ACCEPT_INVITE || action==Request::DECLINE_INVITE) {
+        if (!run(q,"DELETE FROM chat_invites WHERE conversation_id=? AND user_id=?",{id,me}) || q.numRowsAffected()!=1) return denied;
+        if (action==Request::ACCEPT_INVITE && !run(q,"INSERT INTO conversation_members(conversation_id,user_id) VALUES(?,?)",{id,me})) return failed;
+        return {};
+    }
     const qint64 target = action == Request::LEAVE || action == Request::CANCEL ? me : qint64(r.target());
     if (action == Request::PHOTO) {
-        QString picture = QStringLiteral("");
-        if (!r.photo().empty()) {
-            if (r.photo().size()>65536) return failed;
-            QBuffer bytes;
-            bytes.setData(QByteArray::fromStdString(r.photo()));
-            bytes.open(QIODevice::ReadOnly);
-            QImageReader reader(&bytes,"PNG");
-            reader.setAutoDetectImageFormat(false);
-            if (reader.size()!=QSize(80,80)) return failed;
-            const auto image=reader.read();
-            if (image.isNull()) return failed;
-            QImage circle(80,80,QImage::Format_ARGB32_Premultiplied);
-            circle.fill(Qt::transparent);
-            QPainter p(&circle);
-            p.setRenderHint(QPainter::Antialiasing);
-            QPainterPath mask;
-            mask.addEllipse(QRectF(0,0,80,80));
-            p.setClipPath(mask);
-            p.drawImage(0,0,image);
-            p.end();
-            QBuffer out;
-            out.open(QIODevice::WriteOnly);
-            if (!circle.save(&out,"PNG")) return failed;
-            picture = "data:image/png;base64," + QString::fromLatin1(out.data().toBase64());
-        }
+        const auto picture=profilePicture(r.photo());
+        if (picture.isNull()) return failed;
         return run(q,"UPDATE chat_spaces SET picture=? WHERE conversation_id=?",{picture,id}) ? QString{} : failed;
     }
     if (action == Request::STEP_DOWN || action == Request::STAY)
@@ -191,6 +238,7 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
                    {int(action == Request::ARCHIVE),id}) ? QString{} : failed;
     }
     if (action == Request::APPLY) {
+        if (hidden || !run(q,"SELECT 1 FROM chat_invites WHERE conversation_id=? AND user_id=?",{id,me}) || q.next()) return denied;
         if (!run(q,"SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?",{id,me})) return failed;
         if (q.next()) return stale;
         return run(q,"INSERT INTO chat_applications(conversation_id,user_id,applied_ms) VALUES(?,?,?) "
@@ -271,6 +319,9 @@ bool chatAccess(QSqlDatabase db, ConversationId id, UserId user, bool writing, Q
                      "WHERE p.conversation_id=? AND (u.service='removed' OR EXISTS (SELECT 1 FROM blocked_peers b "
                      "WHERE (b.user_id=? AND b.peer=p.user_id) OR (b.peer=? AND b.user_id=p.user_id)))",
                    {qint64(id),qint64(user),qint64(user)}) && !q.next();
+    }
+    if (kind==Kind::Meeting && writing) {
+        return run(q,"SELECT 1 FROM meetings WHERE conversation_id=? AND active=0",{qint64(id)}) && !q.next();
     }
     if (kind == Kind::Direct || kind == Kind::Meeting) return true;
     if (q.value(1).isNull() || q.value(3).toBool()) return false;

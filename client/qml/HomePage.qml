@@ -2,8 +2,11 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtMeet
+import QtMultimedia
+import QtQuick.Dialogs as FileDialogs
 import "theme"
 import "components"
+import "components/Emoji.js" as Emoji
 
 Page {
     id: page
@@ -17,7 +20,18 @@ Page {
                                      qsTr("Files"), qsTr("Live channels"), qsTr("Transfers"),qsTr("Wallet")]
     readonly property var icons: ["chat", "people", "video", "folder", "live", "transfer","gift"]
     background: Rectangle { color: page.theme.bg }
-    Component.onCompleted: Chat.searchUsers("")
+    readonly property bool chatFocused: visible && currentNav < 2 && !!Window.window &&
+        Window.window.active && Window.window.visible && Window.window.visibility !== Window.Minimized
+    onChatFocusedChanged: Session.setChatFocused(page,chatFocused)
+    Component.onCompleted: {
+        Session.setChatFocused(page,chatFocused)
+        Chat.searchUsers("")
+    }
+    MediaPlayer {
+        id: messageSound; objectName: "messageSound"
+        audioOutput: AudioOutput {}
+        source: "qrc:/sounds/msg_incoming.mp3"
+    }
 
     function navigate(index) {
         currentNav = index
@@ -34,6 +48,18 @@ Page {
         notice.text = message
         notice.color = error ? theme.danger : theme.text
         hideNotice.restart()
+    }
+    NotificationStack {
+        id: cards
+        host: page.Window.window
+        onOpenChat: (room, peer, title) => {
+            Shell.showWindow()
+            if (!room && !peer) return
+            page.navigate(0)
+            if (peer) Chat.openConversationWith(peer,title)
+            else Chat.openConversation(room,title)
+            chats.showThread()
+        }
     }
     Component { id: floating; SessionWindow {} }
     property var windows: []
@@ -65,15 +91,14 @@ Page {
     Connections {
         target: Chat
         function onErrorOccurred(reason) { page.notify(reason, true) }
-        function onVisibleThreadChanged() {
-            if (Chat.visibleThread && notice.isMessage) hideNotice.stop()
+        function onMessageArrived() {
+            if (Shell.notificationsEnabled) {
+                messageSound.stop()
+                messageSound.play()
+            }
         }
-        function onIncomingMessage(fromName, text) {
-            if (!Shell.notificationsEnabled) return
-            if (!page.Window.window.active || !page.Window.window.visible || page.Window.window.visibility === Window.Minimized)
-                Shell.notifyMessage(fromName, text)
-            else
-                page.notify(fromName + "   ·   " + text.slice(0, 96), false, true)
+        function onIncomingMessage(fromName, text, room, peer, title) {
+            cards.push(fromName,text,room,peer,title)
         }
         function onDownloaded(path) { page.notify(qsTr("Saved to %1").arg(path)) }
     }
@@ -165,24 +190,39 @@ Page {
                     Layout.fillWidth: true
                     Layout.margins: 6
                     spacing: page.theme.gap
-                    Avatar { name: Session.displayName; seed: Session.userId; presence: 1 }
+                    Avatar { name: Session.displayName; userId:Session.userId; seed: Session.userId; presence: page.chatFocused ? 1 : 0 }
                     ColumnLayout {
                         Layout.fillWidth: true
                         visible: !page.compact
                         spacing: 2
-                        Label {
-                            Layout.fillWidth: true
-                            text: Session.displayName
-                            textFormat: Text.PlainText
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
+                        Item {
+                            Layout.fillWidth:true
+                            implicitHeight:Math.max(18,myName.implicitHeight)
+                            readonly property string badge:Session.account.badges?.[String(Session.userId)]?.badge || ""
+                            Label {
+                                id:myName
+                                width:Math.min(implicitWidth,Math.max(0,parent.width-(mySymbol.visible ? 22 : 0)))
+                                anchors.verticalCenter:parent.verticalCenter
+                                text:Session.displayName; textFormat:Text.PlainText
+                                font.weight:Font.DemiBold; elide:Text.ElideRight
+                            }
+                            Item {
+                                id:mySymbol; width:18; height:18
+                                visible:!!Session.account.premium || !!parent.badge
+                                anchors.left:myName.right; anchors.leftMargin:4; anchors.verticalCenter:parent.verticalCenter
+                                Image {
+                                    id:myEmoji; anchors.fill:parent
+                                    source:Emoji.source(parent.parent.badge,Session.account.emoji)
+                                }
+                                Label { visible:!myEmoji.source.toString(); anchors.centerIn:parent; text:"✦"; color:page.theme.accent }
+                            }
                         }
                         RowLayout {
                             spacing: 4
                             Coin { size: 15 }
                             Label {
                                 Layout.fillWidth: true
-                                text: String(Session.account.credits || 0) + (Session.account.premium ? "  ✦" : "")
+                                text: String(Session.account.credits || 0)
                                 color: page.theme.textMuted
                                 elide: Text.ElideRight; font.pixelSize: 12; font.weight: Font.DemiBold
                             }
@@ -229,24 +269,77 @@ Page {
         }
     }
 
-    Dialog {
+    FileDialogs.FileDialog {
+        id: avatarPicker
+        nameFilters: [qsTr("Pictures (*.jpg *.jpeg *.png *.webp *.bmp)")]
+        onAccepted: settings.uploadAvatar(selectedFile)
+    }
+    AppDialog {
         id: settings
         objectName: "settingsDialog"
+        property bool updatingPhoto:false
+        property string photoError
+        function uploadAvatar(file) {
+            if(Session.accountBusy) { photoError=qsTr("Account is updating. Try again in a moment."); return }
+            photoError=""
+            updatingPhoto=true
+            Session.accountAction({op:"AVATAR",source:file})
+        }
+        Connections {
+            target:Session
+            function onAccountResult(message,failed) {
+                if(!settings.updatingPhoto) return
+                settings.updatingPhoto=false
+                settings.photoError=failed ? message : ""
+            }
+        }
         modal: true
         anchors.centerIn: parent
-        width: 380
+        width: Math.min(456, page.width-24)
+        height: Math.min(page.height-24, settingsForm.implicitHeight+2*padding)
         padding: page.theme.inset
         onOpened: {
+            photoError=""
             birthday.text = Chat.birthday
             shortcut.text = Shell.showHotkey
             dark.checked = Shell.darkMode
             notifications.checked = Shell.notificationsEnabled
+            wheelSpeed.value = Shell.chatScrollSpeed
         }
         background: PanelSurface { color: page.theme.surface; radius: 18; border.color: page.theme.border }
-        contentItem: ColumnLayout {
-            spacing: page.theme.gapLg
+        contentItem: ScrollView {
+            id: settingsScroll
+            contentWidth: availableWidth
+            clip:true
+            ColumnLayout {
+            id: settingsForm
+            width: settingsScroll.availableWidth-12
+            spacing: 10
             Label { text: qsTr("Settings"); font.pixelSize: 23; font.weight: Font.DemiBold }
+            RowLayout {
+                spacing:12
+                Avatar { name: Session.displayName; userId:Session.userId; seed: Session.userId; size:52 }
+                ActionButton { text:qsTr("Change photo"); enabled:!Session.accountBusy; onClicked:avatarPicker.open() }
+                ActionButton {
+                    text:qsTr("Remove"); kind:"quiet"
+                    visible:!!Session.account.avatars?.[String(Session.userId)]
+                    enabled:!Session.accountBusy
+                    onClicked:settings.uploadAvatar("")
+                }
+            }
+            Label { text:settings.photoError; visible:!!text; color:page.theme.danger; Layout.fillWidth:true; wrapMode:Text.Wrap }
             Toggle { id: dark; objectName: "darkMode"; text: qsTr("Dark theme") }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { text: qsTr("Chat scroll speed") }
+                ValueSlider {
+                    id: wheelSpeed; objectName: "chatScrollSpeed"
+                    Accessible.name: qsTr("Chat scroll speed")
+                    Layout.fillWidth: true; implicitWidth: 95
+                    from: 25; to: 250; stepSize: 25; snapMode: Slider.SnapAlways
+                }
+                Label { Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight; text: Math.round(wheelSpeed.value)+"%" }
+            }
             Toggle { id: notifications; objectName: "notifications"; text: qsTr("Message notifications") }
             RowLayout {
                 Layout.fillWidth: true
@@ -275,7 +368,43 @@ Page {
                 text: birthday.valid ? qsTr("People with you in their chat list get a reminder on the day. Clear the date to opt out.") : qsTr("Enter a valid month and day, for example 04-26.")
             }
             Label { text: qsTr("Show window shortcut"); color: page.theme.textMuted }
-            Field { id: shortcut; Layout.fillWidth: true; placeholderText: "Ctrl+Shift+Q" }
+            RowLayout {
+                Layout.fillWidth:true
+                Rectangle {
+                    id:shortcut
+                    objectName:"showShortcut"
+                    property string text
+                    activeFocusOnTab:true
+                    Accessible.role:Accessible.EditableText
+                    Accessible.name:qsTr("Show window shortcut")
+                    Accessible.description:text
+                    Layout.fillWidth:true; implicitHeight:42; radius:10
+                    border.color:activeFocus ? page.theme.accent : page.theme.border
+                    color:page.theme.surfaceAlt
+                    Label {
+                        anchors.centerIn:parent
+                        text:shortcut.text || (shortcut.activeFocus ? qsTr("Press a key combination") : qsTr("Click to record shortcut"))
+                        color:shortcut.text ? page.theme.text : page.theme.textMuted
+                    }
+                    TapHandler { onTapped:shortcut.forceActiveFocus() }
+                    Keys.onPressed:event=>{
+                        if ([Qt.Key_Tab,Qt.Key_Backtab,Qt.Key_Escape].includes(event.key)) return
+                        event.accepted=true
+                        if (event.key===Qt.Key_Delete || event.key===Qt.Key_Backspace) { text=""; return }
+                        const parts=[]
+                        if(event.modifiers & Qt.ControlModifier) parts.push("Ctrl")
+                        if(event.modifiers & Qt.AltModifier) parts.push("Alt")
+                        if(event.modifiers & Qt.ShiftModifier) parts.push("Shift")
+                        if(event.modifiers & Qt.MetaModifier) parts.push("Meta")
+                        if (!parts.length) return
+                        if(event.key>=Qt.Key_F1 && event.key<=Qt.Key_F12) parts.push("F"+(event.key-Qt.Key_F1+1))
+                        else if ((event.key>=Qt.Key_A && event.key<=Qt.Key_Z) || (event.key>=Qt.Key_0 && event.key<=Qt.Key_9)) parts.push(String.fromCharCode(event.key))
+                        else return
+                        text=parts.join("+")
+                    }
+                }
+                ActionButton { text:qsTr("Clear"); enabled:!!shortcut.text; onClicked:shortcut.text="" }
+            }
             Label {
                 text: qsTr("Server   %1 · %2").arg(Session.serverHost).arg(Session.serverPort)
                 Layout.fillWidth: true
@@ -294,11 +423,13 @@ Page {
                         if (birthday.text !== Chat.birthday) Chat.personal("BIRTHDAY",0,false,birthday.text)
                         Shell.darkMode = dark.checked
                         Shell.notificationsEnabled = notifications.checked
+                        Shell.chatScrollSpeed = Math.round(wheelSpeed.value)
                         Shell.showHotkey = shortcut.text.trim()
                         settings.close()
                     }
                 }
             }
+        }
         }
     }
     Rectangle {

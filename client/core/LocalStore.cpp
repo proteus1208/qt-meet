@@ -107,9 +107,50 @@ void LocalStore::open(const QString &server, quint64 user)
     if (!m_db.open()) return;
     QSqlQuery q(m_db);
     q.exec("PRAGMA journal_mode=WAL");
+    q.exec("CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, payload BLOB NOT NULL, created INTEGER NOT NULL, failure TEXT)");
     q.exec("CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value BLOB NOT NULL)");
     q.exec("CREATE TABLE IF NOT EXISTS shared (conversation INTEGER, message INTEGER, kind TEXT,"
            " value TEXT, name TEXT, bytes INTEGER, PRIMARY KEY(conversation,kind,message,value))");
+}
+
+bool LocalStore::saveOutgoing(const QueuedMessage &item)
+{
+    if (!m_db.isOpen()) return false;
+    QSqlQuery q(m_db);
+    q.prepare("INSERT INTO outbox(id,payload,created,failure) VALUES(?,?,?,?) "
+              "ON CONFLICT(id) DO UPDATE SET failure=excluded.failure");
+    q.addBindValue(QString::fromStdString(item.send.client_msg_id()));
+    q.addBindValue(QByteArray::fromStdString(item.send.SerializeAsString()));
+    q.addBindValue(item.created);
+    q.addBindValue(item.failure);
+    return q.exec();
+}
+
+QList<QueuedMessage> LocalStore::outgoing() const
+{
+    QList<QueuedMessage> result;
+    if (!m_db.isOpen()) return result;
+    QSqlQuery q(m_db);
+    if (!q.exec("SELECT id,payload,created,failure FROM outbox ORDER BY rowid")) return result;
+    while (q.next()) {
+        QueuedMessage item;
+        const auto bytes=q.value(1).toByteArray();
+        if (!item.send.ParseFromArray(bytes.constData(),bytes.size()) || item.send.client_msg_id().empty()
+            || item.send.client_msg_id()!=q.value(0).toString().toStdString()) continue;
+        item.created=q.value(2).toLongLong();
+        item.failure=q.value(3).toString();
+        result.append(item);
+    }
+    return result;
+}
+
+void LocalStore::removeOutgoing(const QString &id)
+{
+    if (!m_db.isOpen()) return;
+    QSqlQuery q(m_db);
+    q.prepare("DELETE FROM outbox WHERE id=?");
+    q.addBindValue(id);
+    q.exec();
 }
 
 QVariantMap LocalStore::preferences(const QString &key) const
@@ -160,13 +201,14 @@ void LocalStore::index(const QList<proto::ChatEvt> &messages)
     q.prepare("INSERT OR IGNORE INTO shared VALUES (?,?,?,?,?,?)");
     bool changed = false;
     for (const auto &msg : messages) {
-        if (msg.deleted()) {
+        // History can replace an attachment with a retention notice while offline.
+        if (msg.deleted() || !msg.has_attachment()) {
             QSqlQuery remove(m_db);
             remove.prepare("DELETE FROM shared WHERE conversation=? AND message=?");
             remove.addBindValue(qint64(msg.conversation_id()));
             remove.addBindValue(qint64(msg.message_id()));
-            remove.exec();
-            continue;
+            if (remove.exec() && remove.numRowsAffected()) changed=true;
+            if (msg.deleted()) continue;
         }
         auto add = [&](const QString &kind, const QString &value, const QString &name, qint64 bytes) {
             q.bindValue(0, qint64(msg.conversation_id()));

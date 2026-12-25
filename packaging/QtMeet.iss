@@ -1,5 +1,5 @@
 #ifndef Version
-#define Version "1.0.12"
+#define Version "1.0.18"
 #endif
 #define ProductId "QtMeet"
 #define Product "Client"
@@ -16,7 +16,8 @@ DefaultDirName={autopf}\QtMeet
 DefaultGroupName=QtMeet
 DisableProgramGroupPage=yes
 DisableDirPage=no
-UsePreviousAppDir=no
+UsePreviousAppDir=yes
+UsePreviousSetupType=yes
 DisableWelcomePage=no
 DisableReadyPage=no
 WizardStyle=modern
@@ -29,11 +30,11 @@ SetupMutex=Global\QtMeet.Setup
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+MinVersion=10.0.17763
 OutputBaseFilename={#ProductId}-Setup-{#Version}
 Compression=lzma2/fast
 SolidCompression=yes
-CloseApplications=no
+CloseApplications=yes
 RestartApplications=no
 ChangesAssociations=no
 VersionInfoVersion={#Version}.0
@@ -71,6 +72,8 @@ var
   DatabasePage: TInputOptionWizardPage;
   DatabaseInfo: TNewStaticText;
   InstalledPG: Boolean;
+  UpgradeDir: String;
+  InstalledVersion: String;
 
 function PostgreSQLStatus(): String;
 var
@@ -107,7 +110,7 @@ begin
   if Reason = '' then
     Reason := 'Port 5432 is available. Choose the optional installation to open the PostgreSQL wizard. You will choose its password and location there.';
   DatabaseInfo.Caption := Reason + #13#10#13#10 +
-    'SQLite works immediately. To use PostgreSQL, create a database and role, then open Settings > Database settings in QtMeet Server and select Test, Initialize and Save.';
+    'SQLite works immediately. To use PostgreSQL, create a database and role, then open Settings > Database settings in QtMeet Server and select Test, Set up or migrate, then Save.';
 end;
 
 function IsInstalled(ProductId: String): Boolean;
@@ -120,10 +123,26 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
+var
+  Key: String;
+  Current, Target: Int64;
 begin
+  UpgradeDir := '';
   Result := not IsInstalled('QtMeet');
+  if Result then exit;
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\QtMeet_is1';
+  if RegQueryStringValue(HKLM64,Key,'InstallLocation',UpgradeDir)
+      and (UpgradeDir <> '')
+      and RegQueryStringValue(HKLM64,Key,'DisplayVersion',InstalledVersion)
+      and StrToVersion(InstalledVersion,Current)
+      and StrToVersion('{#Version}',Target)
+      and (ComparePackedVersion(Target,Current) > 0) then begin
+    UpgradeDir := RemoveBackslashUnlessRoot(UpgradeDir);
+    Result := FileExists(UpgradeDir + '\Client\qtmeet-client.installed')
+           or FileExists(UpgradeDir + '\Server\qtmeet-server.installed');
+  end;
   if not Result then
-    SuppressibleMsgBox('QtMeet is already installed. Remove it from Windows Settings before reinstalling.',mbInformation,MB_OK,IDOK);
+    SuppressibleMsgBox('An equal or newer version is installed, or the installation could not be verified. Setup will not create a second copy.',mbInformation,MB_OK,IDOK);
 end;
 
 procedure InitializeWizard();
@@ -134,6 +153,14 @@ begin
   WizardForm.WelcomeLabel2.Caption := '{#Welcome}' + #13#10#13#10 +
     'Choose Client, Server or both. All application files and the optional PostgreSQL installer are included.' + #13#10#13#10 +
     'Windows x64    /    Version {#Version}';
+  if UpgradeDir <> '' then begin
+    WizardForm.DirEdit.Text := UpgradeDir;
+    WizardForm.DirEdit.Enabled := False;
+    WizardForm.DirBrowseButton.Enabled := False;
+    WizardForm.WelcomeLabel1.Caption := 'Upgrade QtMeet';
+    WizardForm.WelcomeLabel2.Caption := 'Update ' + InstalledVersion + ' to {#Version} in ' + UpgradeDir + '.' + #13#10#13#10 +
+      'Close both apps. Back up the database and server data folder before continuing. The server upgrades its database on first start.';
+  end;
   WizardForm.PageNameLabel.Font.Color := {#Accent};
   WizardForm.NextButton.Caption := 'Continue';
   DatabasePage := CreateInputOptionPage(wpSelectComponents, 'Choose your database',
@@ -167,14 +194,24 @@ var
 begin
   Result := '';
   Base := AddBackslash(WizardDirValue());
-  if not WizardIsComponentSelected('client') and not WizardIsComponentSelected('server') then
+  if (UpgradeDir <> '') and (CompareText(Base,AddBackslash(UpgradeDir)) <> 0) then
+    Result := 'An upgrade must use the existing QtMeet folder.'
+  else if (UpgradeDir = '') and IsInstalled('QtMeet') then
+    Result := 'QtMeet has already been installed.'
+  else if not WizardIsComponentSelected('client') and not WizardIsComponentSelected('server') then
     Result := 'Choose Client, Server or both.'
+  else if (UpgradeDir <> '') and
+     ((FileExists(Base+'Client\qtmeet-client.installed') and not WizardIsComponentSelected('client')) or
+      (FileExists(Base+'Server\qtmeet-server.installed') and not WizardIsComponentSelected('server'))) then
+    Result := 'Keep all installed components selected to update them together.'
   else if WizardIsComponentSelected('client') and
-    (IsInstalled('QtMeetClient') or FileExists(Base + 'Client\QtMeetClient.exe')) then
-    Result := 'QtMeet Client is already installed. Deselect it or uninstall the previous copy first.'
+    (IsInstalled('QtMeetClient') or (FileExists(Base+'Client\QtMeetClient.exe') and
+      ((UpgradeDir='') or not FileExists(Base+'Client\qtmeet-client.installed')))) then
+    Result := 'A separate QtMeet Client is installed. Remove it before continuing.'
   else if WizardIsComponentSelected('server') and
-    (IsInstalled('QtMeetServer') or FileExists(Base + 'Server\QtMeetServer.exe')) then
-    Result := 'QtMeet Server is already installed. Deselect it or uninstall the previous copy first.';
+    (IsInstalled('QtMeetServer') or (FileExists(Base+'Server\QtMeetServer.exe') and
+      ((UpgradeDir='') or not FileExists(Base+'Server\qtmeet-server.installed')))) then
+    Result := 'A separate QtMeet Server is installed. Remove it before continuing.';
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -199,10 +236,6 @@ var
   Reason: String;
 begin
   Result := '';
-  if IsInstalled('QtMeet') then begin
-    Result := 'QtMeet is already installed.';
-    exit;
-  end;
   Result := SelectionError();
   if Result <> '' then exit;
   if WizardIsComponentSelected('server') and DatabasePage.Values[0] and not InstalledPG then begin

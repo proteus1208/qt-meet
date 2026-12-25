@@ -16,7 +16,7 @@ class ChatService : public IHandler
 public:
     ChatService(StorageManager *storage, SessionRegistry *sessions);
 
-    MessageRecord publish(UserId author, ConversationId room, const QString &text, const FileRecord &file);
+    MessageRecord publish(UserId author, ConversationId room, const QString &text, const FileRecord &file, MessageId replyTo = 0);
     void handle(const RequestContext &context, const proto::Envelope &envelope) override;
 
 private:

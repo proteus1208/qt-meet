@@ -1,6 +1,14 @@
 #include "ChannelPublisher.h"
 
 #include <QtGlobal>
+#include <QBuffer>
+#include <QImage>
+#include <QScopeGuard>
+#include <QSemaphore>
+#include <QFutureWatcher>
+#include <QtConcurrent>
+#include "media/Scaler.h"
+#include "media/FrameConverter.h"
 
 #include "Sfu.h"
 #include "NetworkFeed.h"
@@ -91,7 +99,7 @@ bool ChannelPublisher::startInput()
         return false;
     }
     const auto &input = m_video.location.isEmpty() ? m_audio : m_video;
-    if (input.kind == SourceKind::Url) {
+    if (input.kind == SourceKind::Url || (input.kind==SourceKind::File && input.options.contains("qt_stream"))) {
         m_videoTrack = m_video.options.value("qt_stream", "-1").toInt();
         m_audioTracks.clear();
         for (const auto &track : NetworkFeed::audioTracks(m_audio))
@@ -141,6 +149,14 @@ bool ChannelPublisher::replaceInput(const SourceSpec &video, const SourceSpec &a
 {
     // Keep the publisher, its SFU room and the viewers' negotiated tracks.
     stopInput();
+    endProbe();
+    {
+        QMutexLocker guard(&m_previewLock);
+        ++m_previewGeneration;
+        m_takeFrame=m_requested=false;
+        m_poster.clear();
+        m_posterAge.invalidate();
+    }
     m_video = video;
     m_audio = audio;
     return !m_active || startInput();
@@ -216,6 +232,7 @@ void ChannelPublisher::stopInput()
 
 void ChannelPublisher::stop()
 {
+    endProbe();
     stopInput();
     if (m_sfu)
         m_sfu->removeLocalPublisher(m_channelId, m_publisherId);
@@ -311,10 +328,96 @@ QString ChannelPublisher::audioLabel() const
     return m_audio.displayName.isEmpty() ? m_audio.location : m_audio.displayName;
 }
 
+namespace {
+// Do not wake an entire bouquet of idle streams when a grid opens.
+QSemaphore probeBudget(1);
+QSemaphore jpegBudget(2);
+}
+
+QByteArray ChannelPublisher::preview()
+{
+    QMutexLocker guard(&m_previewLock);
+    if (!m_requested && (!m_posterAge.isValid() || m_posterAge.elapsed()>12000)) {
+        m_requested=true;
+        QMetaObject::invokeMethod(this,&ChannelPublisher::beginPreview,Qt::QueuedConnection);
+    }
+    return m_poster;
+}
+
+void ChannelPublisher::beginPreview()
+{
+    const auto generation=++m_previewGeneration;
+    if (m_running && m_active && !m_video.location.isEmpty()) {
+        m_takeFrame=true;
+    } else if (m_running && !m_active && m_video.options.contains("qt_stream") &&
+               (m_video.kind==SourceKind::File || m_video.kind==SourceKind::Url) &&
+               m_video.options.value("qt_stream").toInt()>=0 && probeBudget.tryAcquire()) {
+        // Reuse the same demuxer as viewers. No audio, encoder or SFU viewer.
+        m_probe=NetworkFeed::acquire(m_video);
+        m_probeIndex=m_video.options.value("qt_stream").toInt();
+        m_probe->select(m_probeIndex,true);
+        m_takeFrame=true;
+        m_probeLink=connect(m_probe.get(),&NetworkFeed::frame,this,[this,generation](int index,const FrameRef &frame) {
+            if (generation==m_previewGeneration && m_takeFrame && index==m_probeIndex && frame && frame->width>0)
+                capturePreview(frame);
+        });
+        if (!m_probe->isRunning()) m_probe->start();
+    } else {
+        QMutexLocker guard(&m_previewLock);
+        m_requested=false;
+        return;
+    }
+    QTimer::singleShot(4000,this,[this,generation] {
+        if (generation!=m_previewGeneration || !m_takeFrame) return;
+        endProbe();
+        m_takeFrame=false;
+        QMutexLocker guard(&m_previewLock);
+        m_requested=false;
+        m_posterAge.restart();
+    });
+}
+
+void ChannelPublisher::endProbe()
+{
+    if (!m_probe) return;
+    disconnect(m_probeLink);
+    m_probe->select(m_probeIndex,false);
+    m_probe.reset();
+    probeBudget.release();
+}
+
+void ChannelPublisher::capturePreview(const FrameRef &frame)
+{
+    if (!jpegBudget.tryAcquire()) return;
+    m_takeFrame=false;
+    auto *task=new QFutureWatcher<QByteArray>(this);
+    connect(task,&QFutureWatcherBase::finished,this,[this,task,generation=m_previewGeneration] {
+        task->deleteLater();
+        if (generation!=m_previewGeneration) return;
+        endProbe();
+        QMutexLocker guard(&m_previewLock);
+        m_poster=task->result();
+        m_posterAge.restart();
+        m_requested=false;
+    });
+    task->setFuture(QtConcurrent::run([frame] {
+        const auto guard=qScopeGuard([]{ jpegBudget.release(); });
+        Scaler scale;
+        scale.configure(320,180,AV_PIX_FMT_YUV420P,true);
+        auto out=makeFrame();
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        if (scale.convert(frame.get(),out.get()) && buffer.open(QIODevice::WriteOnly))
+            FrameConverter().toVideoFrame(out.get()).toImage().save(&buffer,"JPEG",66);
+        return jpeg.size()<=65536 ? jpeg : QByteArray{};
+    }));
+}
+
 void ChannelPublisher::onVideo(const FrameRef &frame)
 {
     if (!m_running || !m_active || !m_videoEncoder || !frame || !m_sfu)
         return;
+    if (m_takeFrame) capturePreview(frame);
     m_videoEncoder->submit(frame, m_video.kind == SourceKind::Screen);
 }
 

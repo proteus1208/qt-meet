@@ -4,6 +4,9 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QMediaCaptureSession>
+#include <QWindowCapture>
+#include <QVideoFrame>
 #include <QPainter>
 #include <QScreen>
 #include <QWidget>
@@ -163,6 +166,9 @@ private:
 
 DesktopShare::DesktopShare(QObject *parent) : QObject(parent)
 {
+    m_next.setSingleShot(true);
+    m_next.setInterval(16);
+    connect(&m_next,&QTimer::timeout,this,&DesktopShare::nextPreview);
     connect(qGuiApp,&QGuiApplication::screenAdded,this,[this](QScreen *s) { watch(s); refresh(); });
     connect(qGuiApp,&QGuiApplication::screenRemoved,this,&DesktopShare::refresh);
     connect(qGuiApp,&QGuiApplication::primaryScreenChanged,this,&DesktopShare::refresh);
@@ -173,7 +179,101 @@ DesktopShare::DesktopShare(QObject *parent) : QObject(parent)
     refresh();
 }
 
-DesktopShare::~DesktopShare() { clearLayers(); }
+DesktopShare::~DesktopShare() { cancelPreviews(); clearLayers(); }
+
+// A tile owns its sink. Destroyed delegates are skipped, and switching tabs
+// or closing the picker tears down any pending read before sharing begins.
+void DesktopShare::cancelPreviews()
+{
+    m_next.stop();
+    m_previews.clear();
+    delete m_reader.data();
+}
+
+void DesktopShare::previewWindow(const QCapturableWindow &window,QVideoSink *target)
+{
+    if (m_sharing || !target || !window.isValid()) return;
+    m_previews.enqueue({window,target,-2});
+    if (!m_reader && !m_next.isActive()) m_next.start();
+}
+
+void DesktopShare::previewDisplay(int index,QVideoSink *target)
+{
+    if (m_sharing || !target || index < -1 || index >= m_displays.size()) return;
+    m_previews.enqueue({{},target,index});
+    if (!m_reader && !m_next.isActive()) m_next.start();
+}
+
+void DesktopShare::finishPreview(QObject *reader)
+{
+    if (m_reader!=reader) return;
+    m_reader.clear();
+    reader->deleteLater();
+    if (!m_previews.isEmpty()) m_next.start();
+}
+
+void DesktopShare::nextPreview()
+{
+    if (m_reader || m_sharing) return;
+    while (!m_previews.isEmpty() && !m_previews.head().sink) m_previews.dequeue();
+    if (m_previews.isEmpty()) return;
+    const auto request=m_previews.dequeue();
+    if (request.display!=-2) {
+        // Compose directly into the thumbnail. Never allocate a virtual
+        // desktop-sized bitmap, even when displays have very large gaps.
+        const auto screens=QGuiApplication::screens();
+        const bool all=request.display==-1;
+        const auto bounds=all ? m_bounds : displayRect(m_displays.value(request.display).toMap());
+        if (!bounds.isEmpty() && screens.size()==m_displays.size()) {
+            QImage thumb(bounds.size().scaled(640,360,Qt::KeepAspectRatio),QImage::Format_RGB32);
+            thumb.fill(Qt::black);
+            QPainter painter(&thumb);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            bool any=false;
+            for (int i=0;i<screens.size();++i) {
+                if (!all && i!=request.display) continue;
+                const QRect r=pixels(screens[i]).translated(-bounds.topLeft());
+                const auto pix=screens[i]->grabWindow(0);
+                if (pix.isNull()) continue;
+                const double sx=double(thumb.width())/bounds.width(),sy=double(thumb.height())/bounds.height();
+                painter.drawPixmap(QRectF(r.x()*sx,r.y()*sy,r.width()*sx,r.height()*sy),pix,QRectF(pix.rect()));
+                any=true;
+            }
+            painter.end();
+            if (any && request.sink) request.sink->setVideoFrame(QVideoFrame(thumb));
+        }
+        if (!m_previews.isEmpty()) m_next.start();
+        return;
+    }
+
+    // At most one native window stream. Stop at the first frame or timeout.
+    auto *session=new QMediaCaptureSession(this);
+    auto *capture=new QWindowCapture(session);
+    auto *sink=new QVideoSink(session);
+    m_reader=session;
+    session->setVideoSink(sink);
+    session->setWindowCapture(capture);
+    const auto finish=[this,session,capture] {
+        if (session!=m_reader) return;
+        capture->stop();
+        finishPreview(session);
+    };
+    connect(sink,&QVideoSink::videoFrameChanged,session,[this,session,request,finish](const QVideoFrame &frame) {
+        if (session!=m_reader || !frame.isValid()) return;
+        auto image=frame.toImage();
+        finish();
+        if (!request.sink) return;
+        if (image.isNull()) return;
+        if (image.width()>400 || image.height()>240)
+            image=image.scaled(400,240,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+        request.sink->setVideoFrame(QVideoFrame(image));
+    },Qt::QueuedConnection);
+    connect(capture,&QWindowCapture::errorOccurred,session,finish,Qt::QueuedConnection);
+    connect(request.sink,&QObject::destroyed,session,finish,Qt::QueuedConnection);
+    QTimer::singleShot(1500,session,finish);
+    capture->setWindow(request.window);
+    capture->start();
+}
 
 void DesktopShare::watch(QScreen *s)
 {
@@ -331,6 +431,7 @@ void DesktopShare::started(bool outline)
 
 void DesktopShare::stop()
 {
+    cancelPreviews();
     m_sharing = false;
     clearLayers();
     resetSelection();

@@ -1,12 +1,13 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "components"
 
-Dialog {
+AppDialog {
     id: dialog
     title: qsTr("Join meeting")
     modal: true
-    standardButtons: Dialog.Ok | Dialog.Cancel
+    confirmLabel:qsTr("Join")
 
     property alias code: codeField.text
     property alias withCamera: cameraBox.checked
@@ -25,12 +26,12 @@ Dialog {
         spacing: 8
 
         Label { text: qsTr("Enter the meeting code") }
-        TextField {
+        Field {
             id: codeField
             Layout.preferredWidth: 260
             placeholderText: qsTr("e.g. K7Q4-M2XP")
         }
-        CheckBox {
+        AppCheckBox {
             id: cameraBox
             text: qsTr("Join with camera")
             checked: true

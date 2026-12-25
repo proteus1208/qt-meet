@@ -24,7 +24,7 @@ class FileService : public IHandler
 public:
     static constexpr quint32 ChunkSize = 256 * 1024;
 
-    FileService(StorageManager *storage, SessionRegistry *sessions, const QString &blobDir);
+    FileService(StorageManager *storage, SessionRegistry *sessions);
 
     void handle(const RequestContext &context, const proto::Envelope &envelope) override;
 

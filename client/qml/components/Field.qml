@@ -4,6 +4,7 @@ import "../theme"
 
 TextField {
     id: field
+    ContextMenu.menu: EditMenu { editor:field }
     property string glyph
     readonly property Theme theme: Theme {}
     implicitHeight: 48

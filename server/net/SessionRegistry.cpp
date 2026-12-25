@@ -27,6 +27,7 @@ void SessionRegistry::unregisterConnection(ConnId conn)
         m_workers.remove(conn);
         user = m_connUser.take(conn);
         if (user != 0) {
+            dropActivityLocked(conn,user);
             m_userConns.remove(user, conn);
             if (!m_userConns.contains(user)) {
                 locker.unlock();
@@ -49,7 +50,9 @@ bool SessionRegistry::bind(ConnId conn, UserId user, const QString &displayName,
         if (!m_workers.contains(conn))
             return false;
 
+        if (m_connUser.value(conn)==user) return true;
         if (const UserId old = m_connUser.value(conn, 0); old != 0 && old != user) {
+            dropActivityLocked(conn,old);
             m_userConns.remove(old, conn);
             if (!m_userConns.contains(old))
                 QMetaObject::invokeMethod(this, [this, old] { Q_EMIT userOffline(old); },
@@ -78,6 +81,7 @@ void SessionRegistry::unbind(ConnId conn)
         user = m_connUser.take(conn);
         if (user == 0)
             return;
+        dropActivityLocked(conn,user);
         m_userConns.remove(user, conn);
         wentOffline = !m_userConns.contains(user);
     }
@@ -108,6 +112,47 @@ QList<ConnId> SessionRegistry::connectionsOf(UserId user) const
 {
     QReadLocker locker(&m_lock);
     return m_userConns.values(user);
+}
+
+bool SessionRegistry::chatActiveLocked(UserId user) const
+{
+    auto it=m_userConns.constFind(user);
+    while (it!=m_userConns.cend() && it.key()==user) {
+        if (m_foreground.contains(it.value())) return true;
+        ++it;
+    }
+    return false;
+}
+
+bool SessionRegistry::chatActive(UserId user) const
+{
+    QReadLocker lock(&m_lock);
+    return chatActiveLocked(user);
+}
+
+void SessionRegistry::dropActivityLocked(ConnId conn,UserId user)
+{
+    if (m_foreground.remove(conn) && !chatActiveLocked(user))
+        QMetaObject::invokeMethod(this,[this,user]{ Q_EMIT chatActivityChanged(user); },Qt::QueuedConnection);
+}
+
+void SessionRegistry::setChatActive(ConnId conn,UserId user,bool active)
+{
+    QWriteLocker lock(&m_lock);
+    if (!user || m_connUser.value(conn)!=user) return;
+    if (!active) { dropActivityLocked(conn,user); return; }
+    const bool wasActive=chatActiveLocked(user);
+    m_foreground[conn]=QDateTime::currentMSecsSinceEpoch();
+    lock.unlock();
+    if (!wasActive) Q_EMIT chatActivityChanged(user);
+}
+
+void SessionRegistry::expireChatActivity()
+{
+    QWriteLocker lock(&m_lock);
+    const auto oldest=QDateTime::currentMSecsSinceEpoch()-75000;
+    for (const auto conn:m_foreground.keys())
+        if (m_foreground.value(conn)<oldest) dropActivityLocked(conn,m_connUser.value(conn));
 }
 
 bool SessionRegistry::isOnline(UserId user) const

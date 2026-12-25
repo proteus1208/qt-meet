@@ -133,7 +133,9 @@ void HttpMediaServer::serveBotRequest(QTcpSocket *socket, const HttpRequest &req
         file.sha256=QString::fromLatin1(QCryptographicHash::hash(body,QCryptographicHash::Sha256).toHex());
         file.size=file.received=body.size();
         file.mime=QMimeDatabase().mimeTypeForFileNameAndData(file.name,body.left(8192)).name();
-        const auto dir=m_blobDir+"/"+file.sha256.left(2);
+        const auto root=m_storage->attachmentRoot(file.size,file.sha256).result();
+        if (root.isEmpty()) return apiReply(socket,507,"storage_full");
+        const auto dir=root+"/"+file.sha256.left(2);
         file.blobPath=dir+"/"+file.sha256.mid(2);
         if (!QDir().mkpath(dir)) return apiReply(socket,500,"storage");
         if (!QFileInfo::exists(file.blobPath)) {

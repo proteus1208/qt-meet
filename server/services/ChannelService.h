@@ -40,6 +40,7 @@ public:
 
     /// Admin APIs (called from AdminController on the GUI thread).
     QVariantList listForAdmin() const;
+    QByteArray preview(const QString &id);
     bool saveGroup(const QString &anchor, const SourceSpec &input, const QVariantList &rows,
                    QString *error);
     QString      addChannel(const QString &name, const SourceSpec &video, const SourceSpec &audio,
@@ -49,6 +50,7 @@ public:
     bool         removeChannel(const QString &channelId, QString *error = nullptr);
     bool         startChannel(const QString &channelId, QString *error = nullptr);
     bool         stopChannel(const QString &channelId, QString *error = nullptr);
+    bool         setRecordingAllowed(const QString &id, bool allowed, QString *error = nullptr);
     bool         setChannelBitrateKbps(const QString &channelId, int kbps, QString *error = nullptr);
 
 public Q_SLOTS:
@@ -66,6 +68,7 @@ private:
         SourceSpec audio;
         UserId     publisherId = 0;
         bool       wantRunning = false;
+        bool       recordingAllowed = false;
         int        adminBitrateKbps = 0; // 0 = use server default channel bitrate
         std::unique_ptr<ChannelPublisher> publisher;
         QSet<UserId> viewers;

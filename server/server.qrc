@@ -8,16 +8,29 @@
         <file>qml/AuditPage.qml</file>
         <file>qml/PlansPage.qml</file>
         <file>qml/AllowanceDialog.qml</file>
+        <file>qml/NetworkUsagePage.qml</file>
+        <file>qml/StorageDialog.qml</file>
+        <file>qml/StoragePage.qml</file>
         <file>qml/BulkUsers.qml</file>
+        <file>qml/UserDirectory.qml</file>
         <file>qml/ManageWallet.qml</file>
         <file>qml/AccountAccess.qml</file>
         <file alias="qml/components/DesktopHeader.qml">../client/qml/components/DesktopHeader.qml</file>
         <file>qml/AdminChat.qml</file>
+        <file alias="qml/components/Emoji.js">../client/qml/components/Emoji.js</file>
+        <file alias="qml/components/EmojiData.js">../client/qml/components/EmojiData.js</file>
+        <file alias="emoji/google32.png">../client/emoji/google32.png</file>
+        <file alias="emoji/LICENSE.txt">../client/emoji/LICENSE.txt</file>
+        <file alias="qml/components/EmojiPicker.qml">../client/qml/components/EmojiPicker.qml</file>
+        <file alias="qml/components/Completions.qml">../client/qml/components/Completions.qml</file>
+        <file alias="qml/components/RoleTag.qml">../client/qml/components/RoleTag.qml</file>
+
         <file>qml/PermissionsDialog.qml</file>
         <file>qml/ChannelEditor.qml</file>
         <file alias="qml/components/VideoSurface.qml">../client/qml/components/VideoSurface.qml</file>
         <file>qml/NetworkChart.qml</file>
         <file>qml/DatabaseDialog.qml</file>
+        <file alias="qml/theme/ChatPattern.svg">../client/qml/theme/ChatPattern.svg</file>
         <file alias="qml/theme/Theme.qml">../client/qml/theme/Theme.qml</file>
         <file alias="qml/theme/Dusk.svg">../client/qml/theme/Dusk.svg</file>
         <file alias="qml/components/PanelSurface.qml">../client/qml/components/PanelSurface.qml</file>
@@ -26,14 +39,20 @@
         <file alias="qml/components/ValueSlider.qml">../client/qml/components/ValueSlider.qml</file>
         <file alias="qml/components/ChoiceBox.qml">../client/qml/components/ChoiceBox.qml</file>
         <file alias="qml/components/Coin.qml">../client/qml/components/Coin.qml</file>
-        <file alias="qml/components/WindowLayouts.qml">../client/qml/components/WindowLayouts.qml</file>
         <file alias="qml/components/AppMenu.qml">../client/qml/components/AppMenu.qml</file>
         <file alias="qml/components/AppMenuItem.qml">../client/qml/components/AppMenuItem.qml</file>
         <file alias="qml/components/SpacePanel.qml">../client/qml/components/SpacePanel.qml</file>
         <file alias="qml/components/ActionButton.qml">../client/qml/components/ActionButton.qml</file>
+        <file alias="qml/components/AppCheckBox.qml">../client/qml/components/AppCheckBox.qml</file>
+        <file alias="qml/components/ChannelStill.qml">../client/qml/components/ChannelStill.qml</file>
+        <file alias="qml/components/ChatScrollBar.qml">../client/qml/components/ChatScrollBar.qml</file>
+        <file alias="qml/components/MessageTail.qml">../client/qml/components/MessageTail.qml</file>
         <file alias="qml/components/Avatar.qml">../client/qml/components/Avatar.qml</file>
         <file alias="qml/components/Glyph.qml">../client/qml/components/Glyph.qml</file>
         <file alias="qml/components/Brand.qml">../client/qml/components/Brand.qml</file>
         <file alias="qml/components/Field.qml">../client/qml/components/Field.qml</file>
+        <file alias="qml/components/AppDialog.qml">../client/qml/components/AppDialog.qml</file>
+        <file alias="qml/components/EditMenu.qml">../client/qml/components/EditMenu.qml</file>
+        <file alias="qml/components/MiddleScroll.qml">../client/qml/components/MiddleScroll.qml</file>
     </qresource>
 </RCC>

@@ -19,6 +19,10 @@ struct Sfu::Participant
     RtcPeer           *peer = nullptr;
     int                audioRecvTrack = -1;
     int                videoRecvTrack = -1;
+    int                screenRecvTrack = -1;
+    quint32            screenSsrc = 0;
+    QHash<UserId, int> screenSendByPublisher;
+    QSet<UserId>       screenNeedsRefresh;
     QHash<UserId, int> audioSendByPublisher; // publisher -> track id on this peer
     QHash<UserId, int> videoSendByPublisher;
     QHash<UserId, int> preferredLayer;
@@ -28,8 +32,8 @@ struct Sfu::Participant
     std::shared_ptr<rtc::MediaHandler> packetizer;
     qint64 readyUntil = 0;
     qint64 retryAfter = 0;
-    int nextSequence = -1;
-    quint32 inputSsrc = 0;
+    struct Ingress { int nextSequence = -1; quint32 inputSsrc = 0; };
+    Ingress cameraInput, screenInput;
     int                audioChoice = 0;
     quint32            audioClock = 0;
     bool               localPublisher = false; // IPTV server-side source
@@ -182,6 +186,8 @@ void Sfu::updateGroups()
                 sub->readyUntil = 0;
                 sub->needsRefresh.unite(QSet<UserId>(sub->videoSendByPublisher.keyBegin(),
                                                       sub->videoSendByPublisher.keyEnd()));
+                sub->screenNeedsRefresh.unite(QSet<UserId>(sub->screenSendByPublisher.keyBegin(),
+                                                           sub->screenSendByPublisher.keyEnd()));
             }
         }
     }
@@ -252,6 +258,10 @@ void Sfu::addParticipant(const QString &roomId, UserId user)
             participant->videoRecvTrack =
                 participant->peer->addTrack(RtcPeer::TrackKind::Video, QStringLiteral("video"),
                                             participant->videoSsrc, RtcPeer::Direction::RecvOnly);
+            participant->screenSsrc = QRandomGenerator::global()->generate();
+            participant->screenRecvTrack =
+                participant->peer->addTrack(RtcPeer::TrackKind::Video, QStringLiteral("screen"),
+                                            participant->screenSsrc, RtcPeer::Direction::RecvOnly);
         }
 
         for (Participant *other : room->participants) {
@@ -266,6 +276,10 @@ void Sfu::addParticipant(const QString &roomId, UserId user)
                 other->videoSsrc, RtcPeer::Direction::SendOnly, false);
             participant->audioSendByPublisher.insert(other->user, a);
             participant->videoSendByPublisher.insert(other->user, v);
+            if (!channelRoom)
+                participant->screenSendByPublisher.insert(other->user, participant->peer->addTrack(
+                    RtcPeer::TrackKind::Video, QStringLiteral("s-%1").arg(other->user),
+                    other->screenSsrc, RtcPeer::Direction::SendOnly, false));
 
             // Meeting mesh: existing peers also need send tracks for the newcomer.
             if (!channelRoom && other->peer && !other->localPublisher) {
@@ -277,6 +291,9 @@ void Sfu::addParticipant(const QString &roomId, UserId user)
                     participant->videoSsrc, RtcPeer::Direction::SendOnly, false);
                 other->audioSendByPublisher.insert(user, oa);
                 other->videoSendByPublisher.insert(user, ov);
+                other->screenSendByPublisher.insert(user, other->peer->addTrack(
+                    RtcPeer::TrackKind::Video, QStringLiteral("s-%1").arg(user),
+                    participant->screenSsrc, RtcPeer::Direction::SendOnly, false));
             }
         }
 
@@ -323,6 +340,11 @@ void Sfu::removeParticipant(const QString &roomId, UserId user)
         if (!other->peer)
             continue;
         other->needsRefresh.remove(user);
+        other->screenNeedsRefresh.remove(user);
+        if (other->screenSendByPublisher.contains(user)) {
+            const int t=other->screenSendByPublisher.take(user);
+            if (t>=0) other->peer->removeTrack(t);
+        }
         other->preferredLayer.remove(user);
         // Viewers of a channel do not subscribe to one another.
         if (!other->audioSendByPublisher.contains(user) && !other->videoSendByPublisher.contains(user))
@@ -382,10 +404,11 @@ void Sfu::applySignal(UserId user, const proto::RtcSignal &signal)
     if (sample.received() > 1000000 || sample.lost() > 1000000)
         return;
     for (const Participant *pub : room->participants) {
-        const bool video = sample.ssrc() == pub->videoSsrc;
+        const bool screen = pub->screenSsrc && sample.ssrc() == pub->screenSsrc;
+        const bool video = screen || sample.ssrc() == pub->videoSsrc;
         if (pub == p || (!video && sample.ssrc() != pub->audioSsrc))
             continue;
-        const auto &tracks = video ? p->videoSendByPublisher : p->audioSendByPublisher;
+        const auto &tracks = screen ? p->screenSendByPublisher : video ? p->videoSendByPublisher : p->audioSendByPublisher;
         if (tracks.value(pub->user, -1) < 0)
             return;
         if (video && room->group && p->readyUntil > m_clock.elapsed() &&
@@ -394,7 +417,7 @@ void Sfu::applySignal(UserId user, const proto::RtcSignal &signal)
             // retransmission cache repair this viewer while other viewers stay on the group.
             p->readyUntil = 0;
             p->retryAfter = m_clock.elapsed() + 15000;
-            p->needsRefresh.insert(pub->user);
+            (screen ? p->screenNeedsRefresh : p->needsRefresh).insert(pub->user);
             announceGroup(*room,*p,false);
         }
         proto::RtcSignal routed = signal;
@@ -431,6 +454,13 @@ QList<proto::TrackInfo> Sfu::tracksOf(const QString &roomId, UserId publisher) c
     video.set_ssrc(p->videoSsrc);
     video.set_kind(proto::MEDIA_VIDEO);
     out.append(video);
+    if (p->screenRecvTrack >= 0) {
+        proto::TrackInfo screen;
+        screen.set_mid("screen");
+        screen.set_ssrc(p->screenSsrc);
+        screen.set_kind(proto::MEDIA_VIDEO);
+        out.append(screen);
+    }
     return out;
 }
 
@@ -455,7 +485,7 @@ void Sfu::onRtp(const QString &roomId, UserId publisher, int trackId, const QByt
         return;
 
     // Only forward ingest tracks.
-    if (trackId != pub->audioRecvTrack && trackId != pub->videoRecvTrack)
+    if (trackId != pub->audioRecvTrack && trackId != pub->videoRecvTrack && trackId != pub->screenRecvTrack)
         return;
 
     if (!room->usageKind.isEmpty()) {
@@ -471,25 +501,27 @@ bool Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &p
     Participant *pub = room.participants.value(publisher);
     if (!pub)
         return false;
-    const bool isVideo = (trackId == pub->videoRecvTrack);
+    const bool screen = trackId >= 0 && trackId == pub->screenRecvTrack;
+    const bool isVideo = screen || trackId == pub->videoRecvTrack;
+    auto &input = screen ? pub->screenInput : pub->cameraInput;
     RtpInfo info;
     if (!RtpUtil::parse(packet, info) || info.isRtcp) return false;
     if (isVideo && pub->peer) {
-        if (pub->inputSsrc != info.ssrc) {
-            pub->inputSsrc = info.ssrc;
-            pub->nextSequence = -1;
+        if (input.inputSsrc != info.ssrc) {
+            input.inputSsrc = info.ssrc;
+            input.nextSequence = -1;
         }
-        const int gap = pub->nextSequence < 0 ? 0 : qint16(info.sequence - pub->nextSequence);
+        const int gap = input.nextSequence < 0 ? 0 : qint16(info.sequence - input.nextSequence);
         if (gap > 0 && gap <= 32) {
             QList<quint16> missing;
-            for (int i = 0; i < gap; ++i) missing.append(quint16(pub->nextSequence + i));
+            for (int i = 0; i < gap; ++i) missing.append(quint16(input.nextSequence + i));
             pub->peer->requestPackets(trackId, info.ssrc, missing);
         }
-        if (gap >= 0) pub->nextSequence = quint16(info.sequence + 1);
+        if (gap >= 0) input.nextSequence = quint16(info.sequence + 1);
     }
     // The outgoing SSRC is identical for all subscribers of this publisher.
     QByteArray copy = packet;
-    RtpUtil::rewriteSsrc(copy, isVideo ? pub->videoSsrc : pub->audioSsrc);
+    RtpUtil::rewriteSsrc(copy, screen ? pub->screenSsrc : isVideo ? pub->videoSsrc : pub->audioSsrc);
 
     const auto now = m_clock.elapsed();
     bool grouped = false;
@@ -497,7 +529,7 @@ bool Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &p
         QThread::currentThread() == thread()) {
         int recipients = 0;
         for (auto *sub : room.participants)
-            if (sub->readyUntil > now && sub->videoSendByPublisher.value(publisher,-1) >= 0)
+            if (sub->readyUntil > now && (screen ? sub->screenSendByPublisher : sub->videoSendByPublisher).value(publisher,-1) >= 0)
                 ++recipients;
         if (recipients >= 2 && room.group->sendVideo(m_groupSocket,copy)) {
             grouped = true;
@@ -509,7 +541,8 @@ bool Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &p
     bool sent = grouped;
     for (Participant *sub : room.participants) {
         if (sub->user == publisher) continue;
-        const int outTrack = isVideo ? sub->videoSendByPublisher.value(publisher, -1)
+        auto &refresh = screen ? sub->screenNeedsRefresh : sub->needsRefresh;
+        const int outTrack = screen ? sub->screenSendByPublisher.value(publisher,-1) : isVideo ? sub->videoSendByPublisher.value(publisher, -1)
                                      : sub->audioSendByPublisher.value(publisher, -1);
         if (outTrack < 0 || !sub->peer)
             continue;
@@ -523,8 +556,8 @@ bool Sfu::forward(Room &room, UserId publisher, int trackId, const QByteArray &p
         if (multicastDelivery) continue;
         sent |= ok;
         if (!ok && isVideo)
-            sub->needsRefresh.insert(publisher);  // next successful send triggers recovery
-        else if (isVideo && sub->needsRefresh.remove(publisher)) {
+            refresh.insert(publisher);  // next successful send triggers recovery
+        else if (isVideo && refresh.remove(publisher)) {
             auto request = proto::RtcSignal{};
             request.set_session_id(room.roomId.toStdString());
             request.mutable_reception()->set_key_frame(true);

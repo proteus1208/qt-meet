@@ -3,6 +3,10 @@
 #include <QObject>
 #include <QPointer>
 #include <QRect>
+#include <QCapturableWindow>
+#include <QVideoSink>
+#include <QQueue>
+#include <QTimer>
 #include <QVariantList>
 #include "media/MediaTypes.h"
 
@@ -27,6 +31,9 @@ public:
     QRect bounds() const { return m_bounds; }
     QRect area() const { return m_area; }
     bool selecting() const { return m_selecting; }
+    Q_INVOKABLE void previewWindow(const QCapturableWindow &window,QVideoSink *target);
+    Q_INVOKABLE void previewDisplay(int index,QVideoSink *target);
+    Q_INVOKABLE void cancelPreviews();
     Q_INVOKABLE void beginSelection();
     Q_INVOKABLE void cancelSelection();
     Q_INVOKABLE void resetSelection();
@@ -43,6 +50,12 @@ Q_SIGNALS:
     void shareInvalidated();
 
 private:
+    struct Request { QCapturableWindow window; QPointer<QVideoSink> sink; int display; };
+    QQueue<Request> m_previews;
+    QPointer<QObject> m_reader;
+    QTimer m_next;
+    void nextPreview();
+    void finishPreview(QObject *reader);
     friend class SelectionLayer;
     void watch(QScreen *screen);
     void refresh();

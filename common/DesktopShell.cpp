@@ -2,6 +2,7 @@
 
 #include <QAbstractNativeEventFilter>
 #include <QAction>
+#include <QClipboard>
 #include <QApplication>
 #include <QGuiApplication>
 #include <QIcon>
@@ -14,6 +15,8 @@
 #include <QSystemTrayIcon>
 #include <QWindow>
 #include <QScreen>
+#include <QPointer>
+#include <QTimer>
 
 #if defined(Q_OS_WIN)
 #  ifndef NOMINMAX
@@ -21,8 +24,6 @@
 #  endif
 #  include <windows.h>
 #  include <commctrl.h>
-#  include <QPointer>
-#  include <QTimer>
 #  include <QScopedValueRollback>
 #  include <dwmapi.h>
 #  include <QLibrary>
@@ -52,6 +53,7 @@ DesktopShell::DesktopShell(const QString &appTitle, QObject *parent)
 {
     QSettings settings;
     m_dark = settings.value("ui/dark", true).toBool();
+    m_chatScrollSpeed=qBound(25,settings.value("ui/chatScrollSpeed",100).toInt(),250);
     m_notify = settings.value("ui/notifications", true).toBool();
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qml/theme/AppIcon.svg")));
     setupTray();
@@ -68,6 +70,15 @@ void DesktopShell::setDarkMode(bool value)
     Q_EMIT preferencesChanged();
 }
 
+void DesktopShell::setChatScrollSpeed(int value)
+{
+    value=qBound(25,value,250);
+    if (m_chatScrollSpeed==value) return;
+    m_chatScrollSpeed=value;
+    QSettings().setValue("ui/chatScrollSpeed",value);
+    Q_EMIT preferencesChanged();
+}
+
 void DesktopShell::setNotificationsEnabled(bool value)
 {
     if (m_notify == value) return;
@@ -76,14 +87,30 @@ void DesktopShell::setNotificationsEnabled(bool value)
     Q_EMIT preferencesChanged();
 }
 
-void DesktopShell::notifyMessage(const QString &title, const QString &text)
+void DesktopShell::showNotification(QObject *object)
 {
-    if (!m_notify) return;
-    if (m_tray && QSystemTrayIcon::supportsMessages())
-        m_tray->showMessage(title.simplified().left(64), text.simplified().left(160),
-                            QSystemTrayIcon::Information, 5000);
-    else if (m_window)
-        m_window->alert(5000);
+    auto *toast=qobject_cast<QWindow *>(object);
+    if (!toast || !toast->flags().testFlag(Qt::WindowDoesNotAcceptFocus)) return;
+    QPointer<QWindow> previous=QGuiApplication::focusWindow();
+    toast->show();
+    // Some platform plugins activate tool windows despite WindowDoesNotAcceptFocus.
+    // Restore only our own previously focused window if the new toast took its focus.
+    if (previous && !previous->flags().testFlag(Qt::WindowDoesNotAcceptFocus)) {
+        QTimer::singleShot(0,toast,[toast,previous] {
+            if (previous && previous->isVisible() && QGuiApplication::focusWindow()==toast)
+                previous->requestActivate();
+        });
+    }
+}
+
+void DesktopShell::copyText(const QString &text)
+{
+    QGuiApplication::clipboard()->setText(text);
+}
+
+QString DesktopShell::clipboardText() const
+{
+    return QGuiApplication::clipboard()->text();
 }
 
 DesktopShell::~DesktopShell()
@@ -164,18 +191,6 @@ class DesktopFrame final : public QObject {
     HWND hwnd = nullptr;
     bool pressed = false;
     bool updating = false;
-    QTimer hoverDelay;
-
-    void offerLayouts() {
-        if (!window || !header || !hwnd || pressed || IsZoomed(hwnd) || !IsWindowVisible(hwnd)) return;
-        POINT cursor{};
-        if (!GetCursorPos(&cursor) || WindowFromPoint(cursor)!=hwnd ||
-            hit(MAKELPARAM(cursor.x,cursor.y))!=HTMAXBUTTON) return;
-        // Give the system flyout priority. A separate window under the
-        // maximize button means the desktop already supplied its own picker.
-        POINT below{cursor.x,cursor.y+qRound(54*window->devicePixelRatio())};
-        if (WindowFromPoint(below)==hwnd) QMetaObject::invokeMethod(header,"showLayouts");
-    }
 
     void detach() {
         if (hwnd) frameApi().remove(hwnd, procedure, UINT_PTR(this));
@@ -223,9 +238,7 @@ class DesktopFrame final : public QObject {
                 if (wp == HTMAXBUTTON && !bar->property("maxHovered").toBool()) {
                     TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_NONCLIENT | TME_LEAVE | TME_HOVER, h, HOVER_DEFAULT};
                     TrackMouseEvent(&tracking);
-                    self->hoverDelay.start();
                 }
-                if (wp!=HTMAXBUTTON) self->hoverDelay.stop();
                 bar->setProperty("maxHovered", wp == HTMAXBUTTON);
                 return DefWindowProcW(h, msg, wp, lp);
             case WM_NCMOUSELEAVE:
@@ -236,7 +249,6 @@ class DesktopFrame final : public QObject {
             case WM_NCLBUTTONDBLCLK:
             case WM_NCLBUTTONDOWN:
                 if (wp != HTMAXBUTTON) return DefWindowProcW(h, msg, wp, lp);
-                self->hoverDelay.stop();
                 self->pressed = true;
                 bar->setProperty("maxPressed", true);
                 SetCapture(h);
@@ -268,9 +280,6 @@ class DesktopFrame final : public QObject {
     }
 public:
     DesktopFrame(QWindow *w, QObject *bar) : QObject(bar), window(w), header(bar) {
-        hoverDelay.setInterval(850);
-        hoverDelay.setSingleShot(true);
-        connect(&hoverDelay,&QTimer::timeout,this,&DesktopFrame::offerLayouts);
         window->installEventFilter(this);
         refresh();
     }
@@ -304,16 +313,14 @@ QRect DesktopShell::snapArea(QObject *object) const
     return window && window->screen() ? window->screen()->availableGeometry() : QRect();
 }
 
-void DesktopShell::tileWindow(QObject *object, const QRectF &zone)
+qreal DesktopShell::playerVolume() const
 {
-    auto *window=qobject_cast<QWindow *>(object);
-    const auto area=snapArea(object);
-    if (!window || area.isEmpty() || !QRectF(0,0,1,1).contains(zone)) return;
-    const int x1=qRound(zone.left()*area.width()), x2=qRound(zone.right()*area.width());
-    const int y1=qRound(zone.top()*area.height()), y2=qRound(zone.bottom()*area.height());
-    if (x2-x1<window->minimumWidth() || y2-y1<window->minimumHeight()) return;
-    setMaximized(window,false);
-    window->setGeometry(area.x()+x1,area.y()+y1,x2-x1,y2-y1);
+    return qBound(0.0,QSettings().value("playback/volume",1.0).toDouble(),1.0);
+}
+
+void DesktopShell::setPlayerVolume(qreal level)
+{
+    QSettings().setValue("playback/volume",qBound(0.0,level,1.0));
 }
 
 void DesktopShell::setMaximized(QObject *object, bool maximized)
@@ -372,7 +379,7 @@ void DesktopShell::applyWindowShadow(QObject *object)
     const BOOL dark = m_dark;
     const DWORD round = 2;
     const DWORD border = window->isActive() && window->visibility()==QWindow::Windowed
-        ? (m_dark ? RGB(111,132,195) : RGB(105,97,196)) : 0xfffffffe;
+        ? (m_dark ? RGB(54,63,83) : RGB(169,174,192)) : 0xfffffffe;
     setAttribute(hwnd,20,&dark,sizeof(dark)); // immersive dark mode
     setAttribute(hwnd,33,&round,sizeof(round)); // DWMWCP_ROUND
     setAttribute(hwnd,34,&border,sizeof(border)); // DWMWA_BORDER_COLOR

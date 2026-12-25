@@ -5,7 +5,7 @@ import QtMeet.Server
 import "theme"
 import "components"
 
-Dialog {
+AppDialog {
     id: root
     readonly property Theme theme: Theme {}
     property var person: ({})
@@ -59,7 +59,7 @@ Dialog {
             if (root.change.op==="CREDIT") amount.clear()
         }
     }
-    Dialog {
+    AppDialog {
         id: confirm
         objectName:"accountChange"
         parent: Overlay.overlay
@@ -134,7 +134,7 @@ Dialog {
                 Label { text:({chat_downloads:qsTr("Chat downloads"),files:qsTr("File uploads"),downloads:qsTr("Folder downloads"),calls:qsTr("Calls"),meetings:qsTr("Meetings"),messages:qsTr("Messages"),channels:qsTr("Channels")})[parent.modelData.kind] || parent.modelData.kind; Layout.fillWidth: true }
                 Label { text: root.theme.formatBytes(parent.modelData.volume); color: root.theme.textMuted }
             }
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ChatScrollBar {}
         }
         RowLayout {
             Label { Layout.fillWidth: true; text: root.busy ? qsTr("Loading…") : root.feedback; wrapMode: Text.Wrap; color: root.failed ? root.theme.danger : root.theme.success }

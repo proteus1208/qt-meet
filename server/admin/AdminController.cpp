@@ -1,4 +1,5 @@
 #include "AdminController.h"
+#include <QStorageInfo>
 
 #include <algorithm>
 
@@ -8,6 +9,9 @@
 #include <QMimeDatabase>
 #include <QBuffer>
 #include <QFileInfo>
+#include <QTemporaryFile>
+#include <QCryptographicHash>
+#include <QSaveFile>
 #include <QDir>
 #include <QUuid>
 #include <QTimer>
@@ -173,6 +177,38 @@ int AdminController::connectionCount() const
     return m_connectionCount;
 }
 
+QVariantMap AdminController::folderDisk(const QUrl &folder) const
+{
+    QStorageInfo disk(folder.toLocalFile());
+    return {{"disk",disk.rootPath()},{"available",disk.isReady()?disk.bytesAvailable():-1},
+            {"capacity",disk.isReady()?disk.bytesTotal():-1}};
+}
+
+void AdminController::setAttachmentFolder(const QUrl &folder,qint64 quota,bool create)
+{
+    if (!running()) return;
+    auto *job=new QFutureWatcher<QString>(this);
+    connect(job,&QFutureWatcherBase::finished,this,[this,job,epoch=m_spaceSession] {
+        job->deleteLater();
+        if (!running() || epoch!=m_spaceSession) return;
+        if (!job->result().isEmpty()) Q_EMIT storageReady({{"error",job->result()}});
+        else inspectStorage();
+    });
+    job->setFuture(m_server->storage()->setAttachmentFolder(folder.toLocalFile(),quota,create));
+}
+
+void AdminController::inspectStorage(bool clean)
+{
+    if (!running()) return;
+    const auto epoch=m_spaceSession;
+    auto *job=new QFutureWatcher<QVariantMap>(this);
+    connect(job,&QFutureWatcherBase::finished,this,[this,job,epoch] {
+        job->deleteLater();
+        if (running() && m_spaceSession==epoch) Q_EMIT storageReady(job->result());
+    });
+    job->setFuture(m_server->storage()->storageReport(clean ? StorageManager::Confirmed : StorageManager::Preview));
+}
+
 void AdminController::manageAccount(qint64 uid,const QVariantMap &request)
 {
     if (!running()) return;
@@ -184,9 +220,10 @@ void AdminController::manageAccount(qint64 uid,const QVariantMap &request)
             return;
         }
         auto *watcher=new QFutureWatcher<QVariantMap>(this);
-        connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,uid,epoch,imported] {
+        connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,uid,epoch,imported,operation=command.value("op")] {
             watcher->deleteLater();
             auto state=watcher->result();
+            state["adminCommand"]=operation;
             if (!uid && state.contains("items") && running() && epoch==m_spaceSession) {
                 const QDir folder(m_server->settings().dataDir+"/blobs/collectibles");
                 auto items=state["items"].toList();
@@ -248,7 +285,7 @@ void AdminController::manageAccount(qint64 uid,const QVariantMap &request)
     }));
 }
 
-void AdminController::searchAudit(qint64 chat,const QString &query,bool removedOnly,qint64 before)
+void AdminController::searchAudit(qint64 chat,const QString &query,bool removedOnly,qint64 after)
 {
     if (!running()) return;
     auto *watcher=new QFutureWatcher<QVariantMap>(this);
@@ -257,7 +294,7 @@ void AdminController::searchAudit(qint64 chat,const QString &query,bool removedO
         if (!running() || session!=m_spaceSession || serial!=m_auditRequest) return;
         Q_EMIT auditReady(watcher->result());
     });
-    watcher->setFuture(m_server->storage()->audit(chat,query,removedOnly,before));
+    watcher->setFuture(m_server->storage()->audit(chat,query,removedOnly,after));
 }
 
 QVariantMap AdminController::activity(int days) const
@@ -391,7 +428,7 @@ QVariantMap AdminController::databaseSettings() const
 {
     const auto &db = m_server->settings().database;
     return {{"postgres", db.postgres}, {"host", db.host}, {"port", db.port}, {"name", db.name},
-            {"user", db.user}, {"verifyTls", db.verifyTls}};
+            {"user", db.user}, {"verifyTls", db.verifyTls}, {"hasPassword",!db.password.isEmpty()}};
 }
 
 void AdminController::databaseAction(const QVariantMap &values, const QString &action)
@@ -403,7 +440,13 @@ void AdminController::databaseAction(const QVariantMap &values, const QString &a
     db.name = values.value("name").toString().trimmed();
     db.user = values.value("user").toString().trimmed();
     db.verifyTls = values.value("verifyTls").toBool();
-    db.password = values.value("password").toString();
+    const auto previous=m_server->settings().database;
+    if (db.postgres && !values.value("forget").toBool()) {
+        db.password=values.value("password").toString();
+        if (db.password.isEmpty() && previous.postgres && previous.host==db.host && previous.port==db.port
+            && previous.name==db.name && previous.user==db.user && previous.verifyTls==db.verifyTls)
+            db.password=previous.password;
+    }
     if (db.postgres && (db.host.isEmpty() || db.port < 1 || db.port > 65535 || db.user.isEmpty()
                         || db.name.isEmpty() || db.name.contains('=') || db.name.contains("://"))) {
         Q_EMIT databaseResult(false, tr("Enter a host, port, database name and user."));
@@ -414,7 +457,6 @@ void AdminController::databaseAction(const QVariantMap &values, const QString &a
         return;
     }
     if (action == "save") {
-        const auto previous = m_server->settings().database;
         m_server->setDatabase(db);
         AppConfig config;
         config.load(m_configPath);
@@ -427,22 +469,26 @@ void AdminController::databaseAction(const QVariantMap &values, const QString &a
         Q_EMIT databaseResult(true, tr("Saved. Start the server to use this database."));
         return;
     }
-    if (!db.postgres) {
-        Q_EMIT databaseResult(false, tr("Select PostgreSQL first."));
-        return;
-    }
-    const bool initialize = action == "initialize";
-    auto *watcher = new QFutureWatcher<bool>(this);
-    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, initialize] {
-        const bool ok = watcher->result();
+    const bool initialize=action=="initialize";
+    if (!initialize && action!="test") return;
+    const auto path=m_server->settings().dataDir+"/qtmeet.db";
+    using Result=QPair<bool,QString>;
+    auto *watcher=new QFutureWatcher<Result>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher] {
+        const auto result=watcher->result();
         watcher->deleteLater();
-        Q_EMIT databaseResult(ok, ok ? (initialize ? tr("QtMeet schema is ready.") : tr("Connection successful."))
-          : tr("Check the PostgreSQL driver, address, credentials, TLS and schema permissions."));
+        Q_EMIT databaseResult(result.first,result.second);
     });
-    watcher->setFuture(QtConcurrent::run([db, initialize] {
-        StorageManager storage(QString{});
+    watcher->setFuture(QtConcurrent::run([db,path,initialize]() -> Result {
+        if (!db.postgres && !QDir().mkpath(QFileInfo(path).absolutePath()))
+            return {false,tr("Cannot create the server data directory.")};
+        StorageManager storage(path);
         storage.setDatabase(db);
-        return storage.start(initialize).result();
+        const bool ok=storage.start(initialize).result();
+        if (!storage.schemaStatus().isEmpty()) return {ok,storage.schemaStatus()};
+        return {ok,ok ? tr("Connection successful.") : db.postgres ?
+            tr("Check the PostgreSQL driver, address, credentials, TLS and schema permissions.") :
+            tr("Cannot open the SQLite database. Check the server data directory.")};
     }));
 }
 
@@ -561,6 +607,13 @@ void AdminController::refreshSources()
     }
 
     Q_EMIT sourcesChanged();
+}
+
+QString AdminController::channelPoster(const QString &id)
+{
+    if (!running()) return {};
+    const auto bytes=m_server->channels()->preview(id);
+    return bytes.isEmpty() ? QString{} : "data:image/jpeg;base64,"+QString::fromLatin1(bytes.toBase64());
 }
 
 void AdminController::refreshChannels()
@@ -730,6 +783,18 @@ bool AdminController::stopChannel(const QString &channelId)
     return true;
 }
 
+bool AdminController::allowChannelRecording(const QString &channelId, bool allowed)
+{
+    auto *svc=m_server->channels();
+    QString error;
+    if (!svc || !svc->setRecordingAllowed(channelId,allowed,&error)) {
+        Q_EMIT errorOccurred(error.isEmpty() ? tr("Could not save the recording permission.") : error);
+        return false;
+    }
+    refreshChannels();
+    return true;
+}
+
 bool AdminController::setChannelBitrate(const QString &channelId, int bitrateKbps)
 {
     auto *svc = m_server->channels();
@@ -813,11 +878,110 @@ bool AdminController::savePermissions(quint64 id,const QString &role,bool groups
     return true;
 }
 
-bool AdminController::sendDirect(quint64 peer,const QString &text)
+void AdminController::sendAttachment(quint64 peer, const QUrl &source, quint64 replyTo)
 {
-    if (running() && m_server->sendDirect(peer,text)) return true;
+    if (!running() || !peer || !source.isLocalFile()) {
+        Q_EMIT attachmentFinished(peer,false);
+        return;
+    }
+    const auto folder=m_server->storage()->attachmentRoot(QFileInfo(source.toLocalFile()).size()).result();
+    if (folder.isEmpty()) {
+        Q_EMIT attachmentFinished(peer,false);
+        Q_EMIT errorOccurred(tr("No attachment folder has enough space."));
+        return;
+    }
+    const auto root=folder+"/";
+    const auto owner=m_server->adminId();
+    auto *job=new QFutureWatcher<FileRecord>(this);
+    connect(job,&QFutureWatcherBase::finished,this,[this,job,peer,replyTo,epoch=m_spaceSession] {
+        job->deleteLater();
+        if (epoch!=m_spaceSession || !running()) return;
+        const auto record=job->result();
+        const bool sent=record.complete && m_server->sendDirect(peer,{},replyTo,&record);
+        Q_EMIT attachmentFinished(peer,sent);
+        if (!sent) Q_EMIT errorOccurred(tr("Could not send the attachment. Check the file, recipient and available disk space."));
+    });
+    // Copy in bounded blocks. Only register the immutable blob on the active server.
+    job->setFuture(QtConcurrent::run([source,root,owner]() -> FileRecord {
+        QFile input(source.toLocalFile());
+        const QFileInfo info(input);
+        if (!info.isFile() || !input.open(QIODevice::ReadOnly) || !QDir().mkpath(root+".partial")) return {};
+        QTemporaryFile tmp(root+".partial/admin-XXXXXX");
+        if (!tmp.open()) return {};
+        FileRecord record;
+        record.name=info.fileName();
+        record.mime=QMimeDatabase().mimeTypeForFileNameAndData(record.name,input.peek(8192)).name();
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        QByteArray buffer(256*1024,Qt::Uninitialized);
+        for (;;) {
+            const auto n=input.read(buffer.data(),buffer.size());
+            if (n<0) return {};
+            if (!n) break;
+            if (tmp.write(buffer.constData(),n)!=n) return {};
+            hash.addData(QByteArrayView(buffer.constData(),n));
+        }
+        if (!tmp.flush() || !tmp.size() || tmp.size()!=info.size()) return {};
+        record.size=record.received=tmp.size();
+        record.owner=owner;
+        record.fileId=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        record.sha256=QString::fromLatin1(hash.result().toHex());
+        const auto dir=root+record.sha256.left(2);
+        record.blobPath=dir+"/"+record.sha256.mid(2);
+        tmp.close();
+        if (!QDir().mkpath(dir)) return {};
+        if (tmp.rename(record.blobPath)) tmp.setAutoRemove(false);
+        else if (QFileInfo(record.blobPath).size()!=qint64(record.size)) return {};
+        record.complete=true;
+        return record;
+    }));
+}
+
+void AdminController::saveAttachment(quint64 peer, quint64 message, const QUrl &target)
+{
+    if (!running() || !peer || !message || !target.isLocalFile()) return;
+    // Resolve the attachment via the visible direct thread, never an arbitrary file ID.
+    auto *store=m_server->storage();
+    const auto rows=store->adminThread(m_server->adminId(),peer,message+1).result();
+    const auto row=rows.isEmpty() ? QVariantMap{} : rows.last().toMap();
+    const auto file=store->fileById(row.value("fileId").toString()).result();
+    if (row.value("id").toULongLong()!=message || !file || !file->complete) {
+        Q_EMIT errorOccurred(tr("The attachment is no longer available."));
+        return;
+    }
+    auto *job=new QFutureWatcher<bool>(this);
+    connect(job,&QFutureWatcherBase::finished,this,[this,job] {
+        job->deleteLater();
+        if (!job->result()) Q_EMIT errorOccurred(tr("Could not save the attachment."));
+    });
+    job->setFuture(QtConcurrent::run([source=file->blobPath,target] {
+        QFile in(source);
+        QSaveFile out(target.toLocalFile());
+        if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly)) return false;
+        QByteArray buffer(256*1024,Qt::Uninitialized);
+        for (;;) {
+            const auto n=in.read(buffer.data(),buffer.size());
+            if (n<0) return false;
+            if (!n) return out.commit();
+            if (out.write(buffer.constData(),n)!=n) return false;
+        }
+    }));
+}
+
+void AdminController::directAction(quint64 peer,quint64 message,const QString &action,const QString &emoji)
+{
+    if (running()) m_server->directAction(peer,message,action,emoji);
+}
+
+bool AdminController::sendDirect(quint64 peer,const QString &text,quint64 replyTo)
+{
+    if (running() && m_server->sendDirect(peer,text,replyTo)) return true;
     Q_EMIT errorOccurred(tr("Could not deliver this message. Check the account and connection."));
     return false;
+}
+
+quint64 AdminController::newsAuthor() const
+{
+    return running() ? m_server->adminId() : 0;
 }
 
 void AdminController::loadInbox()
@@ -844,10 +1008,10 @@ void AdminController::loadThread(quint64 peer,quint64 before)
         watcher->deleteLater();
         if (!running() || epoch!=m_spaceSession || request!=m_threadRequest) return;
         const auto rows=watcher->result();
-        if (!before && !rows.isEmpty()) {
+        if (peer!=newsAuthor() && !before && !rows.isEmpty()) {
             const auto last=rows.last().toMap();
-            m_server->storage()->changeMessage(last["room"].toULongLong(),last["id"].toULongLong(),
-                                                m_server->adminId(),StorageManager::MarkRead);
+            if (!last["opened"].toBool())
+                m_server->directAction(peer,last["id"].toULongLong(),"read",{});
         }
         Q_EMIT threadReady(peer,before,rows);
     });
@@ -893,7 +1057,7 @@ void AdminController::refreshStats()
         const QList<UserRecord> found = storage->searchUsers(QString(), -1, 0, true).result();
         QSet<UserId> seen;
         for (const UserRecord &user : found) {
-            const bool online = sessions && sessions->isOnline(user.id);
+            const bool online = sessions && sessions->chatActive(user.id);
             auto row = userRow(user.id, user.displayName, user.username, online, user.approved);
             row["roleName"] = user.roleName;
             row["canGroup"] = user.canCreateGroup;
@@ -910,12 +1074,12 @@ void AdminController::refreshStats()
             for (UserId id : sessions->onlineUsers()) {
                 if (seen.contains(id))
                     continue;
-                users.append(userRow(id, sessions->displayName(id), sessions->username(id), true));
+                users.append(userRow(id, sessions->displayName(id), sessions->username(id), sessions->chatActive(id)));
             }
         }
     } else if (sessions) {
         for (UserId id : sessions->onlineUsers())
-            users.append(userRow(id, sessions->displayName(id), sessions->username(id), true));
+            users.append(userRow(id, sessions->displayName(id), sessions->username(id), sessions->chatActive(id)));
     }
 
     if (auto *cm = m_server->connections())
@@ -956,7 +1120,10 @@ void AdminController::bindChannelSignals()
 
 void AdminController::bindSessionSignals()
 {
+    if (auto *store=m_server->storage())
+        connect(store,&StorageManager::messageChanged,this,&AdminController::directChanged,Qt::UniqueConnection);
     if (auto *sessions = m_server->sessions()) {
+        connect(sessions, &SessionRegistry::chatActivityChanged, this, &AdminController::refreshStats,Qt::QueuedConnection);
         connect(sessions, &SessionRegistry::userOnline, this, &AdminController::refreshStats,
                 Qt::UniqueConnection);
         connect(sessions, &SessionRegistry::userOffline, this, &AdminController::refreshStats,

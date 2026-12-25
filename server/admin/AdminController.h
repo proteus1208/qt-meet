@@ -80,8 +80,11 @@ public:
     void setAutoAccept(bool enabled);
     Q_INVOKABLE bool approveUser(quint64 user);
     Q_INVOKABLE bool resetPassword(quint64 user, const QString &password);
+    Q_INVOKABLE QVariantMap folderDisk(const QUrl &folder) const;
+    Q_INVOKABLE void setAttachmentFolder(const QUrl &folder,qint64 quota,bool create);
+    Q_INVOKABLE void inspectStorage(bool clean = false);
     Q_INVOKABLE void manageAccount(qint64 uid, const QVariantMap &request);
-    Q_INVOKABLE void searchAudit(qint64 chat, const QString &query, bool removedOnly, qint64 before = 0);
+    Q_INVOKABLE void searchAudit(qint64 chat, const QString &query, bool removedOnly, qint64 after = 0);
     Q_INVOKABLE QVariantMap activity(int days) const;
     Q_INVOKABLE QVariantList ports() const;
     Q_INVOKABLE QString configurePorts(int tcp, int http, int low, int high);
@@ -97,6 +100,7 @@ public:
     Q_INVOKABLE bool saveFeed(const QString &id, const QString &name, const QString &location,
                               const QString &format, int video, int audio, int bitrate);
     Q_INVOKABLE void refreshSources();
+    Q_INVOKABLE QString channelPoster(const QString &id);
     Q_INVOKABLE void refreshChannels();
     /// videoIndex / audioIndex: 0 = None, 1..N = device from refreshSources lists.
     Q_INVOKABLE bool addChannel(const QString &name, int videoIndex, int audioIndex,
@@ -106,6 +110,7 @@ public:
     Q_INVOKABLE bool removeChannel(const QString &channelId);
     Q_INVOKABLE bool startChannel(const QString &channelId);
     Q_INVOKABLE bool stopChannel(const QString &channelId);
+    Q_INVOKABLE bool allowChannelRecording(const QString &channelId, bool allowed);
     Q_INVOKABLE bool setChannelBitrate(const QString &channelId, int bitrateKbps);
     /// Match saved source location to combo index (0 = None).
     Q_INVOKABLE int videoSourceIndexForLocation(const QString &location) const;
@@ -116,7 +121,11 @@ public:
     Q_INVOKABLE bool moderate(qint64 id, int hours);
     Q_INVOKABLE void bulkUsers(const QVariantList &ids, const QString &action, const QStringList &confirmed);
     Q_INVOKABLE bool savePermissions(quint64 id,const QString &role,bool groups,bool channels);
-    Q_INVOKABLE bool sendDirect(quint64 peer,const QString &text);
+    Q_INVOKABLE bool sendDirect(quint64 peer,const QString &text,quint64 replyTo=0);
+    Q_INVOKABLE void sendAttachment(quint64 peer, const QUrl &source, quint64 replyTo=0);
+    Q_INVOKABLE void saveAttachment(quint64 peer, quint64 message, const QUrl &target);
+    Q_INVOKABLE void directAction(quint64 peer,quint64 message,const QString &action,const QString &emoji=QString());
+    Q_INVOKABLE quint64 newsAuthor() const;
     Q_INVOKABLE void loadInbox();
     Q_INVOKABLE void loadThread(quint64 peer,quint64 before=0);
     Q_INVOKABLE bool postNews(const QString &message);
@@ -127,6 +136,8 @@ public:
 
 Q_SIGNALS:
     void bulkFinished(const QString &action,const QVariantMap &result);
+    void attachmentFinished(quint64 peer, bool sent);
+    void directChanged(quint64 room);
     void inboxReady(const QVariantList &rows);
     void threadReady(quint64 peer,quint64 before,const QVariantList &rows);
     void botsChanged();
@@ -137,6 +148,7 @@ Q_SIGNALS:
     void databaseResult(bool success, const QString &message);
     void autoAcceptChanged();
     void hostedFolderChanged();
+    void storageReady(const QVariantMap &report);
     void accountReady(qint64 uid, const QVariantMap &payload);
     void auditReady(const QVariantMap &payload);
     void runningChanged();

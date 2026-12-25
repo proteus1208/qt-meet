@@ -19,13 +19,18 @@ Popup {
     property var recent: []
     readonly property string query: search.text.trim()
     width: 332
-    height: Math.min(440, Math.max(260, Overlay.overlay.height - 102))
+    height: Math.min(440, Math.max(260, (Overlay.overlay?.height || 600) - 102))
     padding: picker.theme.gap
     margins: 8
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
     onOpened: search.forceActiveFocus()
     onClosed: search.clear()
+    function copySymbol(symbol) {
+        Shell.copyText(Emoji.portable(symbol))
+        feedback.restart()
+    }
+    Timer { id: feedback; interval: 1200 }
     function choose(entry) {
         if (!entry) return
         recent = [entry].concat(recent.filter(value => value !== entry)).slice(0, 28)
@@ -92,7 +97,7 @@ Popup {
         }
         Label {
             Layout.leftMargin: 5
-            text: picker.query ? qsTr("Search results") : picker.titles[picker.category]
+            text: feedback.running ? qsTr("Copied shortcode") : picker.query ? qsTr("Search results") : picker.titles[picker.category]
             color: picker.theme.textMuted
             font.pixelSize: 13
             font.weight: Font.DemiBold
@@ -116,7 +121,7 @@ Popup {
             Keys.onReturnPressed: picker.choose(model[currentIndex])
             Keys.onEnterPressed: picker.choose(model[currentIndex])
             Keys.onEscapePressed: picker.close()
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ChatScrollBar {}
             Label {
                 anchors.centerIn: parent
                 visible: !grid.count
@@ -153,6 +158,7 @@ Popup {
                     }
                 }
                 PressFeedback { ink: picker.theme.accent }
+                TapHandler { acceptedButtons: Qt.RightButton; onTapped: picker.copySymbol(cell.text) }
                 onClicked: picker.choose(modelData)
             }
         }

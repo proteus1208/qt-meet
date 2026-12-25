@@ -50,7 +50,7 @@ Page {
         player.stop()
         if (page.host) page.host.close()
     }
-    Component.onDestruction: player.stop()
+    Component.onDestruction: Explorer.stopPlayback(player)
     Shortcut { sequence: "Escape"; enabled: page.visible && !!page.host; onActivated: page.full ? page.restore() : page.leave() }
     Shortcut { sequence: "Space"; enabled: page.visible && !!page.host; onActivated: page.togglePlayback() }
     Shortcut { sequence: "F"; enabled: page.visible && !!page.host; onActivated: page.toggleFull() }
@@ -59,7 +59,7 @@ Page {
     Timer {
         running: page.visible && page.controlsVisible
         repeat: true
-        interval: 500
+        interval: 250
         onTriggered: page.ranges = Explorer.bufferedRanges(player)
     }
     MediaPlayer {
@@ -69,8 +69,7 @@ Page {
         audioOutput: AudioOutput { id: sound; volume: volume.value }
         Component.onCompleted: {
             if (page.sourceUrl.toString()) {
-                source = page.sourceUrl
-                play()
+                Explorer.startPlayback(player,page.sourceUrl)
             }
         }
     }
@@ -191,20 +190,14 @@ Page {
                 }
                 Label { color: "white"; text: page.time(seek.pressed ? seek.value : player.position) + "  /  " + page.time(player.duration) }
                 Item { Layout.fillWidth: true }
-                Rectangle {
-                    visible:!page.ranges.length && !player.source.toString().startsWith("file:") && !player.error && page.width>690
-                    implicitWidth:68; implicitHeight:5; color:"#50ffffff"; radius:3
-                    Rectangle { height:parent.height; width:player.bufferProgress*parent.width; radius:3; color:"#8ee5ff" }
-                }
-                Label {
-                    visible: !player.source.toString().startsWith("file:") && !player.error
-                    text: page.ranges.length ? qsTr("Buffered  %1%").arg(Math.round(100 * page.ranges.reduce((n,r) => n + r.length, 0)))
-                        : player.bufferProgress || player.mediaStatus === MediaPlayer.BufferingMedia
-                          ? qsTr("Buffer  %1%").arg(Math.round(player.bufferProgress * 100)) : qsTr("Streaming")
-                    color: "#cbcce2"; font.pixelSize: 12
-                }
                 MovieButton { glyph: sound.muted ? "muted" : "speaker"; hint: qsTr("Mute / unmute"); onClicked: sound.muted = !sound.muted }
-                Track { id: volume; Accessible.name: qsTr("Volume"); Layout.preferredWidth: 108; value: 1; onMoved: sound.muted = false }
+                Track {
+                    id: volume; objectName: "playerVolume"
+                    Accessible.name: qsTr("Volume")
+                    Layout.preferredWidth: 108
+                    Component.onCompleted: value = Shell.playerVolume()
+                    onMoved: { sound.muted = false; Shell.setPlayerVolume(volume.value) }
+                }
                 MovieButton {
                     glyph: page.full ? "collapse" : "expand"
                     hint: page.full ? qsTr("Exit full screen") : qsTr("Full screen")
@@ -231,7 +224,7 @@ Page {
                     x: modelData.start * parent.width
                     width: modelData.length * parent.width
                     height: parent.height
-                    radius: 3; color: "#a2dfed"
+                    radius: 3; color: "#c5cbd9"
                 }
             }
             Rectangle { width: slider.visualPosition * parent.width; height: parent.height; radius: 3; color: "#ad99ff" }

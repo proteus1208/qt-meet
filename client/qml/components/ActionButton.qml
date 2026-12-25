@@ -36,17 +36,25 @@ Button {
         readonly property bool hot: control.enabled && (control.hovered || control.down)
         color: {
             switch (control.kind) {
-            case "primary": return control.down ? "#503ac4" : hot ? "#765fee" : control.theme.primary
+            case "primary": return control.theme.primary
             case "danger": return control.down ? "#962941" : hot ? "#c13b57" : "#b43451"
             case "selected": return control.theme.accentSoft
-            case "quiet": return hot ? control.theme.surfaceHover : "transparent"
-            default: return hot ? control.theme.surfaceHover : control.theme.surfaceAlt
+            case "quiet": return "transparent"
+            default: return control.theme.surfaceAlt
             }
+        }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: parent.border.width
+            radius: Math.max(0,parent.radius-parent.border.width)
+            color: control.kind==="primary" ? (control.down ? "#26000000" : "#20ffffff") : control.theme.surfaceHover
+            opacity: parent.hot && control.kind!=="selected" && control.kind!=="danger" ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 105 } }
         }
         border.width: control.visualFocus ? 2 : control.kind === "secondary" ? 1 : 0
         border.color: control.visualFocus ? (control.kind === "primary" || control.kind === "danger"
                                              ? "white" : control.theme.accent) : control.theme.border
-        Behavior on color { ColorAnimation { duration: 100 } }
+
     }
     contentItem: Item {
         Row {
@@ -55,8 +63,9 @@ Button {
             anchors.verticalCenter: parent.verticalCenter
             layoutDirection: control.trailing ? Qt.RightToLeft : Qt.LeftToRight
             spacing: control.alignLeft ? 13 : 9
+            Coin { visible:control.glyph==="coin"; size:control.iconSize; anchors.verticalCenter:parent.verticalCenter }
             Glyph {
-                visible: !!control.glyph
+                visible: !!control.glyph && control.glyph!=="coin"
                 name: control.glyph
                 size: control.iconSize
                 color: control.ink

@@ -4,8 +4,10 @@ import QtQuick.Layouts
 import QtMeet.Server
 import "theme"
 import "components"
+import "components/Emoji.js" as Emoji
+import QtMeet
 
-Dialog {
+AppDialog {
     id: dialog
     objectName: "permissionsDialog"
     readonly property Theme theme: Theme {}
@@ -18,7 +20,7 @@ Dialog {
     background: PanelSurface {}
     function edit(account) {
         person = account
-        role.text = account.roleName
+        role.text = account.roleName || ""
         groups.checked = account.canGroup
         channels.checked = account.canChannel
         failed.visible = false
@@ -46,13 +48,51 @@ Dialog {
             color: dialog.theme.textMuted
         }
         Label { text: qsTr("Role name"); font.weight: Font.DemiBold; color: dialog.theme.text }
-        Field {
-            id: role
-            objectName: "roleName"
+        RowLayout {
             Layout.fillWidth: true
-            maximumLength: 40
-            placeholderText: qsTr("Member")
-            Accessible.name: qsTr("Role name")
+            z: 3
+            Field {
+                id: role
+                objectName: "roleName"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 80
+                maximumLength: 40
+                placeholderText: qsTr("No public role")
+                Accessible.name: qsTr("Role name")
+                onTextChanged: if (completions) completions.update()
+                onCursorPositionChanged: if (completions) completions.update()
+                onActiveFocusChanged: if (completions) completions.update()
+                Keys.onPressed: event => {
+                    if (Emoji.copySelection(event,role,Shell) || completions.key(event)) return
+                    Emoji.pasteCodes(event,role,Shell,[])
+                }
+                Completions {
+                    id: completions
+                    editor: role; allowPeople: false
+                    width: parent.width; y: parent.height+4
+                }
+            }
+            ActionButton {
+                glyph: "emoji"; kind: "secondary"; hint: qsTr("Insert emoji")
+                objectName: "roleEmoji"
+                onClicked: { symbols.position=role.cursorPosition; symbols.open() }
+                EmojiPicker {
+                    id: symbols
+                    parent: Overlay.overlay
+                    anchors.centerIn: parent
+                    property int position
+                    onPicked: symbol => {
+                        role.insert(position,symbol)
+                        role.cursorPosition=Math.min(role.length,position+symbol.length)
+                        role.forceActiveFocus()
+                    }
+                }
+            }
+            ActionButton {
+                glyph: "copy"; hint: qsTr("Copy role as text")
+                enabled: role.length>0
+                onClicked: Shell.copyText(Emoji.portable(role.text))
+            }
         }
         Toggle { id: groups; objectName: "allowGroups"; text: qsTr("Create groups") }
         Toggle { id: channels; objectName: "allowChannels"; text: qsTr("Create channels") }
@@ -71,9 +111,9 @@ Dialog {
                 objectName: "savePermissions"
                 text: qsTr("Save permissions")
                 kind: "primary"
-                enabled: !!role.text.trim() && Admin.running
+                enabled: Admin.running
                 onClicked: {
-                    if (Admin.savePermissions(dialog.person.id,role.text,groups.checked,channels.checked)) dialog.close()
+                    if (Admin.savePermissions(dialog.person.id,Emoji.expand(role.text,[]),groups.checked,channels.checked)) dialog.close()
                     else failed.visible = true
                 }
             }

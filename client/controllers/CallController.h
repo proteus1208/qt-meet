@@ -11,6 +11,7 @@
 
 #include "common/Ids.h"
 #include "core/DesktopShare.h"
+#include "core/SessionRecorder.h"
 #include "media/MediaTypes.h"
 #include "messages.pb.h"
 
@@ -30,6 +31,11 @@ class CallController : public QObject
     Q_OBJECT
     Q_PROPERTY(bool joining READ joining NOTIFY joiningChanged)
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
+    Q_PROPERTY(bool recording READ recording NOTIFY recordingChanged)
+    Q_PROPERTY(bool savingRecording READ savingRecording NOTIFY recordingChanged)
+    Q_PROPERTY(bool recordingAllowed READ recordingAllowed NOTIFY recordingChanged)
+    Q_PROPERTY(QString recordingPeers READ recordingPeers NOTIFY recordingChanged)
+    Q_PROPERTY(bool channelVideo READ channelVideo NOTIFY channelChanged)
     Q_PROPERTY(QAbstractItemModel *participants READ participants CONSTANT)
     Q_PROPERTY(QString meetingCode READ meetingCode NOTIFY meetingChanged)
     Q_PROPERTY(QString meetingTitle READ meetingTitle NOTIFY meetingChanged)
@@ -48,6 +54,10 @@ class CallController : public QObject
     Q_PROPERTY(bool speakerEnabled READ speakerEnabled WRITE setSpeakerEnabled NOTIFY speakerEnabledChanged)
     Q_PROPERTY(qm::DesktopShare *desktopShare READ desktopShare CONSTANT)
     Q_PROPERTY(int shareMode READ shareMode WRITE setShareMode NOTIFY shareModeChanged)
+    Q_PROPERTY(bool shareAudio READ shareAudio WRITE setShareAudio NOTIFY shareAudioChanged)
+    Q_PROPERTY(int firstComputerInput MEMBER m_loopbackStart NOTIFY devicesChanged)
+    Q_PROPERTY(bool outputAsInput READ outputAsInput NOTIFY deviceSelectionChanged)
+    Q_PROPERTY(bool excludesCallAudio READ excludesCallAudio CONSTANT)
     Q_PROPERTY(QString shareTarget READ shareTarget NOTIFY screenSharingChanged)
     Q_PROPERTY(bool screenSharing READ screenSharing WRITE setScreenSharing NOTIFY screenSharingChanged)
     Q_PROPERTY(qreal micVolume READ micVolume WRITE setMicVolume NOTIFY micVolumeChanged)
@@ -77,6 +87,13 @@ public:
                    ParticipantModel *participants, QObject *parent = nullptr);
 
     State               state() const;
+    bool recording() const { return m_recorder.active(); }
+    bool savingRecording() const { return !recording() && m_recorder.busy(); }
+    bool channelVideo() const { return m_channelVideo; }
+    bool recordingAllowed() const;
+    QString recordingPeers() const { return QStringList(m_recorders.values()).join(", "); }
+    Q_INVOKABLE bool startRecording(QQuickItem *stage, const QString &directory={});
+    Q_INVOKABLE void stopRecording();
     QAbstractItemModel *participants() const;
     QString             meetingCode() const;
     QString             meetingTitle() const;
@@ -92,6 +109,10 @@ public:
     bool                speakerEnabled() const;
     void                setSpeakerEnabled(bool enabled);
     bool                screenSharing() const;
+    bool shareAudio() const;
+    bool excludesCallAudio() const;
+    bool outputAsInput() const { return m_microphoneIndex>=m_loopbackStart; }
+    void setShareAudio(bool enabled);
     void                setScreenSharing(bool enabled);
     int shareMode() const { return m_shareMode; }
     void setShareMode(int mode);
@@ -141,6 +162,8 @@ public:
     Q_INVOKABLE void leaveMeeting();
 
     Q_INVOKABLE void refreshChannels();
+    Q_INVOKABLE void requestChannelPreview(const QString &id);
+    Q_SIGNAL void channelPreviewReady(const QString &id,const QString &url);
     Q_INVOKABLE void joinChannel(const QString &channelId);
     Q_INVOKABLE void leaveChannel();
     Q_INVOKABLE void selectChannelAudio(int index);
@@ -150,10 +173,13 @@ public:
     Q_INVOKABLE void detachVideoSink(qint64 userId);
     Q_INVOKABLE void previewDevices(QVideoSink *sink,bool video,bool audio);
     Q_INVOKABLE void attachLocalPreview(QVideoSink *sink);
+    Q_INVOKABLE void attachPresentation(qint64 userId,QVideoSink *sink);
 
 Q_SIGNALS:
     void windowRequested(QObject *session);
     void stateChanged();
+    void recordingChanged();
+    void recordingSaved(const QString &path);
     void joiningChanged();
     void meetingJoinFailed(const QString &code);
     void meetingChanged();
@@ -166,6 +192,7 @@ Q_SIGNALS:
     void cameraEnabledChanged();
     void speakerEnabledChanged();
     void screenSharingChanged();
+    void shareAudioChanged();
     void shareModeChanged();
     void micVolumeChanged();
     void speakerVolumeChanged();
@@ -207,6 +234,9 @@ private:
 
     NetworkClient     *m_network = nullptr;
     SessionController *m_session = nullptr;
+    SessionRecorder m_recorder;
+    bool m_channelRecordable=false, m_channelVideo=false, m_channelAudio=false;
+    QMap<UserId,QString> m_recorders;
     CallEngine        *m_engine = nullptr;
     ParticipantModel  *m_participants = nullptr;
     State              m_state = State::Idle;
@@ -218,6 +248,7 @@ private:
     QStringList        m_channelAudioChoices;
     int                m_channelAudioIndex = 0;
     QVariantList       m_channels;
+    QSet<QString> m_previewRequests;
     UserId             m_channelPublisher = 0;
     QString            m_peerName;
     UserId             m_peer = 0;

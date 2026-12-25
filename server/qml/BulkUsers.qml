@@ -55,10 +55,11 @@ RowLayout {
             bulk.selected=[]
         }
     }
-    CheckBox {
+    AppCheckBox {
         objectName:"allAccounts"
-        checked:bulk.all
+        checkState:bulk.all ? Qt.Checked : bulk.selected.length ? Qt.PartiallyChecked : Qt.Unchecked
         enabled:bulk.rows.length>0 && !bulk.busy
+        Accessible.name:qsTr("Select all matching accounts")
         text:bulk.selected.length ? qsTr("%1 selected").arg(bulk.selected.length) : qsTr("Select all")
         onClicked:{ bulk.selected=bulk.all ? [] : bulk.rows.map(row=>row.id); bulk.feedback="" }
     }
@@ -66,11 +67,11 @@ RowLayout {
     RowLayout {
         visible:bulk.selected.length>0
         enabled:!bulk.busy
-        ActionButton { text:qsTr("Activate"); onClicked:bulk.request("ACTIVATE") }
-        ActionButton { text:qsTr("Reset usage"); onClicked:bulk.request("RESET") }
-        ActionButton { objectName:"deleteUsers"; text:qsTr("Delete"); kind:"danger"; onClicked:bulk.request("DELETE") }
+        ActionButton { implicitHeight:34; text:qsTr("Activate"); onClicked:bulk.request("ACTIVATE") }
+        ActionButton { implicitHeight:34; text:qsTr("Reset usage"); onClicked:bulk.request("RESET") }
+        ActionButton { implicitHeight:34; objectName:"deleteUsers"; text:qsTr("Delete"); kind:"danger"; onClicked:bulk.request("DELETE") }
     }
-    Dialog {
+    AppDialog {
         id:review; objectName:"bulkReview"
         parent:Overlay.overlay; anchors.centerIn:parent
         width:Math.min(parent.width-28,575)
@@ -95,7 +96,7 @@ RowLayout {
             ListView {
                 visible:bulk.owners.length>0; Layout.fillWidth:true
                 Layout.preferredHeight:Math.min(155,contentHeight); clip:true; model:bulk.owners
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ChatScrollBar {}
                 delegate:Label {
                     required property string modelData
                     width:ListView.view.width-12; textFormat:Text.PlainText; text:modelData; wrapMode:Text.Wrap

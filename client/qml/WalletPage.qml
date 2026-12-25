@@ -13,6 +13,7 @@ ColumnLayout {
     readonly property Theme theme: Theme {}
     readonly property var planState: Session.account
     readonly property bool premium: !!planState.premium
+    readonly property int daysRemaining: Math.max(0,Math.ceil(((planState.until_ms||0)-Date.now())/86400000))
     property int tab: 0
     property var activeId: 0
     readonly property var goods: (planState.items || []).filter(it => tab===2 ? it.owned>0 : (planState.offers||[]).some(o=>o.item===it.id))
@@ -23,7 +24,7 @@ ColumnLayout {
     spacing: 14
     objectName: "walletPage"
     function refresh() { if (visible && Session.loggedIn) Session.accountAction({}) }
-    onVisibleChanged: { if (visible) refresh(); else { confirm.close(); picker.close() } }
+    onVisibleChanged: { if (visible) refresh(); else { confirm.close(); picker.close(); listing.close(); endMembership.close(); renew.close() } }
     onTabChanged: { feedback=""; activeId=0 }
     Timer { interval: 15000; repeat:true; running: page.visible && page.tab===0; onTriggered: page.refresh() }
     Connections {
@@ -34,13 +35,18 @@ ColumnLayout {
         }
     }
     function ask(request,description) {
+        confirm.periods=1
+        autoRenew.checked=!page.premium || !!page.planState.renewal
         confirm.command=request
         detail.text=description
         confirm.open()
     }
-    Dialog {
+    AppDialog {
         id: confirm
         property var command: ({})
+        property int periods: 1
+        readonly property bool membership: command.op==="BUY_PREMIUM"
+        readonly property real total: (command.price||0)*(membership ? periods : (command.quantity||1))
         parent: Overlay.overlay
         anchors.centerIn: parent
         implicitWidth: 408
@@ -50,14 +56,46 @@ ColumnLayout {
         background: PanelSurface {}
         contentItem: ColumnLayout {
             Label { id: detail; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat:Text.PlainText }
+            RowLayout {
+                visible:confirm.membership
+                Layout.fillWidth:true
+                ActionButton { text:"−"; enabled:confirm.periods>1; onClicked:--confirm.periods; Accessible.name:qsTr("Remove 30 days") }
+                Label {
+                    Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter
+                    text:qsTr("%1 days").arg(confirm.periods*30); font.pixelSize:18; font.bold:true
+                }
+                ActionButton { text:"+"; objectName:"addPremiumPeriod"; enabled:confirm.periods<120; onClicked:++confirm.periods; Accessible.name:qsTr("Add 30 days") }
+            }
+            Note {
+                visible:confirm.membership
+                text:qsTr("Paid through %1").arg(Qt.formatDateTime(new Date(Math.max(Date.now(), Number(page.planState.until_ms||0))+confirm.periods*2592000000),"d MMM yyyy, hh:mm"))
+            }
+            AppCheckBox {
+                id:autoRenew; objectName:"renewPremium"
+                visible:confirm.membership && !page.premium
+                text:qsTr("Renew for %1 credits every 30 days").arg(confirm.command.price || 0)
+            }
+            Note {
+                visible:confirm.membership
+                text:page.premium ? qsTr("Your current renewal preference will stay the same.")
+                     : autoRenew.checked ? qsTr("Renewal uses your balance. You can turn it off in Wallet. A price increase requires your approval.") : qsTr("One payment only.")
+            }
             Label { text:qsTr("Available balance · %1 credits").arg(page.planState.credits || 0); color:page.theme.textMuted }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 ActionButton { text:qsTr("Cancel"); kind:"quiet"; onClicked:confirm.close() }
                 ActionButton {
-                    objectName:"confirmPayment"; kind:"primary"; text:qsTr("Pay %1 credits").arg((confirm.command.price||0)*(confirm.command.quantity||1))
-                    enabled:!Session.accountBusy && (page.planState.credits||0)>=confirm.command.price*(confirm.command.quantity||1)
-                    onClicked: { Session.accountAction(confirm.command); confirm.close() }
+                    objectName:"confirmPayment"; kind:"primary"; text:qsTr("Pay %1 credits").arg(confirm.total)
+                    enabled:!Session.accountBusy && (page.planState.credits||0)>=confirm.total
+                    onClicked: {
+                        const request=Object.assign({},confirm.command)
+                        if (confirm.membership) {
+                            request.quantity=confirm.periods
+                            request.enabled=autoRenew.checked
+                        }
+                        Session.accountAction(request)
+                        confirm.close()
+                    }
                 }
             }
         }
@@ -94,7 +132,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         Repeater {
-            model:[qsTr("My plan"),qsTr("NFT market"),qsTr("Collection"),qsTr("Activity")]
+            model:[qsTr("My plan"),qsTr("Marketplace"),qsTr("Collection"),qsTr("Activity")]
             ActionButton {
                 required property int index
                 required property string modelData
@@ -144,8 +182,9 @@ ColumnLayout {
                         Label { text:page.premium ? qsTr("QtMeet Premium") : qsTr("Upgrade to Premium"); color:"white"; font.pixelSize:22; font.bold:true }
                         Label {
                             Layout.fillWidth:true; wrapMode:Text.Wrap; color:"#efeaff"
-                            text:page.premium ? qsTr("Unlimited monthly usage until %1").arg(Qt.formatDateTime(new Date(page.planState.until_ms),"d MMM yyyy, hh:mm"))
-                                : qsTr("Unlimited monthly usage and an emoji beside your name for %1 credits every 30 days.").arg(page.planState.price || "—")
+                            text:page.premium ? (page.daysRemaining===1 ? qsTr("1 day left") : qsTr("%1 days left").arg(page.daysRemaining))
+                                  + qsTr(" · Until %1").arg(Qt.formatDateTime(new Date(page.planState.until_ms),"d MMM yyyy, hh:mm"))
+                                : qsTr("%1 credits every 30 days · %2 GB storage · %3").arg(page.planState.price || "—").arg(Number(page.planState.storagePremium||0)/1e9).arg(page.planState.premiumBytes<0 ? qsTr("Unlimited data") : qsTr("%1 GB data").arg(page.planState.premiumBytes/1e9))
                         }
                         Label {
                             visible:page.premium
@@ -154,13 +193,13 @@ ColumnLayout {
                     }
                     ColumnLayout {
                         ActionButton {
-                            objectName:"buyPremium"
-                            visible:!page.premium; text:qsTr("Get Premium")
+                            objectName:"buyPremium"; Layout.fillWidth:true; kind:"primary"
+                            text:page.premium ? qsTr("Prepay more days") : qsTr("Get Premium")
                             enabled:!!page.planState.price && !Session.accountBusy
-                            onClicked:page.ask({op:"BUY_PREMIUM",price:page.planState.price},qsTr("Activate Premium for 30 days? This is a one-time payment. You can opt in to automatic renewal later."))
+                            onClicked:page.ask({op:"BUY_PREMIUM",price:page.planState.price},qsTr("Premium costs %1 credits per 30 days. Choose how much time to buy.").arg(page.planState.price))
                         }
                         ActionButton {
-                            visible:page.premium
+                            visible:page.premium; Layout.fillWidth:true
                             enabled:!Session.accountBusy
                             text:page.planState.renewal ? qsTr("Turn off renewal") : qsTr("Enable auto-renew")
                             onClicked: {
@@ -168,11 +207,18 @@ ColumnLayout {
                                 else renew.open()
                             }
                         }
+                        ActionButton {
+                            objectName:"endPremium"; Layout.fillWidth:true
+                            visible:page.premium
+                            text:qsTr("End Premium now")
+                            enabled:!Session.accountBusy
+                            onClicked:endMembership.open()
+                        }
                     }
                 }
             }
             Card {
-                visible:page.premium
+                visible:!!page.planState.allowBadge
                 Layout.fillWidth:true
                 implicitHeight:74
                 RowLayout {
@@ -197,12 +243,12 @@ ColumnLayout {
                         }
                     }
                     Repeater {
-                        model:page.planState.sharedMode ? [{kind:"network",unit:1,cap:page.planState.monthlyBytes,volume:page.planState.networkUsed||0}] : page.planState.limits || []
+                        model:page.planState.sharedMode ? [{kind:"network",unit:1,cap:page.planState.networkLimit,volume:page.planState.networkUsed||0}] : page.planState.limits || []
                         delegate: ColumnLayout {
                             id:line
                             required property var modelData
                             readonly property var used:modelData.unit ? modelData.volume:modelData.actions
-                            readonly property bool unlimited:page.premium || modelData.cap<0
+                            readonly property bool unlimited:modelData.cap<0
                             readonly property real remaining:Math.max(0,modelData.cap-used)
                             function format(n) { if (n>=1e9) return +(n/1e9).toFixed(3)+" GB"; if(n>=1e6) return +(n/1e6).toFixed(2)+" MB"; return modelData.unit ? page.theme.formatBytes(n) : String(n) }
                             Layout.fillWidth:true; spacing:5
@@ -228,10 +274,42 @@ ColumnLayout {
                             }
                         }
                     }
+                    Rectangle { Layout.fillWidth:true; implicitHeight:1; color:page.theme.border }
+                    ColumnLayout {
+                        id:stored
+                        visible:cap>0; Layout.fillWidth:true; spacing:6
+                        readonly property real cap:Number(page.planState.storageLimit || 0)
+                        readonly property real used:Number(page.planState.storageUsed || 0)
+                        function amount(n) { return n>=1e9 ? +(n/1e9).toFixed(3)+" GB" : page.theme.formatBytes(n) }
+                        RowLayout {
+                            Label { text:qsTr("Attachment storage"); Layout.fillWidth:true; font.weight:Font.DemiBold }
+                            Label {
+                                objectName:"storageUsage"
+                                text:qsTr("%1 used of %2 · %3 left").arg(stored.amount(stored.used)).arg(stored.amount(stored.cap)).arg(stored.amount(Math.max(0,stored.cap-stored.used)))
+                                color:stored.used>=stored.cap ? page.theme.danger : page.theme.accent
+                            }
+                        }
+                        Rectangle {
+                            Layout.fillWidth:true; implicitHeight:6; radius:3; color:page.theme.surfaceAlt
+                            Rectangle {
+                                height:parent.height; radius:3; color:stored.used>=stored.cap ? page.theme.danger : page.theme.primary
+                                width:parent.width*Math.min(1,stored.used/Math.max(1,stored.cap))
+                            }
+                        }
+                        Note { text:qsTr("Storage does not reset monthly. Uploads that need space remove the oldest files and leave a dated message. Each file must fit your storage limit.") }
+                    }
                     Note {
-                        text: qsTr("Always free · Admin chat, login and status updates.") + " " +
-                              [qsTr("Chat"),qsTr("Folder downloads and streaming"),qsTr("Channels"),qsTr("Calls and meetings")]
-                                .filter((label,i)=>page.planState.freeMask & (1<<i)).join(" · ")
+                        text: {
+                            const counted=page.planState.countedTraffic
+                            const labels={messages:qsTr("Chat text"),images:qsTr("Chat pictures"),videos:qsTr("Chat videos"),
+                                files:qsTr("Chat files and voice"),folderVideo:qsTr("Folder video"),downloads:qsTr("Other folder files"),
+                                channels:qsTr("Live channels"),calls:qsTr("Calls"),meetings:qsTr("Meetings")}
+                            const free=counted ? Object.keys(labels).filter(k=>counted[k]===false).map(k=>labels[k])
+                                : [qsTr("Chat"),qsTr("Folder downloads and streaming"),qsTr("Channels"),qsTr("Calls and meetings")]
+                                    .filter((label,i)=>page.planState.freeMask & (1<<i))
+                            return qsTr("Always free · Admin chat, login and status updates.") +
+                                (free.length ? "\n"+qsTr("Also free · %1").arg(free.join(" · ")) : "")
+                        }
                     }
                     RowLayout {
                         ActionButton { visible:!!page.planState.adminId; text:qsTr("Chat with Admin"); kind:"quiet"; onClicked:page.adminRequested() }
@@ -239,7 +317,7 @@ ColumnLayout {
                         Coin { visible:resetButton.visible }
                         ActionButton {
                             id:resetButton; objectName:"resetUsage"
-                            visible:page.planState.sharedMode===true && !page.premium && page.planState.monthlyBytes>0
+                            visible:page.planState.sharedMode===true && page.planState.networkLimit>0
                             enabled: !Session.accountBusy && page.planState.networkUsed>0
                             text:qsTr("Reset now · %1 credits").arg(page.planState.resetPrice||0)
                             onClicked:page.ask({op:"RESET_USAGE",price:page.planState.resetPrice},qsTr("Refill your allowance and start a new 30-day cycle today? Unused data will expire."))
@@ -249,7 +327,28 @@ ColumnLayout {
             }
         }
     }
-    Dialog {
+    AppDialog {
+        id:endMembership
+        title:qsTr("End Premium immediately?")
+        parent:Overlay.overlay; anchors.centerIn:parent; implicitWidth:440
+        confirmLabel:qsTr("End Premium"); destructive:true
+        contentItem:ColumnLayout {
+            spacing:12
+            Label {
+                Layout.fillWidth:true; wrapMode:Text.Wrap
+                text:qsTr("You will lose your remaining prepaid days without a refund. To keep them, turn off renewal instead.")
+            }
+            Note {
+                text:qsTr("Free storage of %1 GB applies immediately. Existing files stay until the normal cleanup policy applies.").arg(Number(page.planState.storageFree||0)/1e9)
+            }
+            Note {
+                visible:page.planState.freePins>=0
+                text:qsTr("Only the first %1 pinned chats and your first %1 pins per conversation will remain.").arg(page.planState.freePins)
+            }
+        }
+        onAccepted:Session.accountAction({op:"END_PREMIUM"})
+    }
+    AppDialog {
         id:renew
         title:qsTr("Enable automatic renewal?")
         parent:Overlay.overlay; anchors.centerIn:parent; implicitWidth:400; modal:true
@@ -259,7 +358,7 @@ ColumnLayout {
         contentItem:ColumnLayout {
             Label { Layout.fillWidth:true; wrapMode:Text.Wrap; text:qsTr("Pay up to %1 credits every 30 days from your balance. You can cancel at any time. Renewal stops if the price rises or your balance is too low.").arg(renew.agreed) }
         }
-        standardButtons:Dialog.Cancel|Dialog.Ok
+        confirmLabel:qsTr("Enable renewal")
         onAccepted:Session.accountAction({op:"RENEWAL",enabled:true,price:agreed})
     }
     RowLayout {
@@ -284,7 +383,7 @@ ColumnLayout {
                     boundsBehavior:Flickable.StopAtBounds
                     cellWidth:Math.floor(Math.max(1,width-5)/Math.max(1,Math.floor((width-5)/154)))
                     cellHeight:Math.max(177,Math.min(235,cellWidth+34))
-                    ScrollBar.vertical:ScrollBar {}
+                    ScrollBar.vertical:ChatScrollBar {}
                     delegate:ItemDelegate {
                         id:entry
                         required property var modelData
@@ -328,6 +427,11 @@ ColumnLayout {
                             RowLayout {
                                 Layout.fillWidth:true
                                 Coin { visible:page.tab===1; size:16 }
+                                Label {
+                                    visible:page.tab===1 && !!entry.modelData.original_price && entry.modelData.original_price!==entry.offer?.price
+                                    text:String(entry.modelData.original_price || "")
+                                    color:page.theme.textMuted; font.strikeout:true; font.pixelSize:12
+                                }
                                 Label {
                                     Layout.fillWidth:true
                                     color:page.theme.accent; font.pixelSize:12; font.weight:Font.DemiBold
@@ -386,12 +490,18 @@ ColumnLayout {
                         }
                     }
                 }
+                ActionButton {
+                    objectName:"listGift"; Layout.fillWidth:true; visible:page.item.owned>0
+                    kind:"primary"; glyph:"coin"; enabled:!Session.accountBusy
+                    text:page.item.listed ? qsTr("Edit listing · %1 credits each").arg(page.item.price) : qsTr("Sell on marketplace")
+                    onClicked:listing.open()
+                }
                 Note { text:qsTr("Edition of %1 · %2 owned · %3 listed by you").arg(page.item.supply||0).arg(page.item.owned||0).arg(page.item.listed||0) }
                 ListView {
                     visible:page.tab===1
                     Layout.fillWidth:true; Layout.fillHeight:true; clip:true
                     model:page.offers; spacing:6
-                    ScrollBar.vertical:ScrollBar {}
+                    ScrollBar.vertical:ChatScrollBar {}
                     delegate:RowLayout {
                         id:offer
                         required property var modelData
@@ -400,7 +510,12 @@ ColumnLayout {
                             Label { Layout.fillWidth:true; text:offer.modelData.name; textFormat:Text.PlainText; elide:Text.ElideRight; font.bold:true }
                             RowLayout {
                                 Coin { size:17 }
-                                Note { text:qsTr("%1 each · %2 available").arg(offer.modelData.price).arg(offer.modelData.listed) }
+                                Label {
+                                    visible:!!page.item.original_price && page.item.original_price!==offer.modelData.price
+                                    text:String(page.item.original_price || ""); font.strikeout:true; color:page.theme.textMuted
+                                }
+                                Label { text:String(offer.modelData.price); color:page.theme.accent; font.bold:true }
+                                Note { text:qsTr("%1 left").arg(offer.modelData.listed) }
                             }
                         }
                         Field {
@@ -409,9 +524,9 @@ ColumnLayout {
                             visible:offer.modelData.seller!==Session.userId
                         }
                         ActionButton {
-                            objectName:"buyGift-"+offer.modelData.seller; kind:"primary"; text:offer.modelData.seller===Session.userId ? qsTr("My offer") : qsTr("Buy")
-                            enabled:!Session.accountBusy && offer.modelData.seller!==Session.userId && qty.acceptableInput
-                            onClicked:page.ask({op:"BUY",item:page.item.id,quantity:Number(qty.text),seller:offer.modelData.seller,price:offer.modelData.price},
+                            objectName:"buyGift-"+offer.modelData.seller; kind:"primary"; text:offer.modelData.seller===Session.userId ? qsTr("Edit") : qsTr("Buy")
+                            enabled:!Session.accountBusy && (offer.modelData.seller===Session.userId || qty.acceptableInput)
+                            onClicked:offer.modelData.seller===Session.userId ? listing.open() : page.ask({op:"BUY",item:page.item.id,quantity:Number(qty.text),seller:offer.modelData.seller,price:offer.modelData.price},
                                 qsTr("Buy %1 × %2 from %3? Ownership is recorded on this server.").arg(qty.text).arg(page.item.title).arg(offer.modelData.name))
                         }
                     }
@@ -425,7 +540,7 @@ ColumnLayout {
                         Layout.preferredHeight:Math.min(contentHeight,80)
                         clip:true; spacing:4
                         model:(page.planState.receipts||[]).filter(r=>r.item===page.item.id)
-                        ScrollBar.vertical:ScrollBar {}
+                        ScrollBar.vertical:ChatScrollBar {}
                         delegate:Label {
                             required property var modelData
                             width:ListView.view.width-8; wrapMode:Text.Wrap; textFormat:Text.PlainText
@@ -433,23 +548,64 @@ ColumnLayout {
                             text:qsTr("%1 from %2 · %3").arg(modelData.quantity).arg(modelData.sender).arg(Qt.formatDateTime(new Date(Number(modelData.received_ms)),"d MMM yyyy, hh:mm"))
                         }
                     }
-                    RowLayout {
-                        ColumnLayout {
-                            Label { text:qsTr("Copies for sale") }
-                            Field { id:copies; text:String(page.item.listed||0); Layout.fillWidth:true; validator:IntValidator {bottom:0;top:page.item.owned||0} }
-                        }
-                        ColumnLayout {
-                            RowLayout { Coin { size:17 } Label { text:qsTr("Credits per copy") } }
-                            Field { id:asking; text:String(page.item.price||1); Layout.fillWidth:true; validator:IntValidator {bottom:1;top:1000000000} }
-                        }
-                    }
-                    ActionButton {
-                        Layout.fillWidth:true; kind:"primary"
-                        text:Number(copies.text) ? qsTr("Save listing"):qsTr("Remove listing")
-                        enabled:!Session.accountBusy && copies.acceptableInput && asking.acceptableInput && (!!Number(copies.text) || !!page.item.listed)
-                        onClicked:Session.accountAction({op:"LIST",item:page.item.id,quantity:Number(copies.text),price:Number(asking.text)})
+                    Note {
+                        text:page.item.listed ? qsTr("Anyone can buy listed copies. Credits go directly to your wallet.") : qsTr("Set a price and choose how many copies to sell. You keep all unlisted copies.")
                     }
                     Item { Layout.fillHeight:true }
+                }
+            }
+        }
+    }
+    AppDialog {
+        id:listing
+        property var gift: ({})
+        parent:Overlay.overlay; anchors.centerIn:parent; implicitWidth:410
+        title:gift.listed ? qsTr("Edit marketplace listing") : qsTr("Sell on marketplace")
+        onAboutToShow: {
+            gift=page.item
+            copies.text=String(gift.listed || 1)
+            asking.text=String(gift.price || gift.original_price || 1)
+        }
+        contentItem:ColumnLayout {
+            spacing:12
+            Heading { text:listing.gift.title||""; textFormat:Text.PlainText; elide:Text.ElideRight }
+            Note { text:qsTr("%1 owned · Original price %2 credits").arg(listing.gift.owned||0).arg(listing.gift.original_price||"—") }
+            RowLayout {
+                ColumnLayout {
+                    Layout.fillWidth:true
+                    Label { text:qsTr("Copies for sale") }
+                    Field {
+                        id:copies; objectName:"listQuantity"; Layout.fillWidth:true
+                        validator:IntValidator { bottom:1; top:listing.gift.owned||1 }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth:true
+                    RowLayout { Coin { size:17 } Label { text:qsTr("Credits per copy") } }
+                    Field {
+                        id:asking; objectName:"listPrice"; Layout.fillWidth:true
+                        validator:IntValidator { bottom:1; top:1000000000 }
+                    }
+                }
+            }
+            RowLayout {
+                ActionButton {
+                    visible:!!listing.gift.listed
+                    text:qsTr("Unlist"); enabled:!Session.accountBusy
+                    onClicked: {
+                        Session.accountAction({op:"LIST",item:listing.gift.id,quantity:0,price:listing.gift.price})
+                        listing.close()
+                    }
+                }
+                Item { Layout.fillWidth:true }
+                ActionButton { text:qsTr("Cancel"); kind:"quiet"; onClicked:listing.close() }
+                ActionButton {
+                    objectName:"saveListing"; kind:"primary"; text:qsTr("List for sale")
+                    enabled:!Session.accountBusy && copies.acceptableInput && asking.acceptableInput && Number(copies.text)>0 && Number(asking.text)>0
+                    onClicked: {
+                        Session.accountAction({op:"LIST",item:listing.gift.id,quantity:Number(copies.text),price:Number(asking.text)})
+                        listing.close()
+                    }
                 }
             }
         }
@@ -462,7 +618,7 @@ ColumnLayout {
             id:history
             anchors.fill:parent; anchors.margins:18
             model:page.planState.history||[]; clip:true
-            ScrollBar.vertical:ScrollBar {}
+            ScrollBar.vertical:ChatScrollBar {}
             delegate:RowLayout {
                 required property var modelData
                 width:ListView.view.width-16; height:55

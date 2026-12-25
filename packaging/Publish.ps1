@@ -5,7 +5,7 @@ param(
     [ValidateRange(1,64)] [int]$Jobs = 6,
     [switch]$SkipBuild,
     [switch]$StageOnly,
-    [string]$Version = '1.0.12'
+    [string]$Version = '1.0.18'
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected major.minor.patch' }
@@ -20,6 +20,22 @@ function Invoke-MeetBuildTool([string]$Tool,[string[]]$Arguments) {
     $ErrorActionPreference = 'Continue'
     & $Tool @Arguments 2>&1 | ForEach-Object { Write-Output "$_" }
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed with status $LASTEXITCODE" }
+}
+function Assert-MeetX64Stage([string]$Directory) {
+    $count = 0
+    foreach ($binary in (Get-ChildItem -LiteralPath $Directory -File -Recurse | Where-Object { $_.Extension -in '.dll','.exe' })) {
+        $reader = [IO.BinaryReader]::new($binary.OpenRead())
+        try {
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw "Invalid Windows executable $($binary.FullName)" }
+            $reader.BaseStream.Position = 0x3C
+            $reader.BaseStream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+                throw "Expected an x64 PE file at $($binary.FullName)"
+            }
+            $count++
+        } finally { $reader.Dispose() }
+    }
+    Write-Output "Checked $count x64 binaries under $Directory"
 }
 $null = New-Item -Type Directory -Force -Path $out,$publish
 Push-Location $out
@@ -62,17 +78,18 @@ try {
         Invoke-MeetBuildTool 'windeployqt.exe' @('--release','--no-translations','--compiler-runtime','--qmldir',"$root\client\qml",$exe)
         Copy-Item -Path "$vendor\ffmpeg\bin\*.dll","$vendor\rtc\bin\*.dll" -Destination $stage
         Copy-Item -LiteralPath "$vendor\runtime\licenses" -Destination $stage -Recurse -Force
+        Copy-Item -LiteralPath "$root\client\emoji\LICENSE.txt" -Destination "$stage\licenses\Noto-Emoji.txt"
         if ($role -eq 'Server') {
             Copy-Item -LiteralPath "$vendor\runtime\libpq.dll","$vendor\runtime\libintl-9.dll","$vendor\runtime\libiconv-2.dll","$vendor\rtc\bin\openssl.exe","$PSScriptRoot\qtmeet.cnf" -Destination $stage
             if (!(Test-Path "$stage\sqldrivers\qsqlpsql.dll")) { throw 'Missing QPSQL driver' }
         } else {
-            Copy-Item -LiteralPath "$root\client\emoji\LICENSE.txt" -Destination "$stage\licenses\Noto-Emoji.txt"
             Copy-Item -LiteralPath "$vendor\runtime\pdfium.dll" -Destination $stage
         }
         Set-Content -Encoding Ascii -LiteralPath "$stage\qt.conf" -Value "[Paths]`nPrefix=.`nPlugins=.`nQmlImports=qml"
         if (Get-ChildItem $stage -Recurse -File -Include '*.key','*.db','*.sqlite','*Tests.exe') {
             throw 'Stage contains a private key, database or test executable'
         }
+        Assert-MeetX64Stage $stage
     }
     if (!$StageOnly) {
         Invoke-MeetBuildTool "$vendor\inno\ISCC.exe" @('/Q',"/DVersion=$Version","/O$publish","$PSScriptRoot\QtMeet.iss")

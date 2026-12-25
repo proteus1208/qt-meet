@@ -36,7 +36,7 @@ Item {
         contentWidth:width
         contentHeight:Math.max(height,stage.implicitHeight+48)
         boundsBehavior:Flickable.StopAtBounds
-        ScrollBar.vertical:ScrollBar {}
+        ScrollBar.vertical:ChatScrollBar {}
         ColumnLayout {
             id:stage
             width:Math.min(1000,parent.width-(root.compact ? 32:72))
@@ -87,7 +87,7 @@ Item {
                             anchors.verticalCenterOffset:-20
                             spacing:12
                             visible:!screen.visible
-                            Avatar { anchors.horizontalCenter:parent.horizontalCenter; name:Session.displayName; seed:Session.userId; size:Math.min(100,stage.width*0.14) }
+                            Avatar { anchors.horizontalCenter:parent.horizontalCenter; name:Session.displayName; userId:Session.userId; seed:Session.userId; size:Math.min(100,stage.width*0.14) }
                             Label { anchors.horizontalCenter:parent.horizontalCenter; text:camera.checked && root.available ? (root.deviceError ? qsTr("Camera unavailable") : qsTr("Starting camera…")) : qsTr("Camera off"); color:"#efedff"; font.pixelSize:14 }
                         }
                         Row {
@@ -138,18 +138,12 @@ Item {
                             enabled:root.available && (Call.hasMicrophone || count>1)
                             onActivated:index=>Call.microphoneIndex=index
                         }
-                        Row {
-                            spacing:3
-                            objectName:"meetingLevel"
-                            Repeater {
-                                model:12
-                                Rectangle {
-                                    required property int index
-                                    width:4; height:19; radius:2
-                                    color:index<Call.previewLevel ? (index>9 ? "#f59b4b" : root.theme.success) : root.theme.border
-                                    Behavior on color { ColorAnimation { duration:80 } }
-                                }
-                            }
+                        MicDots {
+                            objectName: "meetingLevel"
+                            level: Call.previewLevel
+                            dot: 5
+                            ink: root.theme.success
+                            quiet: root.theme.textDim
                         }
                     }
                     Label {

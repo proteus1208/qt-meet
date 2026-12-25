@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
-import QtMultimedia
 import QtMeet
 import "components"
 import "theme"
@@ -10,8 +9,6 @@ import "theme"
 Item {
     id: page
     readonly property Theme theme: Theme {}
-    readonly property var selected: Explorer.selection
-    readonly property bool previewing: selected.row !== undefined
     FileDialog {
         id: localFile
         title: qsTr("Open local media")
@@ -38,19 +35,21 @@ Item {
                 font.weight: Font.DemiBold
             }
             ListView {
-                objectName: "folderTree"
+                MiddleScroll { view:folderTreeView }
+                id:folderTreeView; objectName: "folderTree"
                 Layout.fillHeight: true
                 Layout.fillWidth: true
                 clip: true
                 reuseItems: true
                 spacing: 3
                 model: Explorer.folderTree
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ChatScrollBar {}
                 delegate: ItemDelegate {
                     id: branch
                     required property var modelData
                     width: ListView.view.width
                     height: 43
+                    topPadding:0; bottomPadding:0
                     leftPadding: Math.min(52, 4 + modelData.depth * 15)
                     rightPadding: 8
                     PressFeedback { ink: page.theme.accent; radius: 9 }
@@ -62,6 +61,7 @@ Item {
                     contentItem: RowLayout {
                         spacing: 6
                         ToolButton {
+                            padding:0; topInset:0; bottomInset:0
                             PressFeedback { ink: page.theme.accent; radius: 5 }
                             Layout.preferredWidth: 23
                             background: Rectangle { radius: 5; color: parent.hovered ? page.theme.surfaceHover : "transparent" }
@@ -79,11 +79,12 @@ Item {
                             Accessible.name: qsTr("Expand or collapse")
                             onClicked: Explorer.toggleFolder(branch.modelData.path)
                         }
-                        Glyph { name: "folder"; color: page.theme.accent; size: 18 }
+                        Glyph { name: "folder"; color: page.theme.accent; size: 18; Layout.alignment:Qt.AlignVCenter }
                         Label {
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
                             elide: Text.ElideMiddle
+                            verticalAlignment:Text.AlignVCenter; topPadding:0; bottomPadding:0
                             text: branch.modelData.name
                             font.weight: Font.DemiBold
                             Layout.alignment:Qt.AlignVCenter
@@ -131,19 +132,22 @@ Item {
             Timer { id:debounce; interval:130; onTriggered:files.reload() }
         }
         GridView {
+            MiddleScroll { view:files }
             id:files
             objectName:"folderTiles"
             Layout.fillWidth:true; Layout.fillHeight:true; Layout.minimumHeight:84
             clip:true; cellHeight:173; cacheBuffer:0
             cellWidth:Math.max(100,Math.floor((width-8)/Math.max(1,Math.floor((width-8)/168))))
-            function reload() { model=Explorer.folderRows(filter.text); positionViewAtBeginning() }
+            function reload() { model=Explorer.folderRows(filter.text); currentIndex=-1; positionViewAtBeginning() }
+            Keys.onReturnPressed: if(currentIndex>=0) Explorer.openEntry(model[currentIndex].row)
+            Keys.onEnterPressed: if(currentIndex>=0) Explorer.openEntry(model[currentIndex].row)
             Component.onCompleted:reload()
             Connections {
                 target:Explorer
                 function onFolderChanged() { files.reload() }
                 function onCurrentPathChanged() { filter.clear(); files.reload() }
             }
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ChatScrollBar {}
             Label {
                 anchors.centerIn:parent
                 visible:!files.count
@@ -152,6 +156,7 @@ Item {
             }
             delegate:Item {
                 id:tile
+                required property int index
                 required property var modelData
                 width:files.cellWidth; height:files.cellHeight
                 readonly property bool inView:visible && y+height>files.contentY && y<files.contentY+files.height
@@ -169,8 +174,8 @@ Item {
                     anchors.fill:parent; anchors.margins:5
                     enabled:!Explorer.busy; padding:10
                     background:Rectangle {
-                        color:page.selected.row===tile.modelData.row ? page.theme.accentSoft : card.hovered ? page.theme.surfaceHover : page.theme.surface
-                        radius:page.theme.radius; border.color:page.selected.row===tile.modelData.row ? page.theme.accent : page.theme.border
+                        color:files.currentIndex===tile.index ? page.theme.accentSoft : card.hovered ? page.theme.surfaceHover : page.theme.surface
+                        radius:page.theme.radius; border.color:files.currentIndex===tile.index ? page.theme.accent : page.theme.border
                     }
                     contentItem: ColumnLayout {
                         spacing:4
@@ -201,67 +206,9 @@ Item {
                             color:page.theme.textMuted; font.pixelSize:12; horizontalAlignment:Text.AlignHCenter
                         }
                     }
-                    onClicked:tile.modelData.isDir ? Explorer.openEntry(tile.modelData.row) : Explorer.viewEntry(tile.modelData.row)
-                    onDoubleClicked:if(tile.modelData.isPlayable) Explorer.openEntry(tile.modelData.row)
-                }
-            }
-        }
-        Rectangle {
-            visible: page.previewing
-            Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(page.height * 0.47, 410)
-            radius: 15
-            color: page.theme.surface
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: page.theme.gap
-                RowLayout {
-                    Layout.fillWidth: true
-                    Label {
-                        Layout.fillWidth: true
-                        elide: Text.ElideMiddle
-                        text: (page.selected.name || "") + (page.selected.pdf ? qsTr("   ·   Page 1") : "")
-                        textFormat: Text.PlainText
-                        font.weight: Font.DemiBold
-                    }
-                    ActionButton {
-                        visible: !!page.selected.playable
-                        glyph: "play"; text: qsTr("Play"); kind: "primary"; implicitHeight: 34
-                        onClicked: Explorer.openEntry(page.selected.row)
-                    }
-                    ActionButton {
-                        kind: "quiet"; glyph: "close"; hint: qsTr("Close preview"); implicitHeight: 34
-                        onClicked: Explorer.selectEntry(-1)
-                    }
-                }
-                Item {
-                    Layout.fillHeight: true
-                    Layout.fillWidth: true
-                    Image {
-                        id: cover
-                        objectName: "filePreview"
-                        anchors.fill: parent
-                        source: page.selected.image || ""
-                        asynchronous: true
-                        fillMode: Image.PreserveAspectFit
-                    }
-                    VideoSurface { id: output; anchors.fill: parent }
-                    MediaPlayer {
-                        id: motion
-                        objectName: "previewPlayer"
-                        source: page.visible && page.selected.video ? page.selected.video : ""
-                        videoOutput: output
-                        loops: MediaPlayer.Infinite
-                        autoPlay: true
-                    }
-                    Label {
-                        anchors.centerIn: parent
-                        visible: cover.status !== Image.Ready && !motion.hasVideo
-                        text: page.selected.loading || motion.mediaStatus === MediaPlayer.LoadingMedia ? qsTr("Loading…")
-                              : page.selected.bytes > 33554432 ? qsTr("Download to view this large file")
-                              : qsTr("No preview available")
-                        color: page.theme.textMuted
-                    }
+                    objectName:"fileTile-"+tile.modelData.row
+                    onClicked: { files.currentIndex=tile.index; files.forceActiveFocus() }
+                    onDoubleClicked: Explorer.openEntry(tile.modelData.row)
                 }
             }
         }

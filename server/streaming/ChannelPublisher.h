@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QMutex>
 #include <QObject>
 #include <QTimer>
 #include <QSet>
@@ -40,6 +41,9 @@ public:
     bool isRunning() const;
     QString inputStatus() const { return m_inputStatus; }
 
+    // Worker threads only read the bounded JPEG cache. Capture and input
+    // subscription changes always run on the publisher thread.
+    QByteArray preview();
     void setVideoBitrate(int bitsPerSecond);
     void setAudioChoices(const QSet<int> &choices);
     bool replaceInput(const SourceSpec &video, const SourceSpec &audio);
@@ -58,6 +62,18 @@ Q_SIGNALS:
     void errorOccurred(const QString &message);
 
 private:
+    void beginPreview();
+    void endProbe();
+    void capturePreview(const FrameRef &frame);
+    QMutex m_previewLock;
+    QByteArray m_poster;
+    QElapsedTimer m_posterAge;
+    bool m_requested=false;
+    bool m_takeFrame=false;
+    quint64 m_previewGeneration=0;
+    std::shared_ptr<NetworkFeed> m_probe;
+    QMetaObject::Connection m_probeLink;
+    int m_probeIndex=-1;
     bool startInput();
     void stopInput();
     void onVideo(const FrameRef &frame);

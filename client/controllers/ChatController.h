@@ -1,11 +1,13 @@
 #pragma once
 
 #include <QAbstractItemModel>
+#include <QDeadlineTimer>
 #include <QObject>
 #include <QPointer>
 #include <QUrl>
 
 #include "common/Ids.h"
+#include "core/LocalStore.h"
 #include "messages.pb.h"
 
 class QTimer;
@@ -27,11 +29,13 @@ class UserListModel;
 class ChatController : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap outbox READ outbox NOTIFY outboxChanged)
     Q_PROPERTY(bool recording READ recording NOTIFY voiceChanged)
     Q_PROPERTY(QUrl voicePreview READ voicePreview NOTIFY voiceChanged)
     Q_PROPERTY(QVariantList voiceLevels READ voiceLevels NOTIFY voiceChanged)
     Q_PROPERTY(int voiceDuration READ voiceDuration NOTIFY voiceChanged)
     Q_PROPERTY(QVariantMap contacts READ contacts NOTIFY personalChanged)
+    Q_PROPERTY(QVariantList messagePins READ messagePins NOTIFY messagePinsChanged)
     Q_PROPERTY(QStringList pins READ pins NOTIFY personalChanged)
     Q_PROPERTY(QStringList blocked READ blocked NOTIFY personalChanged)
     Q_PROPERTY(QString birthday READ birthday NOTIFY personalChanged)
@@ -50,6 +54,8 @@ class ChatController : public QObject
     Q_PROPERTY(bool hasMoreMessages READ hasMoreMessages NOTIFY hasMoreMessagesChanged)
     Q_PROPERTY(int activeUnread READ activeUnread NOTIFY unreadChanged)
     Q_PROPERTY(QObject *visibleThread READ visibleThread WRITE setVisibleThread NOTIFY visibleThreadChanged)
+    Q_PROPERTY(QVariantMap typingByRoom READ typingByRoom NOTIFY typingChanged)
+    Q_PROPERTY(QVariantMap presenceTimes READ presenceTimes NOTIFY presenceTimesChanged)
     Q_PROPERTY(QString typingName READ typingName NOTIFY typingChanged)
     Q_PROPERTY(QVariantList mentions READ mentions NOTIFY mentionsChanged)
     Q_PROPERTY(bool canRead READ canRead NOTIFY activeConversationChanged)
@@ -82,6 +88,9 @@ public:
     QStringList blocked() const { return m_blocked; }
     QString birthday() const { return m_birthday; }
     Q_INVOKABLE bool saveContact(qint64 peer, const QVariantMap &details);
+    QVariantList messagePins() const { return m_messagePins; }
+    Q_INVOKABLE void moveMessagePin(int from,int to);
+    Q_INVOKABLE void visitPin(qint64 id);
     Q_INVOKABLE void movePin(qint64 conversation, int position);
     Q_INVOKABLE void personal(const QString &action, qint64 peer = 0, bool both = false, const QString &date = {});
     bool recording() const { return bool(m_writer); }
@@ -114,7 +123,9 @@ public:
     Q_INVOKABLE void openConversationWith(qint64 userId, const QString &displayName);
     /// Group / meeting chat by conversation id (peer may be 0).
     Q_INVOKABLE void openConversation(qint64 conversationId, const QString &title);
-    QString typingName() const { return m_typingName; }
+    QString typingName() const;
+    QVariantMap typingByRoom() const;
+    QVariantMap presenceTimes() const { return m_presenceTimes; }
     QVariantList mentions() const { return m_mentions; }
     Q_INVOKABLE void findMentions(const QString &query);
     Q_INVOKABLE void setTyping(bool active);
@@ -122,7 +133,11 @@ public:
     Q_INVOKABLE QObject *createPanel(QObject *window);
     Q_INVOKABLE void react(qint64 id, const QString &emoji);
     Q_INVOKABLE void pinMessage(qint64 id, bool pinned);
+    Q_INVOKABLE bool editMessage(qint64 id,const QString &text);
     Q_INVOKABLE void deleteMessage(qint64 id);
+    QVariantMap outbox() const;
+    Q_INVOKABLE void retryMessage(const QString &id);
+    Q_INVOKABLE void discardFailed(const QString &id);
     Q_INVOKABLE void sendText(const QString &text, qint64 replyId = 0);
     Q_INVOKABLE void sendFile(const QUrl &localFile);
     Q_INVOKABLE void loadMore();
@@ -131,13 +146,16 @@ public:
     QVariantList spaces() const { return m_spaces; }
     Q_INVOKABLE void spacePhoto(qint64 id, const QUrl &file);
     Q_INVOKABLE void spaceAction(const QString &action, qint64 id = 0, qint64 target = 0,
-                                 const QString &title = {}, bool channel = false);
+                                 const QString &title = {}, bool channel = false, const QString &handle = {}, bool hidden=false);
 
 Q_SIGNALS:
+    void outboxChanged();
     void voiceChanged();
     void personalChanged();
+    void messagePinsChanged();
     void spacesChanged();
     void spaceError(const QString &message);
+    void spaceSaved(const QString &action);
     void spaceCreated(qint64 id);
     void errorOccurred(const QString &reason);
     void historyReady();
@@ -145,6 +163,8 @@ Q_SIGNALS:
     void searchInvalidated();
     void matchesReady(const QVariantList &hits,qint64 next,const QString &error);
     void typingChanged();
+    void presenceTimesChanged();
+    void messageArrived();
     void mentionsChanged();
     void messageDeleted(qint64 id);
     void previewReady(const QString &key, const QUrl &url);
@@ -155,7 +175,7 @@ Q_SIGNALS:
     void activeConversationChanged();
     void activePeerPresenceChanged();
     void hasMoreMessagesChanged();
-    void incomingMessage(const QString &fromName, const QString &text);
+    void incomingMessage(const QString &fromName, const QString &text, qint64 room=0, qint64 peer=0, const QString &title={});
 
 private:
     QAudioSource *m_capture=nullptr;
@@ -169,6 +189,10 @@ private:
     QHash<ConversationId,QPair<MessageId,bool>> m_cutoffs;
     QVariantMap m_contacts;
     QStringList m_pins, m_blocked;
+    void receivePins(const proto::ChatHistoryRes &page,quint64 generation,QVariantList pins={});
+    void requestPins(quint64 generation,MessageId before=0,QVariantList pins={});
+    quint64 m_pinRequest=0;
+    QVariantList m_messagePins;
     QString m_birthday;
     QVariantMap space(ConversationId id) const;
     void sendSpaceRequest(const proto::Envelope &env);
@@ -189,9 +213,12 @@ private:
     void sendSearch();
     void action(proto::ChatAction::Kind kind, MessageId id = 0, const QString &reaction = {});
     void acknowledge();
-    void clearTyping();
-    QString m_typingName;
-    UserId m_typist = 0;
+    void stopTyping(ConversationId room,UserId user);
+    void enforcePinLimit();
+    struct Typist { QString name; QDeadlineTimer deadline; };
+    QHash<ConversationId,QHash<UserId,Typist>> m_typists;
+    bool m_sentTyping=false;
+    QVariantMap m_presenceTimes;
     QTimer *m_typingTimeout = nullptr;
     QTimer *m_typingThrottle = nullptr;
     quint64 m_mentionRequest = 0;
@@ -210,7 +237,13 @@ private:
     proto::Presence    m_activePeerPresence = proto::PRESENCE_OFFLINE;
     ConversationId     m_activeConversation = 0;
 
-    QHash<quint64,QString> m_outgoing;
+    void enqueue(proto::ChatSend send);
+    void sendPending();
+    void showPending();
+    void confirmed(const proto::ChatEvt &message);
+    void removePending(const QString &id);
+    QTimer *m_resend=nullptr;
+    QList<QueuedMessage> m_outgoing;
     QHash<UserId, QString> m_names;
     QHash<UserId, proto::Presence> m_presence;
     QHash<ConversationId, QString> m_meetings;

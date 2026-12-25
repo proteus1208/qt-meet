@@ -3,6 +3,7 @@
 #include "WindowChecks.h"
 #include <algorithm>
 #include <QQmlApplicationEngine>
+#include "../client/core/EmojiProvider.h"
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QQuickItem>
@@ -33,6 +34,7 @@
 #include "net/NetWorker.h"
 #include "services/FileService.h"
 #include <QSqlQuery>
+#include <QCryptographicHash>
 #include <QSqlDatabase>
 #include "streaming/Sfu.h"
 #include "rtc/RtcPeer.h"
@@ -121,6 +123,8 @@ private Q_SLOTS:
             auto first = admin.channels().first().toMap();
             auto second = admin.channels().last().toMap();
             newsId = first["id"].toString();
+            QVERIFY(!first["recordingAllowed"].toBool());
+            QVERIFY(admin.allowChannelRecording(newsId,true));
             first["name"] = "World news";
             first["audioTracks"] = QVariantList{fra,eng};
             first["videoTrack"] = 65800;
@@ -136,6 +140,9 @@ private Q_SLOTS:
         QCOMPARE(admin.channels().size(),2);
         const auto news = admin.channels().last().toMap();
         QCOMPARE(news["id"].toString(),newsId);
+        QVERIFY(news["recordingAllowed"].toBool());
+        QVERIFY(!admin.channels().first().toMap()["recordingAllowed"].toBool());
+        QVERIFY(admin.allowChannelRecording(newsId,false));
         QCOMPARE(news["name"].toString(),"World news");
         QCOMPARE(news["videoTrack"].toInt(),65800);
         QCOMPARE(news["audioTrack"].toInt(),65794);
@@ -168,6 +175,60 @@ private Q_SLOTS:
         QVERIFY(!row["running"].toBool());
         QVERIFY(admin.removeChannel(id));
         QVERIFY(admin.channels().isEmpty());
+    }
+
+    void loopingFile() {
+        const auto fixture=qEnvironmentVariable("QTMEET_TEST_TS");
+        if (fixture.isEmpty()) QSKIP("Set QTMEET_TEST_TS for the multiplexed test source");
+        QTemporaryDir dir;
+        const auto movie=qEnvironmentVariable("QTMEET_TEST_VIDEO");
+        if (!movie.isEmpty()) {
+            const auto clip=qm::NetworkFeed::probe(qm::NetworkFeed::source(movie,"file"));
+            QVERIFY2(!clip.contains("error"),qPrintable(clip["error"].toString()));
+            QVERIFY(!clip["tracks"].toList().isEmpty());
+        }
+        const auto path=dir.filePath("video loop.mkv");
+        QCOMPARE(QProcess::execute(qEnvironmentVariable("QTMEET_FFMPEG","ffmpeg"),
+            {"-v","error","-i",fixture,"-map","0:v:1","-map","0:a:1","-t","0.85","-c","copy",path}),0);
+        const auto spec=qm::NetworkFeed::source(QUrl::fromLocalFile(path).toString(),"file");
+        QVERIFY(!spec.location.isEmpty());
+        QVERIFY(qm::NetworkFeed::source(path,"").location.isEmpty());
+        QVERIFY(qm::NetworkFeed::source("https://invalid/test.mp4","file").location.isEmpty());
+        const auto info=qm::NetworkFeed::probe(spec);
+        QVERIFY2(!info.contains("error"),qPrintable(info["error"].toString()));
+        QCOMPARE(info["tracks"].toList().size(),2);
+        auto reader=qm::NetworkFeed::acquire(spec);
+        QCOMPARE(qm::NetworkFeed::acquire(spec).get(),reader.get());
+        reader->select(0,true);
+        reader->select(1,true);
+        QSignalSpy errors(reader.get(),&qm::NetworkFeed::status);
+        int video=0,audio=0;
+        connect(reader.get(),&qm::NetworkFeed::frame,this,[&](int i,const qm::FrameRef &) {
+            if (i==0) ++video; else if (i==1) ++audio;
+        });
+        reader->start();
+        QTest::qWait(1300);
+        QVERIFY(video>0 && audio>0);
+        const int first=video,second=audio;
+        QTest::qWait(1150);
+        QVERIFY(video>first && audio>second);
+        QVERIFY(video<65);
+        QCOMPARE(errors.size(),0);
+        const auto next=dir.filePath("part two.mkv");
+        QVERIFY(QFile::copy(path,next));
+        auto playlist=spec;
+        playlist.options["qt_playlist"]=QString::fromUtf8(QJsonDocument(QJsonArray{path,next}).toJson(QJsonDocument::Compact));
+        playlist.options["qt_shuffle"]="1";
+        auto loop=qm::NetworkFeed::acquire(playlist);
+        QVERIFY(loop.get()!=reader.get());
+        loop->select(0,true);
+        QSignalSpy frames(loop.get(),&qm::NetworkFeed::frame);
+        loop->start();
+        QTRY_VERIFY_WITH_TIMEOUT(frames.size()>0,2500);
+        QTest::qWait(1100);
+        auto count=frames.size();
+        QTest::qWait(1100);
+        QVERIFY(frames.size()>count);
     }
 
     void networkInput() {
@@ -319,7 +380,7 @@ private Q_SLOTS:
         sfu.openRoom(room);
         struct Endpoint {
             std::unique_ptr<RtcPeer> peer;
-            int video, audio;
+            int video, audio, screen;
         };
         std::vector<Endpoint> endpoints;
         for (int i = 1; i <= count; ++i) {
@@ -340,7 +401,9 @@ private Q_SLOTS:
             }, Qt::QueuedConnection);
             e.audio = peer->addTrack(RtcPeer::TrackKind::Audio, "audio", 0, RtcPeer::Direction::SendRecv);
             e.video = peer->addTrack(RtcPeer::TrackKind::Video, "video", 0, RtcPeer::Direction::SendRecv);
+            e.screen = peer->addTrack(RtcPeer::TrackKind::Video,"screen",0,RtcPeer::Direction::SendRecv);
             sfu.addParticipant(room,id);
+            QCOMPARE(sfu.tracksOf(room,id).size(),3);
             QTRY_COMPARE_WITH_TIMEOUT(peer->state(), RtcPeer::State::Connected, 8000);
             for (const auto &t : sfu.tracksOf(room,id))
                 for (int j = 1; j <= count; ++j) if (i != j) expected[j].insert(t.ssrc());
@@ -350,12 +413,13 @@ private Q_SLOTS:
         for (int n = 1; n <= 60 && received != expected; ++n) {
             for (const auto &e : endpoints) {
                 e.peer->sendFrame(e.video, video, n * 3000);
+                e.peer->sendFrame(e.screen, video, n * 6000);
                 e.peer->sendFrame(e.audio, audio, n * 960);
             }
             QTest::qWait(55);
         }
         for (int j = 1; j <= count; ++j) QCOMPARE(received[j], expected[j]);
-        qInfo() << count << "peers," << count*(count-1) << "audio and video pairs delivered";
+        qInfo() << count << "peers," << count*(count-1) << "audio, camera and screen triples delivered";
         sfu.closeRoom(room);
 #else
         QSKIP("Requires libdatachannel");
@@ -491,6 +555,47 @@ private Q_SLOTS:
 #endif
     }
 
+    void databasePassword() {
+#ifdef Q_OS_WIN
+        QTemporaryDir dir;
+        qm::AppConfig config;
+        auto server=config.server();
+        server.database.postgres=true;
+        server.database.password=QStringLiteral(" sample-'=/password! ");
+        config.setServer(server);
+        const auto path=dir.filePath("database.ini");
+        QVERIFY(config.save(path));
+        QFile file(path);
+        QVERIFY(file.open(QFile::ReadOnly));
+        QVERIFY(!file.readAll().contains("password!"));
+        file.close();
+        qm::AppConfig restored;
+        QVERIFY(restored.load(path));
+        QVERIFY(restored.server().database.password==server.database.password);
+        server.dataDir=dir.filePath("data");
+        qm::ServerApp app(server);
+        qm::AdminController controller(&app,path);
+        const auto connection=controller.databaseSettings();
+        QVERIFY(connection.value("hasPassword").toBool() && !connection.contains("password"));
+        controller.databaseAction(connection,"save");
+        QVERIFY(config.load(path));
+        QVERIFY(config.server().database.password==server.database.password);
+        auto changed=connection;
+        changed["host"]="localhost.invalid";
+        controller.databaseAction(changed,"save");
+        QVERIFY(app.settings().database.password.isEmpty());
+        auto reset=connection;
+        reset["password"]=server.database.password;
+        controller.databaseAction(reset,"save");
+        QVERIFY(controller.databaseSettings()["hasPassword"].toBool());
+        reset.remove("password");
+        reset["forget"]=true;
+        controller.databaseAction(reset,"save");
+        QVERIFY(config.load(path));
+        QVERIFY(config.server().database.password.isEmpty());
+#endif
+    }
+
     void postgres() {
         const int port = qEnvironmentVariableIntValue("QTMEET_TEST_PG");
         if (!port) QSKIP("Set QTMEET_TEST_PG to an isolated PostgreSQL test port");
@@ -498,6 +603,25 @@ private Q_SLOTS:
         settings.postgres = true;
         settings.port = port;
         settings.password = qEnvironmentVariable("PGPASSWORD");
+#ifdef Q_OS_WIN
+        if (!settings.password.isEmpty()) {
+            QTemporaryDir dir;
+            qm::AppConfig config;
+            auto server=config.server();
+            server.database=settings;
+            config.setServer(server);
+            QVERIFY(config.save(dir.filePath("connection.ini")));
+            qm::AppConfig restart;
+            QVERIFY(restart.load(dir.filePath("connection.ini")));
+            settings=restart.server().database;
+            QVERIFY(!settings.password.isEmpty());
+            qm::StorageManager invalid(QString{});
+            auto wrong=settings;
+            wrong.password="deliberately-wrong";
+            invalid.setDatabase(wrong);
+            QVERIFY(!invalid.start(false).result());
+        }
+#endif
         qm::StorageManager db(QString{});
         db.setDatabase(settings);
         QVERIFY(db.start().result());
@@ -601,7 +725,115 @@ private Q_SLOTS:
         QCOMPARE(newer.size(),2);
         QCOMPARE(newer.first().id,newsRows.at(1).id);
         QCOMPARE(db.history(news,newsRows.first().id,10,second->id,true).result().size(),1);
+        QVERIFY(db.account(second->id,{{"op","GRANT"},{"days",1}},true).result()["premium"].toBool());
+        for (int i=0;i<2;++i) {
+            const auto tick=db.account(0,{{"op","TICK"}},true).result();
+            QVERIFY2(!tick.contains("error"),qPrintable(tick["error"].toString()));
+        }
+        QCOMPARE(db.adminThread(identity.first,second->id,0).result().size(),1);
+        QVERIFY(!db.account(second->id,{{"op","END_PREMIUM"}}).result().contains("error"));
+        db.presenceExclusions(first->id,12345).waitForFinished();
+        QCOMPARE(db.lastActive(second->id,{first->id}).result().value(first->id),12345);
         QVERIFY(!db.audit(0,{},false).result()["rooms"].toList().isEmpty());
+    }
+
+    void upgradeSafety() {
+        QTemporaryDir temp;
+        const auto path=temp.filePath("upgrade.sqlite");
+        {
+            qm::StorageManager db(path);
+            QVERIFY(db.start().result());
+            db.stop();
+        }
+        auto sql=QSqlDatabase::addDatabase("QSQLITE","upgradeFixture");
+        sql.setDatabaseName(path);
+        QVERIFY(sql.open());
+        {
+            QSqlQuery q(sql);
+            QVERIFY(q.exec("SELECT count(*) FROM schema_migrations") && q.next());
+            QCOMPARE(q.value(0).toInt(),18);
+            QVERIFY(q.exec("DROP INDEX idx_blocked_reverse"));
+            QVERIFY(q.exec("ALTER TABLE users DROP COLUMN last_active_ms"));
+            QVERIFY(q.exec("ALTER TABLE messages DROP COLUMN pin_rank"));
+            QVERIFY(q.exec("ALTER TABLE wallets DROP COLUMN reminded_until"));
+            QVERIFY(q.exec("ALTER TABLE collectibles DROP COLUMN original_price"));
+            QVERIFY(q.exec("DROP TABLE chat_invites"));
+            QVERIFY(q.exec("DROP INDEX idx_space_handle"));
+            for (const auto &field:{"pins_free","pins_premium","net_premium","badge_free","badge_premium","frame_premium"})
+                QVERIFY(q.exec("ALTER TABLE plan_price DROP COLUMN "+QString::fromLatin1(field)));
+            for (const auto &field:{"handle","hidden"})
+                QVERIFY(q.exec("ALTER TABLE chat_spaces DROP COLUMN "+QString::fromLatin1(field)));
+            QVERIFY(q.exec("ALTER TABLE users DROP COLUMN avatar_rev"));
+            QVERIFY(q.exec("ALTER TABLE users DROP COLUMN avatar"));
+            QVERIFY(q.exec("ALTER TABLE messages DROP COLUMN edited"));
+            QVERIFY(q.exec("ALTER TABLE messages DROP COLUMN transfer_kind"));
+            QVERIFY(q.exec("DROP INDEX idx_room_pins"));
+            QVERIFY(q.exec("ALTER TABLE messages DROP COLUMN pinned_by"));
+            QVERIFY(q.exec("DROP INDEX idx_file_folder"));
+            QVERIFY(q.exec("ALTER TABLE files DROP COLUMN folder"));
+            QVERIFY(q.exec("DROP TABLE attachment_folders"));
+            QVERIFY(q.exec("DROP INDEX idx_files_owner"));
+            QVERIFY(q.exec("DROP INDEX idx_files_orphan"));
+            QVERIFY(q.exec("DROP INDEX idx_meeting_end"));
+            QVERIFY(q.exec("DROP TABLE blob_cleanup"));
+            QVERIFY(q.exec("ALTER TABLE files DROP COLUMN orphan_ms"));
+            QVERIFY(q.exec("ALTER TABLE meetings DROP COLUMN ended_ms"));
+            for (const auto &field:{"storage_free","storage_premium","meeting_days","grace_hours","cleanup_auto"})
+                QVERIFY(q.exec("ALTER TABLE plan_price DROP COLUMN "+QString::fromLatin1(field)));
+            QVERIFY(q.exec("DROP TABLE schema_migrations"));
+            QVERIFY(q.exec("INSERT INTO users(username,display_name,password_hash,salt,created_ms,role_name) VALUES('old','Original',X'41',X'42',1,'Member')"));
+            QVERIFY(q.exec("PRAGMA user_version=12"));
+            // Leave the v14 index present to force a late failure after v13 modified a row.
+        }
+        {
+            qm::StorageManager broken(path);
+            QVERIFY(!broken.start().result());
+            QVERIFY(broken.schemaStatus().contains("14"));
+            QVERIFY(!broken.start().result());
+        }
+        {
+            QSqlQuery q(sql);
+            QVERIFY(q.exec("PRAGMA user_version") && q.next());
+            QCOMPARE(q.value(0).toInt(),12);
+            QVERIFY(q.exec("SELECT role_name FROM users WHERE username='old'") && q.next());
+            QCOMPARE(q.value(0).toString(),"Member");
+            QVERIFY(q.exec("DROP INDEX idx_gifts_sender"));
+        }
+        {
+            qm::StorageManager db(path);
+            QVERIFY(db.start(false).result());
+            QVERIFY(db.start().result());
+            QVERIFY(db.userByName("old").result()->roleName.isEmpty());
+            db.stop();
+            QVERIFY(db.start().result());
+            db.stop();
+        }
+        QDir backups(temp.filePath("backups"));
+        const auto files=backups.entryList({"*.sqlite"},QDir::Files);
+        QCOMPARE(files.size(),2);
+        {
+            auto saved=QSqlDatabase::addDatabase("QSQLITE","snapshotFixture");
+            saved.setDatabaseName(backups.filePath(files.first()));
+            QVERIFY(saved.open());
+            QSqlQuery q(saved);
+            QVERIFY(q.exec("SELECT role_name FROM users WHERE username='old'") && q.next());
+            QCOMPARE(q.value(0).toString(),"Member");
+        }
+        QSqlDatabase::removeDatabase("snapshotFixture");
+        {
+            QSqlQuery q(sql);
+            QVERIFY(q.exec("SELECT count(*) FROM schema_migrations") && q.next());
+            QCOMPARE(q.value(0).toInt(),6);
+            QVERIFY(q.exec("PRAGMA user_version=999"));
+            qm::StorageManager newer(path);
+            QVERIFY(!newer.start().result());
+            QVERIFY(newer.schemaStatus().contains("999"));
+            QVERIFY(q.exec("PRAGMA user_version") && q.next());
+            QCOMPARE(q.value(0).toInt(),999);
+        }
+        sql.close();
+        sql={};
+        QSqlDatabase::removeDatabase("upgradeFixture");
     }
 
     void existingAccounts() {
@@ -614,7 +846,9 @@ private Q_SLOTS:
             QSqlQuery q(db);
             QVERIFY(q.exec("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, display_name TEXT,"
                            " password_hash BLOB, salt BLOB, created_ms INTEGER)"));
-            QVERIFY(q.exec("CREATE TABLE messages(file_id TEXT)"));
+            QVERIFY(q.exec("CREATE TABLE messages(id INTEGER PRIMARY KEY, conversation_id INTEGER, from_user INTEGER, file_id TEXT)"));
+            QVERIFY(q.exec("CREATE TABLE files(file_id TEXT, owner INTEGER,sha256 TEXT,created_ms INTEGER)"));
+            QVERIFY(q.exec("CREATE TABLE meetings(active INTEGER,conversation_id INTEGER)"));
             QVERIFY(q.exec("INSERT INTO users VALUES(3, 'original', 'Original', X'41', X'42', 1)"));
             QVERIFY(q.exec("PRAGMA user_version=1"));
         }
@@ -623,10 +857,53 @@ private Q_SLOTS:
         QVERIFY(db.start().result());
         const auto user = db.userById(3).result();
         QVERIFY(user && user->approved);
-        QCOMPARE(user->roleName,"Member");
+        QVERIFY(user->roleName.isEmpty());
         QVERIFY(user->canCreateGroup && user->canCreateChannel);
         QCOMPARE(user->passwordHash, QByteArray("A"));
         db.stop();
+    }
+
+    void networkRules() {
+        QTemporaryDir tmp;
+        qm::StorageManager db(tmp.filePath("traffic.sqlite"));
+        QVERIFY(db.start().result());
+        qm::UserRecord person;
+        person.username="metered"; person.displayName="Reader"; person.passwordHash=person.salt="demo";
+        const auto uid=db.createUser(person).result()->id;
+        auto plan=[&](QVariantMap request) { return db.account(0,request,true).result(); };
+        auto status=[&] { return db.account(uid,{{"op","STATUS"}}).result(); };
+        const QVariantMap legacy{{"op","ALLOWANCE"},{"bytes",100},{"resetPrice",30},{"freeMask",9}};
+        auto rules=plan(legacy)["countedTraffic"].toMap();
+        QCOMPARE(rules.size(),9);
+        QVERIFY(!rules["images"].toBool() && !rules["calls"].toBool() && !rules["meetings"].toBool());
+        QVERIFY(rules["folderVideo"].toBool() && rules["channels"].toBool());
+        for (auto it=rules.begin();it!=rules.end();++it) it.value()=true;
+        rules["images"]=rules["messages"]=rules["folderVideo"]=rules["calls"]=false;
+        QVariantMap edit{{"op","TRAFFIC"},{"countedTraffic",rules}};
+        QVERIFY(db.account(uid,edit).result().contains("error"));
+        QVERIFY(plan({{"op","TRAFFIC"},{"countedTraffic",QVariantMap{}}}).contains("error"));
+        QCOMPARE(plan(edit)["countedTraffic"].toMap(),rules);
+        QCOMPARE(plan({{"op","ALLOWANCE"},{"bytes",100},{"price",130},{"resetPrice",35}})["countedTraffic"].toMap(),rules);
+        for (const auto &kind:{"image_upload","image_download","messages","calls","folderVideo"})
+            QVERIFY(db.meter(uid,kind,1,1000).result());
+        QCOMPARE(status()["networkUsed"].toInt(),0);
+        for (const auto &kind:{"files","video_upload","video_download","chat_downloads","meetings","downloads","channels","channel_preview"})
+            QVERIFY(db.meter(uid,kind,1,10).result());
+        QCOMPARE(status()["networkUsed"].toInt(),80);
+        QVERIFY(db.meter(uid,"videos",1,10).result());
+        QCOMPARE(status()["networkUsed"].toInt(),80);
+        QVERIFY(db.meter(uid,"downloads",1,20).result());
+        QVERIFY(!db.meter(uid,"video_upload",1,1,true).result());
+        QVERIFY(!db.meter(uid,"meetings",1,0,true).result());
+        QVERIFY(db.meter(uid,"image_upload",1,10,true).result());
+        QVERIFY(db.meter(uid,"messages",1,10).result());
+        rules["messages"]=true;
+        rules["videos"]=false;
+        edit["countedTraffic"]=rules;
+        QCOMPARE(plan(edit)["countedTraffic"].toMap(),rules);
+        QVERIFY(!db.meter(uid,"messages",1,1).result());
+        QVERIFY(db.meter(uid,"video_download",1,1000).result());
+        QCOMPARE(status()["networkUsed"].toInt(),100);
     }
 
     void allowanceAndGifts() {
@@ -644,12 +921,21 @@ private Q_SLOTS:
         auto perform=[&](qint64 id,const Map &r,bool local=false){return db.account(id,r,local).result();};
         auto status=[&](qint64 id){return perform(id,{{"op","STATUS"}},!id);};
         auto state=status(a);
-        QCOMPARE(state["monthlyBytes"].toLongLong(),5000000000LL);
+        QCOMPARE(state["monthlyBytes"].toLongLong(),10000000000LL);
         QCOMPARE(state["refreshAt"].toLongLong()-state["period"].toLongLong(),30LL*86400000);
         Map rule{{"op","ALLOWANCE"},{"bytes",10},{"resetPrice",20},{"freeMask",4}};
         QVERIFY(perform(a,rule).contains("error"));
         QVERIFY(!perform(0,rule,true).contains("error"));
         QVERIFY(db.meter(a,"channels",0,200).result());
+        QVERIFY(db.meter(a,"channel_preview",0,200).result());
+        rule["freeMask"]=0;
+        QVERIFY(!perform(0,rule,true).contains("error"));
+        QVERIFY(!db.meter(a,"channel_preview",0,11).result());
+        QCOMPARE(status(a)["networkUsed"].toInt(),0);
+        QVERIFY(db.meter(b,"channel_preview",0,3).result());
+        QCOMPARE(status(b)["networkUsed"].toInt(),3);
+        rule["freeMask"]=4;
+        QVERIFY(!perform(0,rule,true).contains("error"));
         QVERIFY(db.meter(a,"files",1,6).result());
         QVERIFY(db.meter(a,"images",1,6).result());
         QVERIFY(!db.meter(a,"downloads",0,5).result());
@@ -758,6 +1044,7 @@ private Q_SLOTS:
         QVERIFY(db.spaces(b,{}).result().spaces(0).preview().empty());
         auto issue=perform(0,{{"op","ISSUE"},{"title","Test gift"},{"price",30},{"quantity",3},{"asset","gift.png"},{"media","image"}},true);
         QVERIFY(!issue.contains("error"));
+        QCOMPARE(issue["items"].toList().first().toMap()["original_price"].toInt(),30);
         const auto id=issue["items"].toList().first().toMap()["id"];
         Map buy{{"op","BUY"},{"item",id},{"price",30},{"seller",0},{"quantity",2},{"key","p1"}};
         QVERIFY(perform(b,buy).contains("error"));
@@ -775,6 +1062,7 @@ private Q_SLOTS:
         QVERIFY(perform(b,buy).contains("error"));
         buy["price"]=80;
         QCOMPARE(perform(b,buy)["credits"].toInt(),420);
+        QCOMPARE(perform(b,{})["items"].toList().first().toMap()["original_price"].toInt(),30);
         QCOMPARE(perform(a,{})["credits"].toInt(),520);
         QVariantList limits{Map{{"kind","calls"},{"unit",0},{"cap",1}},Map{{"kind","messages"},{"unit",1},{"cap",5}},
                             Map{{"kind","downloads"},{"unit",1},{"cap",2048}},Map{{"kind","meetings"},{"unit",1},{"cap",8000}},
@@ -816,21 +1104,45 @@ private Q_SLOTS:
         QVERIFY(!perform(0,{{"op","EMOJI"},{"pattern","fire"},{"glyph",QStringLiteral("🔥")}},true).contains("error"));
         QCOMPARE(perform(b,{})["emoji"].toList().size(),1);
         QCOMPARE(perform(b,{})["badges"].toMap()[QString::number(a)].toMap()["tag"].toString(),"QA");
-        // Expire memberships in a temporary SQLite fixture to exercise the scheduled worker.
-        auto expire=[&] {
+        const auto before=state["until_ms"].toLongLong();
+        const Map prepay{{"op","BUY_PREMIUM"},{"quantity",2},{"price",120},{"key","prepay"}};
+        state=perform(a,prepay);
+        QCOMPARE(state["credits"].toInt(),160);
+        QCOMPARE(state["until_ms"].toLongLong(),before+60LL*86400000);
+        QVERIFY(!state["renewal"].toInt());
+        QVERIFY(perform(a,prepay).contains("error"));
+        QCOMPARE(perform(a,{{"op","CREDIT"},{"amount",240}},true)["credits"].toInt(),400);
+        // Move the deadline in the isolated SQLite fixture, then run the scheduled worker.
+        auto expire=[&](qint64 deadline=1,bool refreshFirst=false) {
             {
                 auto clockDb=QSqlDatabase::addDatabase("QSQLITE","expired-wallet");
                 clockDb.setDatabaseName(temp.filePath("economy.sqlite"));
                 QVERIFY(clockDb.open());
                 QSqlQuery tick(clockDb);
-                QVERIFY(tick.exec("UPDATE wallets SET until_ms=1 WHERE until_ms>0"));
+                QVERIFY(tick.exec(QString("UPDATE wallets SET until_ms=%1 WHERE until_ms>0").arg(deadline)));
                 clockDb.close();
             }
             QSqlDatabase::removeDatabase("expired-wallet");
+            if (refreshFirst) {
+                const auto refreshed=perform(a,{});
+                QVERIFY(refreshed["premium"].toBool());
+                QCOMPARE(refreshed["credits"].toInt(),280);
+            }
             QVERIFY(!perform(0,{{"op","TICK"}},true).contains("error"));
         };
         QCOMPARE(perform(a,{{"op","RENEWAL"},{"enabled",true},{"price",120}})["renewal"].toInt(),120);
-        expire();
+        const auto admin=db.ensureNews().result().first;
+        const auto direct=db.directConversation(a,admin).result();
+        const auto prior=db.history(direct,0,10,a).result().size();
+        expire(QDateTime::currentMSecsSinceEpoch()+23LL*3600000);
+        QVERIFY(!perform(0,{{"op","TICK"}},true).contains("error"));
+        const auto history=db.history(direct,0,10,a).result();
+        QCOMPARE(history.size(),prior+1);
+        QCOMPARE(history.first().fromUser,admin);
+        QVERIFY(history.first().text.contains("120 credits"));
+        QCOMPARE(perform(a,{})["credits"].toInt(),400);
+        expire(1,true);
+        QVERIFY(!perform(0,{{"op","TICK"}},true).contains("error"));
         QCOMPARE(perform(a,{})["credits"].toInt(),280);
         QVERIFY(perform(a,{})["premium"].toBool());
         QVERIFY(!perform(0,{{"op","PLAN"},{"price",150}},true).contains("error"));
@@ -839,6 +1151,12 @@ private Q_SLOTS:
         QVERIFY(!perform(a,{})["premium"].toBool());
         QVERIFY(perform(a,{{"op","GRANT"},{"days",30}},true)["premium"].toBool());
         QVERIFY(!perform(a,{{"op","GRANT"},{"days",0}},true)["premium"].toBool());
+        state=perform(a,{{"op","BUY_PREMIUM"},{"price",150},{"enabled",true},{"key","once-more"}});
+        QCOMPARE(state["credits"].toInt(),130);
+        expire();
+        const auto ended=perform(a,{});
+        QCOMPARE(ended["credits"].toInt(),130);
+        QVERIFY(!ended["premium"].toBool() && !ended["renewal"].toLongLong());
         db.stop();
     }
 
@@ -995,11 +1313,320 @@ private Q_SLOTS:
         QCOMPARE(audit["results"].toList().size(),40);
         const auto next=audit["next"].toULongLong();
         QVERIFY(next);
-        QCOMPARE(afterDelete.audit(id,{},true,next).result()["results"].toList().size(),4);
+        const auto tail=afterDelete.audit(id,{},true,next).result()["results"].toList();
+        QCOMPARE(tail.size(),4);
+        auto allMessages=audit["results"].toList();
+        allMessages.append(tail);
+        quint64 previousId=0;
+        for (const auto &row:allMessages) {
+            const auto messageId=row.toMap()["id"].toULongLong();
+            QVERIFY(messageId>previousId);
+            previousId=messageId;
+        }
         QCOMPARE(afterDelete.audit(0,"MEMBERS",true).result()["results"].toList().size(),1);
         hits=afterDelete.searchMessages(b,sr).result();
         QVERIFY(hits && hits->hits_size()==0);
         afterDelete.stop();
+    }
+
+    void privateSpacesAndEdits() {
+        QTemporaryDir dir;
+        qm::StorageManager db(dir.filePath("access.sqlite"));
+        QVERIFY(db.start().result());
+        qm::UserRecord u;
+        u.username="host"; u.displayName="Host"; u.salt=u.passwordHash="test";
+        const auto owner=db.createUser(u).result()->id;
+        u.username="guest"; u.displayName="Guest";
+        const auto guest=db.createUser(u).result()->id;
+        using R=qm::proto::SpaceRequest;
+        R create;
+        create.set_action(R::CREATE);
+        create.set_title("Private test");
+        create.set_private_space(true);
+        create.set_handle("@Project_X");
+        auto created=db.spaces(owner,create,false).result();
+        QVERIFY2(created.created(),created.error().c_str());
+        const auto id=created.created();
+        QCOMPARE(QString::fromStdString(created.spaces(0).handle()),"project_x");
+        create.set_handle("PROJECT_X");
+        QVERIFY(!db.spaces(guest,create,false).result().error().empty());
+        R req;
+        req.set_id(id);
+        req.set_action(R::LIST);
+        QCOMPARE(db.spaces(guest,req,false).result().spaces_size(),0);
+        req.set_action(R::APPLY);
+        QVERIFY(!db.spaces(guest,req,false).result().error().empty());
+        req.set_action(R::INVITE);
+        req.set_invite_username("@guest");
+        QVERIFY(db.spaces(owner,req,false).result().error().empty());
+        req.set_action(R::LIST);
+        auto invites=db.spaces(guest,req,false).result();
+        QCOMPARE(invites.spaces_size(),1);
+        QVERIFY(invites.spaces(0).invited());
+        QVERIFY(!db.isMember(id,guest).result());
+        req.set_action(R::ACCEPT_INVITE);
+        QVERIFY(db.spaces(guest,req,false).result().error().empty());
+        QVERIFY(db.isMember(id,guest).result());
+        req.set_action(R::PROFILE); req.set_title("New title"); req.set_handle("public_id");
+        QVERIFY(!db.spaces(guest,req,false).result().error().empty());
+        QVERIFY(db.spaces(owner,req,false).result().error().empty());
+        qm::MessageRecord m;
+        m.conversationId=id; m.fromUser=owner; m.text="initial";
+        auto mid=db.saveMessage(m).result().id;
+        QVERIFY(mid);
+        QVERIFY(!db.changeMessage(id,mid,guest,qm::StorageManager::Edit,"forged").result());
+        QVERIFY(!db.changeMessage(id,mid,owner,qm::StorageManager::Edit,"  ").result());
+        QVERIFY(db.changeMessage(id,mid,owner,qm::StorageManager::Edit,"revised").result());
+        auto history=db.history(id,0,10,guest).result();
+        QCOMPARE(history.size(),1);
+        QCOMPARE(history.first().text,"revised");
+        QVERIFY(history.first().edited);
+        QVERIFY(db.changeMessage(id,mid,owner,qm::StorageManager::Delete).result());
+        QVERIFY(!db.changeMessage(id,mid,owner,qm::StorageManager::Edit,"after").result());
+    }
+
+    void pinPlans() {
+        QTemporaryDir temp;
+        qm::StorageManager db(temp.filePath("pins.sqlite"));
+        QVERIFY(db.start().result());
+        const auto admin=db.ensureNews().result().first;
+        qm::UserRecord u;
+        u.username="author"; u.displayName="A"; u.salt=u.passwordHash="test";
+        const auto who=db.createUser(u).result()->id;
+        const auto room=db.directConversation(who,admin).result();
+        const auto badges=db.account(who).result()["badges"].toMap();
+        QCOMPARE(badges[QString::number(admin)].toMap()["role"].toString(),"Admin");
+        qm::proto::PersonalRequest block;
+        block.set_peer(admin); block.set_action(qm::proto::PersonalRequest::BLOCK);
+        QVERIFY(!db.personal(who,block).result());
+        block.set_action(qm::proto::PersonalRequest::CLEAR);
+        QVERIFY(!db.personal(who,block).result());
+        block.set_action(qm::proto::PersonalRequest::DELETE_CHAT);
+        QVERIFY(!db.personal(who,block).result());
+        qm::MessageRecord m;
+        m.fromUser=who; m.conversationId=room;
+        QList<quint64> ids;
+        for (int i=0;i<5;++i) {
+            m.text=QString("pin %1").arg(i);
+            const auto id=db.saveMessage(m).result().id;
+            QVERIFY(id); ids.append(id);
+            QCOMPARE(db.changeMessage(room,id,who,qm::StorageManager::Pin).result(),i<3);
+        }
+        QCOMPARE(db.pins(room,who,0).result().size(),3);
+        QVERIFY(db.changeMessage(room,ids.first(),who,qm::StorageManager::Unpin).result());
+        QVERIFY(db.changeMessage(room,ids[3],who,qm::StorageManager::Pin).result());
+        QVERIFY(db.account(who,{{"op","GRANT"},{"days",1}},true).result()["premium"].toBool());
+        QVERIFY(db.changeMessage(room,ids[4],who,qm::StorageManager::Pin).result());
+        QCOMPARE(db.pins(room,who,0).result().size(),4);
+        QCOMPARE(db.pins(room,who,ids[3]).result().size(),2);
+        QVERIFY(db.savePinOrder(room,who,{ids[1],ids[3],ids[2],ids[4]}).result());
+        auto free=db.account(who,{{"op","END_PREMIUM"}}).result();
+        QVERIFY(!free.contains("error") && !free["premium"].toBool());
+        const auto kept=db.pins(room,who,0).result();
+        QCOMPARE(kept.size(),3);
+        for (const auto &pin:kept) QVERIFY(pin.id()!=ids[4]);
+        QVERIFY(!db.changeMessage(room,ids[4],who,qm::StorageManager::Pin).result());
+        u.username="reader";
+        const auto reader=db.createUser(u).result()->id;
+        m.fromUser=reader; m.conversationId=db.directConversation(who,reader).result();
+        for (int i=0;i<3;++i) {
+            m.text=QString::number(i);
+            QVERIFY(db.changeMessage(m.conversationId,db.saveMessage(m).result().id,reader,qm::StorageManager::Pin).result());
+        }
+        block.set_peer(who); block.set_action(qm::proto::PersonalRequest::CLEAR);
+        QVERIFY(db.personal(reader,block).result());
+        QVERIFY(db.pins(m.conversationId,reader,0).result().isEmpty());
+        QCOMPARE(db.pins(m.conversationId,who,0).result().size(),3);
+        m.text="new";
+        QVERIFY(db.changeMessage(m.conversationId,db.saveMessage(m).result().id,reader,qm::StorageManager::Pin).result());
+        QVariantMap plans{{"op","PLANS"},{"price",99},{"resetPrice",50},{"storageFree",3000000000LL},
+                          {"storagePremium",15000000000LL},{"bytes",500},{"premiumBytes",1000},
+                          {"freePins",1},{"premiumPins",6},{"freeBadge",1},{"premiumBadge",1},{"premiumFrame",0}};
+        QVERIFY(!db.account(0,plans,true).result().contains("error"));
+        auto paid=db.account(who,{{"op","GRANT"},{"days",1}},true).result(), basic=db.account(reader).result();
+        QCOMPARE(paid["pinLimit"].toInt(),6);
+        QCOMPARE(basic["pinLimit"].toInt(),1);
+        QCOMPARE(paid["networkLimit"].toInt(),1000);
+        QVERIFY(basic["allowBadge"].toBool());
+        QVERIFY(!paid["premiumFrame"].toBool());
+        QCOMPARE(db.account(who,{{"op","END_PREMIUM"}}).result()["pinLimit"].toInt(),1);
+        const auto single=db.pins(room,who,0).result();
+        QCOMPARE(single.size(),1);
+        QCOMPARE(single.first().id(),ids[1]);
+        m.text="over";
+        QVERIFY(!db.changeMessage(m.conversationId,db.saveMessage(m).result().id,reader,qm::StorageManager::Pin).result());
+    }
+
+    void attachmentFolders() {
+        QTemporaryDir temp;
+        qm::StorageManager db(temp.filePath("data.sqlite"));
+        QVERIFY(db.start().result());
+        const auto news=db.ensureNews().result();
+        QVERIFY(news.first);
+        const auto primary=temp.filePath("blobs");
+        QVERIFY(QDir().mkpath(primary));
+        QVERIFY(db.setAttachmentFolder(primary,0,false).result().isEmpty());
+        QVERIFY(db.attachmentRoot(1).result().isEmpty());
+        QVERIFY(db.setAttachmentFolder(temp.path(),6,true).result().isEmpty());
+        QVERIFY(!db.setAttachmentFolder(temp.path(),6,true).result().isEmpty());
+        const auto other=db.attachmentRoot(6).result();
+        QVERIFY(!other.isEmpty() && other!=primary);
+        QVERIFY(db.attachmentRoot(7).result().isEmpty());
+        qm::FileRecord f;
+        f.owner=news.first; f.size=f.received=6; f.complete=true;
+        f.name="note"; f.mime="text/plain"; f.fileId="folder-test";
+        f.sha256=QString::fromLatin1(QCryptographicHash::hash("sample",QCryptographicHash::Sha256).toHex());
+        f.blobPath=other+"/"+f.sha256.left(2)+"/"+f.sha256.mid(2);
+        QVERIFY(QDir().mkpath(QFileInfo(f.blobPath).absolutePath()));
+        QFile out(f.blobPath);
+        QVERIFY(out.open(QFile::WriteOnly));
+        QCOMPARE(out.write("sample"),6);
+        out.close();
+        QVERIFY(db.saveFile(f).result());
+        QVERIFY(db.attachmentRoot(1).result().isEmpty());
+        QCOMPARE(db.attachmentRoot(6,f.sha256).result(),other);
+        f.fileId="same-content";
+        QVERIFY(db.saveFile(f).result());
+        const auto folders=db.storageReport().result()["folders"].toList();
+        QCOMPARE(folders.size(),2);
+        QCOMPARE(folders.first().toMap()["used"].toLongLong(),6);
+        QVERIFY(folders.first().toMap()["capacity"].toLongLong()>0);
+        QVERIFY(db.setAttachmentFolder(other,9,false).result().isEmpty());
+        QCOMPARE(db.attachmentRoot(3).result(),other);
+        QVERIFY(db.attachmentRoot(4).result().isEmpty());
+        db.storageReport(qm::StorageManager::Confirmed,QDateTime::currentMSecsSinceEpoch()+172800000).waitForFinished();
+        QVERIFY(!QFileInfo::exists(f.blobPath));
+        db.stop();
+        QVERIFY(db.start().result());
+        QCOMPARE(db.attachmentRoot(9).result(),other);
+    }
+
+    void attachmentRetention() {
+        QTemporaryDir temp;
+        qm::StorageManager db(temp.filePath("files.sqlite"));
+        if (int port=qEnvironmentVariableIntValue("QTMEET_TEST_PG")) {
+            qm::DatabaseSettings pg;
+            pg.postgres=true; pg.port=port; pg.password=qEnvironmentVariable("PGPASSWORD");
+            db.setDatabase(pg);
+        }
+        QVERIFY(db.start().result());
+        QVERIFY(db.ensureNews().result().first);
+        qm::UserRecord u;
+        u.username="storagetest1"; u.displayName="Jess"; u.salt=u.passwordHash="test";
+        auto a=db.createUser(u).result()->id;
+        u.username="storagetest2"; u.displayName="Taylor";
+        auto b=db.createUser(u).result()->id;
+        const auto direct=db.directConversation(a,b).result();
+        QVERIFY(direct);
+        QCOMPARE(db.storageLimit(a).result(),3000000000LL);
+        QVERIFY(db.account(b,{{"op","GRANT"},{"days",2}},true).result()["premium"].toBool());
+        QCOMPARE(db.storageLimit(b).result(),15000000000LL);
+        QVariantMap rule{{"op","STORAGE"},{"storageFree",10},{"storagePremium",20},{"meetingDays",7},{"graceHours",24},{"cleanupAuto",1}};
+        QVERIFY(db.account(a,rule).result().contains("error"));
+        QVERIFY(!db.account(0,rule,true).result().contains("error"));
+        QCOMPARE(db.storageLimit(b).result(),20);
+        qm::SessionRegistry sessions;
+        const auto root=temp.filePath("blobs");
+        qm::FileService service(&db,&sessions);
+        qm::RequestContext context{}; context.user=a; context.conn=1;
+        qm::proto::Envelope offer;
+        auto *req=offer.mutable_file_offer();
+        req->set_name("file"); req->set_transfer_id("blocked"); req->set_size(11); req->set_sha256(std::string(64,'b'));
+        service.handle(context,offer);
+        QVERIFY(QDir(root+"/.partial").entryList(QDir::Files).isEmpty());
+        int serial=0;
+        auto make=[&](qm::UserId who,QByteArray bytes) {
+            qm::FileRecord f; f.owner=who; f.name="report.txt"; f.mime="text/plain";
+            f.sha256=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+            f.fileId="fixture-"+QString::number(++serial);
+            f.createdMs=QDateTime::currentMSecsSinceEpoch()-1000+serial;
+            f.size=f.received=bytes.size(); f.complete=true;
+            f.blobPath=service.blobPathFor(f.sha256);
+            QDir().mkpath(QFileInfo(f.blobPath).absolutePath());
+            QFile out(f.blobPath);
+            if (!out.exists() && out.open(QIODevice::WriteOnly)) out.write(bytes);
+            return f;
+        };
+        auto send=[&](const qm::FileRecord &f,quint64 room) {
+            qm::MessageRecord m; m.fromUser=f.owner; m.conversationId=room; m.fileId=f.fileId; m.text="Caption";
+            return db.saveMessage(m).result().id;
+        };
+        auto first=make(a,"123456");
+        auto same=make(a,"123456");
+        auto shared=make(b,"123456");
+        for (auto &f:{first,same,shared}) {
+            QVERIFY(db.saveFile(f,true).result());
+            QVERIFY(send(f,direct));
+        }
+        QCOMPARE(db.account(a).result()["storageUsed"].toLongLong(),6);
+        auto rejected=make(a,"12345678901");
+        QVERIFY(!db.saveFile(rejected,true).result());
+        QVERIFY(db.fileById(first.fileId).result());
+        auto newer=make(a,"abcde");
+        QSignalSpy expired(&db,&qm::StorageManager::attachmentExpired);
+        QVERIFY(db.saveFile(newer,true).result());
+        QVERIFY(send(newer,direct));
+        QCOMPARE(expired.count(),4);
+        QVERIFY(!db.fileById(first.fileId).result() && !db.fileById(same.fileId).result());
+        QVERIFY(db.fileById(shared.fileId).result() && QFile::exists(shared.blobPath));
+        QCOMPARE(db.account(a).result()["storageUsed"].toLongLong(),5);
+        const auto messages=db.history(direct,0,50,a).result();
+        QCOMPARE(messages.size(),4);
+        int notices=0;
+        for (const auto &m:messages) if (m.fileId.isEmpty()) {
+            QVERIFY(!m.deleted && m.text.contains("UTC") && m.text.contains("Caption") && m.text.contains("storage limit"));
+            ++notices;
+        }
+        QCOMPARE(notices,2);
+        auto unique=make(a,"0000000000");
+        QVERIFY(db.saveFile(unique,true).result());
+        QVERIFY(!QFile::exists(newer.blobPath));
+        auto message=send(unique,direct);
+        QVERIFY(db.changeMessage(direct,message,a,qm::StorageManager::Delete).result());
+        const auto now=QDateTime::currentMSecsSinceEpoch();
+        const qint64 day=86400000;
+        db.storageReport(qm::StorageManager::Automatic,now+day-1000).waitForFinished();
+        QVERIFY(QFile::exists(unique.blobPath));
+        db.storageReport(qm::StorageManager::Automatic,now+day+1000).waitForFinished();
+        QVERIFY(!QFile::exists(unique.blobPath));
+        qm::MeetingRecord meeting;
+        meeting.code="STOR-TEST"; meeting.meetingId="retention"; meeting.title="Storage"; meeting.host=a;
+        meeting.conversationId=db.createMeetingConversation({a,b}).result();
+        QVERIFY(db.saveMeeting(meeting).result());
+        auto presentation=make(b,"meeting");
+        QVERIFY(db.saveFile(presentation,true).result());
+        QVERIFY(send(presentation,meeting.conversationId));
+        QVERIFY(send(shared,meeting.conversationId));
+        QVERIFY(db.closeMeeting(meeting.meetingId).result());
+        QVERIFY(!db.isMember(meeting.conversationId,a,true).result());
+        auto late=make(a,"late"); late.uploadRoom=meeting.conversationId;
+        QVERIFY(!db.saveFile(late,true).result());
+        const auto later=now+8*day;
+        rule["cleanupAuto"]=0;
+        QVERIFY(!db.account(0,rule,true).result().contains("error"));
+        db.storageReport(qm::StorageManager::Automatic,later).waitForFinished();
+        QVERIFY(QFile::exists(presentation.blobPath));
+        const auto preview=db.storageReport(qm::StorageManager::Preview,later).result();
+        QCOMPARE(preview["messages"].toInt(),2);
+        QVERIFY(QFile::exists(presentation.blobPath));
+        const auto done=db.storageReport(qm::StorageManager::Confirmed,later).result();
+        QVERIFY(done["cleaned"].toBool());
+        QCOMPARE(done["freed"].toLongLong(),preview["recoverable"].toLongLong());
+        QVERIFY(!QFile::exists(presentation.blobPath));
+        QVERIFY(db.canReadFile(shared.fileId,a).result() && QFile::exists(shared.blobPath));
+        QCOMPARE(db.storageReport(qm::StorageManager::Preview,later).result()["recoverable"].toLongLong(),0);
+        QCOMPARE(db.account(a).result()["storageUsed"].toLongLong(),0);
+        qm::proto::PersonalRequest clear;
+        clear.set_action(qm::proto::PersonalRequest::CLEAR);
+        clear.set_peer(b);
+        QVERIFY(db.personal(a,clear).result());
+        db.storageReport(qm::StorageManager::Confirmed,later).waitForFinished();
+        QVERIFY(db.canReadFile(shared.fileId,b).result() && QFile::exists(shared.blobPath));
+        clear.set_peer(a);
+        QVERIFY(db.personal(b,clear).result());
+        QVERIFY(QFile::exists(shared.blobPath));
+        db.storageReport(qm::StorageManager::Confirmed,later).waitForFinished();
+        QVERIFY(!QFile::exists(shared.blobPath));
     }
 
     void cancelledUploads() {
@@ -1007,7 +1634,7 @@ private Q_SLOTS:
         qm::StorageManager db(temp.filePath("users.sqlite"));
         QVERIFY(db.start().result());
         qm::SessionRegistry sessions;
-        qm::FileService files(&db, &sessions, temp.path());
+        qm::FileService files(&db, &sessions);
         qm::RequestContext ctx{};
         ctx.conn = 42;
         qm::UserRecord sender;
@@ -1023,12 +1650,14 @@ private Q_SLOTS:
         offer->set_sha256(std::string(64, 'a'));
         offer->set_size(1024);
         files.handle(ctx, message);
-        QDir staging(temp.filePath(".partial"));
+        QDir staging(temp.filePath("blobs/.partial"));
         QCOMPARE(staging.entryList(QDir::Files).size(), 1);
         qm::proto::Envelope cancel;
         cancel.mutable_file_done()->set_transfer_id("cancel-test");
         files.handle(ctx, cancel);
         QVERIFY(staging.entryList(QDir::Files).isEmpty());
+        QVERIFY(db.setAttachmentFolder(temp.path(),1024,true).result().isEmpty());
+        staging.setPath(temp.filePath("QtMeet-blobs/.partial"));
         files.handle(ctx, message);
         QCOMPARE(staging.entryList(QDir::Files).size(), 1);
         files.abortUploadsOf(ctx.conn);
@@ -1063,6 +1692,7 @@ private Q_SLOTS:
         qmlRegisterSingletonInstance("QtMeet.Server", 1, 0, "Admin", &admin);
         qmlRegisterSingletonInstance("QtMeet", 1, 0, "Shell", &shell);
         QQmlApplicationEngine engine;
+        engine.addImageProvider("emoji",new EmojiProvider);
         QSignalSpy warnings(&engine, &QQmlEngine::warnings);
         engine.load(QUrl("qrc:/qml/AdminMain.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1120,8 +1750,13 @@ private Q_SLOTS:
         req.set_action(qm::proto::SpaceRequest::CREATE);
         req.set_title("Team updates");
         req.set_channel(true);
+        QVERIFY(admin.savePermissions(user->id,QStringLiteral("Editor 🚀"),true,true));
+        auto roleData=server.storage()->account(user->id,{{"op","STATUS"}},false).result();
+        QCOMPARE(roleData["badges"].toMap()[QString::number(user->id)].toMap()["role"].toString(),QStringLiteral("Editor 🚀"));
+        QVERIFY(admin.savePermissions(user->id,QString(),true,true));
+        QVERIFY(server.storage()->userById(user->id).result()->roleName.isEmpty());
         QVERIFY(admin.savePermissions(user->id,"Team member",true,false));
-        QVERIFY(!server.storage()->setCreationRights(user->id,"  ",true,true).result());
+        QVERIFY(!server.storage()->setCreationRights(user->id,QString(41,'a'),true,true).result());
         QVERIFY(!server.storage()->setCreationRights(server.adminId(),"Member",false,false).result());
         QCOMPARE(server.storage()->userById(user->id).result()->roleName,"Team member");
         const auto permissions=server.storage()->account(user->id,{{"op","STATUS"}}).result()["permissions"].toMap();
@@ -1145,6 +1780,7 @@ private Q_SLOTS:
         QVERIFY(admin.spaces().first().toMap()["news"].toBool());
         QVERIFY(storage->isMember(news,user->id).result());
         QVERIFY(!storage->isMember(news,user->id,true).result());
+        window->setProperty("currentPage",9);
         auto *post=window->findChild<QObject *>("postNews");
         QVERIFY(post && QMetaObject::invokeMethod(post,"click"));
         auto *newsEditor=window->findChild<QObject *>("newsText");
@@ -1155,6 +1791,7 @@ private Q_SLOTS:
         auto *publish=window->findChild<QObject *>("publishNews");
         QVERIFY(publish && QMetaObject::invokeMethod(publish,"click"));
         QCOMPARE(storage->history(news,0,10).result().first().text,QString("Office opens at eight"));
+        QCOMPARE(storage->adminThread(server.adminId(),server.adminId(),0).result().size(),1);
         auto list=storage->spaces(user->id,{}).result();
         QCOMPARE(list.spaces(0).unread(),1u);
         QVERIFY(admin.moderate(user->id,6));
@@ -1236,7 +1873,9 @@ private Q_SLOTS:
         QVERIFY(permissionEditor);
         window->setProperty("currentPage",3);
         QTest::qWait(140);
-        QTest::mouseClick(window,Qt::RightButton,{},QPoint(383,248));
+        auto *userRows=window->findChild<QQuickItem *>("userRows");
+        QVERIFY(userRows);
+        QTest::mouseClick(window,Qt::RightButton,{},userRows->mapToScene(QPointF(180,30)).toPoint());
         QTest::qWait(175);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("user-menu.png");
         QTest::keyClick(window,Qt::Key_Escape);
@@ -1275,19 +1914,61 @@ private Q_SLOTS:
         QVERIFY(!messages.last().toMap()["mine"].toBool());
         QVERIFY(storage->adminThread(server.adminId(),bot,0).result().isEmpty());
         QCOMPARE(storage->adminThread(server.adminId(),user->id,messages.last().toMap()["id"].toULongLong()).result().size(),1);
+        const auto answer=messages.last().toMap()["id"].toULongLong();
+        QVERIFY(!server.sendDirect(user->id,"Invalid reply",answer+4000));
+        admin.directAction(user->id,answer,"react",QStringLiteral("👍"));
+        admin.directAction(user->id,answer,"pin");
+        const auto reacted=storage->adminThread(server.adminId(),user->id,0).result().last().toMap();
+        QCOMPARE(reacted["mineEmoji"].toString(),QStringLiteral("👍"));
+        QVERIFY(reacted["pinned"].toBool());
         window->setProperty("currentPage",9);
         auto *chat=window->findChild<QObject *>("adminChat");
         QVERIFY(chat);
         QVERIFY(QMetaObject::invokeMethod(chat,"selectPeer",Q_ARG(QVariant,QVariant(qint64(user->id)))));
         QTRY_COMPARE(window->findChild<QObject *>("adminMessages")->property("count").toInt(),2);
+        QVERIFY(QMetaObject::invokeMethod(chat,"beginReply",Q_ARG(QVariant,QVariant(reacted))));
+        auto *writer=window->findChild<QObject *>("directComposer");
+        QVERIFY(writer);
+        writer->setProperty("text","You’re welcome! :rocket:");
+        QVERIFY(QMetaObject::invokeMethod(chat,"submit"));
+        QTRY_COMPARE(window->findChild<QObject *>("adminMessages")->property("count").toInt(),3);
+        const auto finalPost=storage->adminThread(server.adminId(),user->id,0).result().last().toMap();
+        QCOMPARE(finalPost["reply"].toString(),reply.text);
+        QVERIFY(finalPost["text"].toString().endsWith(QStringLiteral("🚀")));
         QTest::qWait(160);
+        QImage sample(80,40,QImage::Format_RGB32);
+        sample.fill(Qt::blue);
+        const auto original=temp.filePath("sample.png");
+        QVERIFY(sample.save(original));
+        QSignalSpy uploaded(&admin,&qm::AdminController::attachmentFinished);
+        admin.sendAttachment(user->id,QUrl::fromLocalFile(original));
+        QTRY_COMPARE(uploaded.count(),1);
+        QVERIFY(uploaded.first().at(1).toBool());
+        const auto photo=storage->adminThread(server.adminId(),user->id,0).result().last().toMap();
+        QVERIFY(!photo["photo"].toUrl().isEmpty());
+        const auto copy=temp.filePath("download.png");
+        admin.saveAttachment(user->id,photo["id"].toULongLong(),QUrl::fromLocalFile(copy));
+        QTRY_VERIFY(QFileInfo::exists(copy));
+        QCOMPARE(QImage(copy),sample);
+        QTest::qWait(180);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("admin-chat.png");
         window->setProperty("currentPage",7);
-        auto *price=window->findChild<QObject *>("premiumPrice");
+        auto *price=window->findChild<QObject *>("premiumValue");
         QVERIFY(price);
         QTRY_COMPARE(price->property("text").toString(),"100");
         QTest::qWait(160);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("plans.png");
+        auto *compareButton=window->findChild<QObject *>("editPlans");
+        QVERIFY(compareButton && QMetaObject::invokeMethod(compareButton,"click"));
+        auto *comparison=window->findChild<QObject *>("planComparison");
+        QVERIFY(comparison);
+        QTRY_VERIFY(comparison->property("visible").toBool());
+        QTest::qWait(200);
+        if(qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("compare-plans.png");
+        auto *savePlans=window->findChild<QObject *>("savePlans");
+        QVERIFY(savePlans && savePlans->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(savePlans,"click"));
+        QTRY_VERIFY(!comparison->property("visible").toBool());
         QImage icon(64,64,QImage::Format_RGB32);
         icon.fill(QColor("#5799e8"));
         const auto art=temp.filePath("art.png");
@@ -1308,6 +1989,17 @@ private Q_SLOTS:
         QTRY_COMPARE(window->findChild<QObject *>("giftTiles")->property("count").toInt(),1);
         QTest::qWait(120);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("inventory.png");
+        auto *tilesView=window->findChild<QQuickItem *>("giftTiles");
+        QVERIFY(tilesView);
+        const auto card=tilesView->mapToScene({72,64}).toPoint();
+        QTest::mouseMove(window,card);
+        QTest::qWait(120);
+        if(qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("edit-gift-hover.png");
+        QTest::mouseClick(window,Qt::LeftButton,{},card);
+        auto *listing=window->findChild<QObject *>("giftListing");
+        QVERIFY(listing);
+        QTRY_VERIFY(listing->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(listing,"close"));
         auto *addGift=window->findChild<QObject *>("addGift");
         QVERIFY(addGift);
         QVERIFY(QMetaObject::invokeMethod(addGift,"click"));
@@ -1348,20 +2040,113 @@ private Q_SLOTS:
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("confirm-account.png");
         QVERIFY(QMetaObject::invokeMethod(change,"close"));
         QVERIFY(QMetaObject::invokeMethod(manage,"close"));
+        for (int i=0;i<4;++i) {
+            qm::UserRecord person;
+            person.username=QStringList{"river","alice","bob","lena"}.at(i);
+            person.displayName=QStringList{"River Chen","Alice Martin","Bob Ray","Lena Vega"}.at(i);
+            person.approved=i!=3;
+            person.salt=person.passwordHash="demo";
+            const auto created=storage->createUser(person).result();
+            QVERIFY(created);
+            if (i==0) QVERIFY(admin.savePermissions(created->id,"Moderator",true,false));
+            if (i==2) admin.moderate(created->id,6);
+        }
+        QTRY_COMPARE(userRows->property("count").toInt(),5);
+        window->resize(1500,760);
+        QTest::qWait(200);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("directory.png");
+        auto *roleHeading=window->findChild<QQuickItem *>("usersRoleHeader");
+        QVERIFY(roleHeading);
+        const auto aligned=[&] {
+            int seen=0;
+            QList<QQuickItem *> pending{userRows};
+            while (!pending.isEmpty()) {
+                auto *item=pending.takeLast();
+                if (item->objectName().startsWith("userRole-")) {
+                    ++seen;
+                    if (qAbs(item->mapToScene(QPointF()).x()-roleHeading->mapToScene(QPointF()).x())>1) return false;
+                }
+                pending.append(item->childItems());
+            }
+            return seen>=4;
+        };
+        QTRY_VERIFY(aligned());
+        window->resize(1120,740);
+        QTest::qWait(150);
+        QTRY_VERIFY(aligned());
+        window->resize(830,620);
+        QTest::qWait(150);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("directory-small.png");
+        auto *search=window->findChild<QObject *>("userSearch");
+        search->setProperty("text","@alice");
+        QTRY_COMPARE(userRows->property("count").toInt(),1);
+        search->setProperty("text","");
+        QTRY_COMPARE(userRows->property("count").toInt(),5);
+        window->resize(1120,740);
+        window->setProperty("currentPage",10);
+        auto *storagePage=window->findChild<QObject *>("storagePage");
+        QVERIFY(storagePage);
+        QTRY_VERIFY(storagePage->property("stats").value<QJSValue>().hasProperty("users") ||
+                    storagePage->property("stats").toMap().contains("users"));
+        admin.setAttachmentFolder(QUrl::fromLocalFile(temp.path()),5000000000LL,true);
+        auto *folders=window->findChild<QObject *>("attachmentFolders");
+        QTRY_VERIFY(folders && folders->property("count").toInt()==2);
+        QTest::qWait(150);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("storage-usage.png");
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("previewCleanup"),"click"));
+        auto *previewCleanup=window->findChild<QObject *>("cleanupDialog");
+        QTRY_VERIFY(previewCleanup && previewCleanup->property("visible").toBool());
+        QTest::qWait(150);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("storage-cleanup.png");
+        QVERIFY(QMetaObject::invokeMethod(previewCleanup,"close"));
+        window->setProperty("currentPage",4);
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openStoragePolicy"),"click"));
+        auto *policy=window->findChild<QObject *>("storageDialog");
+        QVERIFY(policy);
+        QTRY_COMPARE(window->findChild<QObject *>("storageFreeGB")->property("text").toString(),"3");
+        QTRY_COMPARE(window->findChild<QObject *>("storagePremiumGB")->property("text").toString(),"15");
+        QTest::qWait(150);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("storage-policy.png");
+        window->findChild<QObject *>("storageFreeGB")->setProperty("text","3.5");
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("saveStorage"),"click"));
+        QTRY_VERIFY(!policy->property("visible").toBool());
+        QCOMPARE(storage->account(0,{{"op","STATUS"}},true).result()["storageFree"].toLongLong(),3500000000LL);
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openNetworkUsage"),"click"));
+        QTRY_COMPARE(window->property("currentPage").toInt(),11);
+        auto *rulesPage=window->findChild<QObject *>("networkUsagePage");
+        QVERIFY(rulesPage);
+        QTRY_VERIFY(rulesPage->property("ready").toBool());
+        auto *adminTraffic=window->findChild<QQuickItem *>("count-admin");
+        QVERIFY(adminTraffic && !adminTraffic->isEnabled() && !adminTraffic->property("checked").toBool());
+        for (const auto &category:{"messages","images","calls"}) {
+            auto *switchItem=window->findChild<QQuickItem *>("count-"+QString::fromLatin1(category));
+            QVERIFY(switchItem && switchItem->isEnabled() && switchItem->property("checked").toBool());
+            QVERIFY(QMetaObject::invokeMethod(switchItem,"click"));
+        }
+        QTRY_COMPARE(rulesPage->property("edits").toInt(),3);
+        QTest::qWait(200);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("network-rules.png");
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("saveNetworkRules"),"click"));
+        QTRY_COMPARE(rulesPage->property("edits").toInt(),0);
         window->setProperty("currentPage",4);
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openAllowance"),"click"));
         auto *allowance=window->findChild<QObject *>("allowanceDialog");
         QVERIFY(allowance);
-        QTRY_COMPARE(window->findChild<QObject *>("cycleGB")->property("text").toString(),"5");
+        QTRY_COMPARE(window->findChild<QObject *>("cycleGB")->property("text").toString(),"10");
         QTest::qWait(120);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("allowance.png");
         window->findChild<QObject *>("cycleGB")->setProperty("text","5.25");
+        window->findChild<QObject *>("premiumPrice")->setProperty("text","160");
         window->findChild<QObject *>("resetPrice")->setProperty("text","35");
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("saveAllowance"),"click"));
         QTRY_VERIFY(!allowance->property("visible").toBool());
         const auto newPlan=storage->account(0,{{"op","STATUS"}},true).result();
         QCOMPARE(newPlan["monthlyBytes"].toLongLong(),5250000000LL);
         QCOMPARE(newPlan["resetPrice"].toInt(),35);
+        QCOMPARE(newPlan["price"].toInt(),160);
+        const auto counted=newPlan["countedTraffic"].toMap();
+        QVERIFY(!counted["images"].toBool() && !counted["messages"].toBool() && !counted["calls"].toBool());
+        QVERIFY(counted["videos"].toBool() && counted["meetings"].toBool());
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openPorts"),"click"));
         QTest::qWait(150);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("ports.png");
@@ -1378,6 +2163,11 @@ private Q_SLOTS:
         databaseEngine->setProperty("currentIndex",1);
         QTest::qWait(120);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("postgres.png");
+        window->resize(510,480);
+        QTest::qWait(130);
+        QVERIFY(databaseDialog->property("height").toDouble()<=480);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("postgres-small.png");
+        window->resize(1120,740);
         QVERIFY(QMetaObject::invokeMethod(databaseDialog,"close"));
         if (admin.multicastSupported()) {
             auto *groupSwitch = window->findChild<QObject *>("multicastVideo");
@@ -1513,6 +2303,52 @@ private Q_SLOTS:
         QCOMPARE(editor->property("selectedIndex").toInt(),1);
         QCOMPARE(editor->property("choices").toList().size(),2);
         QVERIFY(QMetaObject::invokeMethod(editor, "close"));
+        const auto movie=qEnvironmentVariable("QTMEET_TEST_VIDEO");
+        if (!movie.isEmpty()) {
+            QTRY_VERIFY(!editor->property("visible").toBool());
+            QVERIFY(QMetaObject::invokeMethod(editor,"openCreate",Q_ARG(QVariant,QVariant(true))));
+            type->setProperty("currentIndex",2);
+            url->setProperty("text",QUrl::fromLocalFile(movie).toString());
+            QVERIFY(QMetaObject::invokeMethod(editor,"analyze"));
+            QTRY_VERIFY(!editor->property("analyzing").toBool());
+            QVERIFY2(editor->property("ready").toBool(),qPrintable(editor->property("problem").toString()));
+            QCOMPARE(editor->property("rows").toList().size(),1);
+            const auto other=temp.filePath("playlist-copy.mp4");
+            QVERIFY(QFile::copy(movie,other));
+            editor->setProperty("playlist",QVariantList{QUrl::fromLocalFile(movie).toString(), QUrl::fromLocalFile(other).toString()});
+            editor->setProperty("shuffle",true);
+            QTest::qWait(160);
+            if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("loop-editor.png");
+            QVERIFY(QMetaObject::invokeMethod(editor->findChild<QObject *>("saveGroup"),"click"));
+            QTRY_VERIFY(!editor->property("visible").toBool());
+            QCOMPARE(admin.channels().size(),3);
+            QCOMPARE(admin.channels().last().toMap()["format"].toString(),"file");
+            const auto fileChannel=admin.channels().last().toMap();
+            QCOMPARE(fileChannel["playlist"].toList().size(),2);
+            QVERIFY(fileChannel["shuffle"].toBool());
+            const auto fileId=fileChannel["id"].toString();
+            if (!fileChannel["running"].toBool()) QVERIFY(admin.startChannel(fileId));
+            window->resize(1270,740);
+            auto *tiles=window->findChild<QQuickItem *>("adminChannelTiles");
+            QVERIFY(tiles);
+            QTRY_COMPARE(tiles->property("count").toInt(),3);
+            const auto hasPoster=[tiles,fileId] {
+                QList<QQuickItem *> pending{tiles};
+                while (!pending.isEmpty()) {
+                    auto *item=pending.takeLast();
+                    if (item->property("channelId").toString()==fileId && item->property("poster").toString().startsWith("data:image/jpeg;base64,")) return true;
+                    pending.append(item->childItems());
+                }
+                return false;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(hasPoster(),12000);
+            if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) {
+                QTest::qWait(180);
+                window->grabWindow().save("live-tiles.png");
+            }
+            QVERIFY(admin.stopChannel(fileId));
+            window->resize(960,620);
+        }
         window->setProperty("currentPage", 0);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) {
             QTest::qWait(150);

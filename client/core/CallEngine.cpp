@@ -6,6 +6,7 @@
 
 #include <QAudioDevice>
 #include <QMediaDevices>
+#include <QOperatingSystemVersion>
 #include <QtGlobal>
 #include <QVideoFrame>
 
@@ -78,12 +79,14 @@ CallEngine::CallEngine(NetworkClient *network, ResourceMonitor *monitor, const R
             else { it.value()=0; ++it; }
         }
     });
+    m_shareTick.setInterval(20);
+    m_shareTick.setTimerType(Qt::PreciseTimer);
+    connect(&m_shareTick,&QTimer::timeout,this,[this] {
+        if (m_shareMixer) sendAudio(m_shareMixer->take());
+    });
     m_mixTimer.setInterval(10);
     m_mixTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_mixTimer, &QTimer::timeout, this, &CallEngine::mixAndPlayAudio);
-    m_camera = MediaSource::defaultCamera();
-    m_microphone = MediaSource::defaultMicrophone();
-    m_screen = MediaSource::defaultScreen();
     m_profile = BandwidthProfile::fromTier(1);
 }
 
@@ -99,21 +102,23 @@ void CallEngine::setRtcConfig(const RtcConfig &config)
 
 bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
 {
-    // Keep screen-share preference across stopSession() (preview may already be running).
-    const bool wantScreenShare = !isActive() && m_screenSharing
-        && !m_screen.options.contains("video_size") && !(m_capture && m_capture->capturingWindow());
+    // Sharing is an explicit action for each session. Never carry a selected
+    // window or desktop into a later call.
     stopSession();
     m_sessionId = sessionId;
-    m_screenSharing = wantScreenShare;
     m_wantAudio = audio;
-    m_wantVideo = video || wantScreenShare;
+    m_wantVideo = video;
 
-    if (m_camera.location.isEmpty())
-        m_camera = MediaSource::defaultCamera();
-    if (m_microphone.location.isEmpty() && m_microphone.displayName.isEmpty())
-        m_microphone = MediaSource::defaultMicrophone();
-    if (m_screen.location.isEmpty())
-        m_screen = MediaSource::defaultScreen();
+    // Watching a server broadcast needs playback only. Device discovery
+    // can block a viewer's first frame on machines without capture hardware.
+    if (audio || m_wantVideo) {
+        if (m_camera.location.isEmpty())
+            m_camera = MediaSource::defaultCamera();
+        if (m_microphone.location.isEmpty() && m_microphone.displayName.isEmpty())
+            m_microphone = MediaSource::defaultMicrophone();
+        if (m_screen.location.isEmpty())
+            m_screen = MediaSource::defaultScreen();
+    }
 
     const int kbps = m_targetVideoBitrate > 0 ? m_targetVideoBitrate / 1000
                                              : m_config.videoBitrateMax / 1000;
@@ -129,7 +134,14 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
     }
     m_profile = targetProfile();
 
-    m_peer = std::make_unique<RtcPeer>(m_config, RtcPeer::Role::Client, sessionId, this);
+    auto route=m_config;
+    // A local-only SFU must be paired with a local ICE candidate. Do not
+    // advertise unrelated LAN/VPN interfaces for a loopback-only connection.
+    if (m_network && route.bindAddress.isEmpty()) {
+        const QHostAddress peer(m_network->peerAddress()), local(m_network->localAddress());
+        if (peer.isLoopback() && local.isLoopback()) route.bindAddress=local.toString();
+    }
+    m_peer = std::make_unique<RtcPeer>(route, RtcPeer::Role::Client, sessionId, this);
     connect(m_peer.get(), &RtcPeer::localSignal, this, &CallEngine::onLocalSignal);
     connect(m_peer.get(), &RtcPeer::rtpReceived, this, &CallEngine::onRemoteRtp);
     connect(m_peer.get(), &RtcPeer::stateChanged, this, [this](RtcPeer::State state) {
@@ -149,11 +161,11 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
                                         RtcPeer::Direction::SendRecv);
         if (m_wantVideo && !openVideoEncoder(m_profile))
             Q_EMIT errorOccurred(tr("H.264 encoding is unavailable. Only the local preview will show video."));
-        if (wantScreenShare)
-            m_cameraEnabled = true;
+        m_screenTrack = m_peer->addTrack(RtcPeer::TrackKind::Video, QStringLiteral("screen"), 0,
+                                         RtcPeer::Direction::SendRecv);
     }
 
-    const SourceSpec cam = activeVideoSpec();
+    const SourceSpec cam = m_camera;
     const SourceSpec mic = m_microphone;
     if (audio || m_wantVideo) {
         m_capture = std::make_unique<CaptureSource>(this);
@@ -165,7 +177,6 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
         connect(m_capture.get(), &CaptureSource::videoFrame, this, &CallEngine::onCapturedVideo);
         connect(m_capture.get(), &CaptureSource::audioFrame, this, &CallEngine::onCapturedAudio);
         connect(m_capture.get(), &CaptureSource::errorOccurred, this, &CallEngine::errorOccurred);
-        connect(m_capture.get(), &CaptureSource::videoFailed, this, &CallEngine::onVideoFailure);
 
         // Start the session even without local devices. No worker opens for
         // an empty or disabled source, but a later screen share can start one.
@@ -201,6 +212,7 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
 
 void CallEngine::stopSession()
 {
+    stopScreen(false);
     m_groupReceiver.reset();
     m_qualityTimer.stop();
     m_levelTimer.stop();
@@ -225,14 +237,12 @@ void CallEngine::stopSession()
     m_videoTrackForSsrc.clear();
     m_remoteSinks.clear();
     m_ssrcToUser.clear();
-    m_audioTrack = m_videoTrack = m_videoLowTrack = -1;
+    m_screenSsrcs.clear();
+    m_screenSinks.clear();
+    m_audioTrack = m_videoTrack = m_screenTrack = -1;
     m_wantAudio = m_wantVideo = false;
     m_sessionId.clear();
-    if (m_screen.options.contains("video_size")) m_screen = {};
-    if (m_screenSharing) {
-        m_screenSharing = false;
-        Q_EMIT screenSharingChanged(false);
-    }
+    m_screen = {};
 }
 
 bool CallEngine::isActive() const
@@ -276,8 +286,12 @@ void CallEngine::applySignal(const proto::RtcSignal &signal)
 void CallEngine::setRemoteTracks(UserId publisher, const QList<proto::TrackInfo> &tracks)
 {
     for (const proto::TrackInfo &track : tracks) {
-        if (track.ssrc() != 0)
-            m_ssrcToUser.insert(quint32(track.ssrc()), publisher);
+        if (!track.ssrc()) continue;
+        m_ssrcToUser.insert(track.ssrc(),publisher);
+        if (track.mid()=="screen") m_screenSsrcs.insert(track.ssrc());
+        else m_screenSsrcs.remove(track.ssrc());
+        for (auto *stream : std::as_const(m_remoteByTrack))
+            if (stream->ssrc==track.ssrc()) stream->user=publisher;
     }
 }
 
@@ -308,7 +322,7 @@ int CallEngine::cpuPercent() const
 
 int CallEngine::encodeUs() const
 {
-    return m_videoEncoder ? m_videoEncoder->averageUs() : 0;
+    return qMax(m_screenEncoder ? m_screenEncoder->averageUs() : 0, m_videoEncoder ? m_videoEncoder->averageUs() : 0);
 }
 
 int CallEngine::decodeUs() const
@@ -322,6 +336,7 @@ int CallEngine::decodeUs() const
 
 QString CallEngine::encoderName() const
 {
+    if (m_screenEncoder) return m_screenEncoder->encoderName();
     return m_videoEncoder ? m_videoEncoder->encoderName() : m_wantVideo ? tr("Unavailable") : QString{};
 }
 
@@ -357,22 +372,42 @@ void CallEngine::setAutomaticQuality(bool enabled)
     Q_EMIT qualityChanged();
 }
 
-void CallEngine::applyBandwidthProfile(const BandwidthProfile &profile)
+int CallEngine::cameraShareKbps() const
 {
-    if (profile.videoBitrate == m_profile.videoBitrate && profile.sameGeometry(m_profile))
-        return;
-    // Some FFmpeg encoders only read bit_rate on open. Swap a working encoder
-    // at a key frame even for changes inside one resolution tier.
-    if (m_wantVideo && !openVideoEncoder(profile)) {
-        Q_EMIT errorOccurred(tr("Could not change video quality. Keeping the previous settings."));
-        return;
+    // One congestion controller and one upload ceiling, even with two pictures.
+    return m_screenSharing && m_cameraEnabled ? qMin(550,m_bitrate.targetKbps()/4) : 0;
+}
+
+bool CallEngine::applyBandwidthProfile(const BandwidthProfile &profile, bool force)
+{
+    if (!force && profile.videoBitrate==m_profile.videoBitrate && profile.sameGeometry(m_profile))
+        return true;
+    auto camera=profile;
+    if (m_screenSharing) {
+        const int reserved=cameraShareKbps();
+        auto screen=profile;
+        screen.videoBitrate-=reserved*1000;
+        if (!m_screenEncoder || !m_screenEncoder->configure(screen)) {
+            Q_EMIT errorOccurred(tr("Cannot configure the presentation encoder."));
+            return false;
+        }
+        if (m_screenCapture && m_screenCapture->capturingWindow())
+            m_screenCapture->setWindowFrameRate(screen.fps);
+        if (reserved) {
+            camera=BandwidthProfile::fromVideoBitrateKbps(reserved);
+            camera.videoBitrate=reserved*1000;
+            camera.fps=qMin(reserved<150 ? 6 : 15,camera.fps);
+            camera.gopFrames=camera.fps*2;
+        }
     }
-    if (m_wantAudio && profile.audioBitrate != m_profile.audioBitrate)
+    if (m_wantVideo && (!m_screenSharing || m_cameraEnabled) && !openVideoEncoder(camera)) {
+        Q_EMIT errorOccurred(tr("Could not change camera quality. Keeping the previous settings."));
+        return false;
+    }
+    if (m_wantAudio && profile.audioBitrate!=m_profile.audioBitrate)
         openAudioEncoder(profile);
-    m_profile = profile;
-    if (m_capture && m_capture->capturingWindow())
-        m_capture->setWindowFrameRate(profile.fps);
-    qCInfo(lcRtc) << "Video target" << profile.videoBitrate << profile.width << profile.height << profile.fps;
+    m_profile=profile;
+    return true;
 }
 
 bool CallEngine::openVideoEncoder(const BandwidthProfile &profile)
@@ -383,7 +418,7 @@ bool CallEngine::openVideoEncoder(const BandwidthProfile &profile)
     if (!sender->configure(profile))
         return false;
     connect(sender.get(), &VideoSender::encoded, this, [this](const QByteArray &bytes, quint32 timestamp) {
-        if (m_peer && m_videoTrack >= 0 && (m_cameraEnabled || m_screenSharing))
+        if (m_peer && m_videoTrack >= 0 && m_cameraEnabled)
             if (!m_peer->sendFrame(m_videoTrack, bytes, timestamp) && m_videoEncoder)
                 m_videoEncoder->requestKeyFrame();
     });
@@ -403,19 +438,24 @@ bool CallEngine::openAudioEncoder(const BandwidthProfile &profile)
 void CallEngine::setMicEnabled(bool enabled)
 {
     m_micEnabled = enabled;
+    if (!enabled && m_shareMixer) m_shareMixer->clearMicrophone();
     if (m_capture)
         m_capture->setAudioEnabled(enabled);
 }
 
 void CallEngine::setCameraEnabled(bool enabled)
 {
-    if (m_cameraEnabled != enabled && m_videoEncoder && !m_screenSharing)
-        m_videoEncoder->discardPending();
-    m_cameraEnabled = enabled;
-    if (enabled && isActive() && !m_videoEncoder)
+    if (m_cameraEnabled==enabled) return;
+    if (m_videoEncoder) m_videoEncoder->discardPending();
+    m_cameraEnabled=enabled;
+    if (m_screenSharing) {
+        if (enabled) m_wantVideo=true;
+        applyBandwidthProfile(targetProfile(),true);
+    } else if (enabled && isActive() && !m_videoEncoder) {
         ensureVideoPipeline();
-    if (m_capture && !m_screenSharing)
-        m_capture->setVideoEnabled(enabled);
+    }
+    if (m_capture) m_capture->setVideoEnabled(enabled);
+    if (!enabled && m_localPreview) m_localPreview->setVideoFrame({});
 }
 
 void CallEngine::setSpeakerEnabled(bool enabled)
@@ -457,35 +497,20 @@ void CallEngine::setCamera(const SourceSpec &camera)
     if (camera.location.isEmpty() && camera.format.isEmpty())
         return;
     if (camera.kind == SourceKind::Screen) {
-        m_screen = camera;
-        if (!isActive()) {
-            if (m_screenSharing)
-                return;
-            m_screenSharing = true;
-            Q_EMIT screenSharingChanged(true);
-            return;
-        }
+        if (!isActive() || m_screenSharing) return;
+        m_screen=camera;
         setScreenSharing(true);
         return;
     }
-    if (m_videoEncoder)
-        m_videoEncoder->discardPending();
-    m_camera = camera;
-    if (m_screenSharing) {
-        if (!isActive()) {
-            m_screenSharing = false;
-            Q_EMIT screenSharingChanged(false);
-            return;
-        }
-        setScreenSharing(false); // restores m_camera via reopenVideo
-        return;
-    }
+    if (m_videoEncoder) m_videoEncoder->discardPending();
+    m_camera=camera;
     if (m_capture)
         m_capture->reopenVideo(m_camera);
 }
 
 void CallEngine::setMicrophone(const SourceSpec &microphone)
 {
+    if (m_shareMixer) m_shareMixer->clearMicrophone();
     m_microphone = microphone;
     if (m_capture)
         m_capture->reopenAudio(m_microphone);
@@ -521,13 +546,16 @@ void CallEngine::setSpeakerId(const QString &deviceId)
 
 BandwidthProfile CallEngine::targetProfile() const
 {
-    return BandwidthProfile::fromVideoBitrateKbps(m_bitrate.targetKbps(), m_screenSharing, m_screenMode);
+    const int total=m_bitrate.targetKbps();
+    auto profile=BandwidthProfile::fromVideoBitrateKbps(total-cameraShareKbps(),m_screenSharing,m_screenMode);
+    profile.videoBitrate=total*1000;
+    return profile;
 }
 
 void CallEngine::onVideoFailure(const QString &message)
 {
     if (!m_screenSharing) return;
-    const bool window = m_capture && m_capture->capturingWindow();
+    const bool window = m_screenCapture && m_screenCapture->capturingWindow();
     setScreenSharing(false);
     if (window) Q_EMIT errorOccurred(message);
 }
@@ -543,13 +571,12 @@ void CallEngine::setScreenMode(BandwidthProfile::ScreenMode mode)
 {
     if (m_screenMode == mode) return;
     m_screenMode = mode;
-    if (!m_screenSharing || !m_capture) return;
-    applyBandwidthProfile(targetProfile());
-    if (!m_capture->capturingWindow()) {
-        // FFmpeg reads framerate when opening the screen device.
+    if (!m_screenSharing || !m_screenCapture) return;
+    if (!applyBandwidthProfile(targetProfile())) return;
+    if (!m_screenCapture->capturingWindow()) {
         updateScreenRate();
-        if (!m_capture->reopenVideo(m_screen,true)) {
-            setScreenSharing(false);
+        if (!m_screenCapture->reopenVideo(m_screen,true)) {
+            stopScreen();
             Q_EMIT errorOccurred(tr("Failed to update desktop capture."));
         }
     }
@@ -558,126 +585,159 @@ void CallEngine::setScreenMode(BandwidthProfile::ScreenMode mode)
 
 void CallEngine::shareWindow(const QCapturableWindow &window)
 {
-    if (m_screenSharing || !isActive()) return;
-    if (!window.isValid() || !ensureVideoPipeline() || !m_capture ||
-            !m_capture->reopenWindow(window, m_profile.fps)) {
-        Q_EMIT errorOccurred(tr("This window is no longer available. Choose another window."));
+    if (!m_screenSharing && isActive() && (!window.isValid() || !startScreen(&window)))
+        Q_EMIT errorOccurred(tr("Cannot start window sharing. Check the source and video encoder."));
+}
+
+ShareAudioMixer::ShareAudioMixer()
+{
+    m_mic.resampler.configure(48000,1,AV_SAMPLE_FMT_S16);
+    m_system.resampler.configure(48000,1,AV_SAMPLE_FMT_S16);
+}
+
+void ShareAudioMixer::clearMicrophone()
+{
+    m_mic.buffer.clear();
+    m_mic.resampler.reset();
+}
+
+void ShareAudioMixer::append(bool system,const AVFrame *frame)
+{
+    auto &input=system ? m_system : m_mic;
+    QByteArray bytes;
+    if (!input.resampler.convert(frame,bytes)) return;
+    input.buffer.append(bytes);
+    // Bound input latency to 100 ms after stalls.
+    constexpr int limit=4800*2;
+    if (input.buffer.size()>limit) input.buffer.remove(0,input.buffer.size()-limit);
+}
+
+FrameRef ShareAudioMixer::take()
+{
+    if (m_mic.buffer.isEmpty() && m_system.buffer.isEmpty()) return {};
+    auto frame=makeFrame();
+    if (!frame) return {};
+    frame->format=AV_SAMPLE_FMT_S16;
+    frame->sample_rate=48000;
+    frame->nb_samples=960;
+    av_channel_layout_default(&frame->ch_layout,1);
+    if (av_frame_get_buffer(frame.get(),0)<0) return {};
+    auto *samples=reinterpret_cast<qint16 *>(frame->data[0]);
+    std::fill_n(samples,960,0);
+    for (auto *input : {&m_mic,&m_system}) {
+        const int count=qMin(960,int(input->buffer.size()/2));
+        const auto *src=reinterpret_cast<const qint16 *>(input->buffer.constData());
+        for (int i=0;i<count;++i)
+            samples[i]=qBound(-32768,int(samples[i])+int(src[i]),32767);
+        input->buffer.remove(0,count*2);
+    }
+    return frame;
+}
+
+bool CallEngine::excludesCallAudio()
+{
+#ifdef Q_OS_WIN
+    return QOperatingSystemVersion::current().microVersion()>=20348;
+#else
+    return false;
+#endif
+}
+
+void CallEngine::setShareAudio(bool enabled)
+{
+    if (enabled==shareAudio()) return;
+    if (!enabled) {
+        m_shareTick.stop();
+        m_shareCapture.reset();
+        m_shareMixer.reset();
+        Q_EMIT shareAudioChanged();
         return;
     }
-    if (m_videoEncoder) m_videoEncoder->discardPending();
-    if (m_localPreview) m_localPreview->setVideoFrame({});
-    m_screenSharing = true;
-    applyBandwidthProfile(targetProfile());
+#ifdef Q_OS_WIN
+    if (!m_screenSharing || !isActive() || !m_wantAudio || !m_audioEncoder || m_audioTrack<0) return;
+    SourceSpec output;
+    output.kind=SourceKind::Microphone;
+    output.format="wasapi";
+    output.location=excludesCallAudio() ? "other-apps" : "default";
+    m_shareCapture=std::make_unique<CaptureSource>(this);
+    m_shareCapture->setVideoEnabled(false);
+    m_shareCapture->open({},output);
+    m_shareMixer=std::make_unique<ShareAudioMixer>();
+    connect(m_shareCapture.get(),&CaptureSource::audioFrame,this,[this](const FrameRef &frame) {
+        if (m_shareMixer && frame) m_shareMixer->append(true,frame.get());
+    });
+    const QPointer<CaptureSource> source(m_shareCapture.get());
+    connect(source.data(),&CaptureSource::errorOccurred,this,[this,source](const QString &message) {
+        if (!source || source!=m_shareCapture.get()) return;
+        setShareAudio(false);
+        Q_EMIT errorOccurred(message);
+    },Qt::QueuedConnection);
+    m_shareCapture->start();
+    m_shareTick.start();
+    Q_EMIT shareAudioChanged();
+#endif
+}
+
+bool CallEngine::startScreen(const QCapturableWindow *window)
+{
+    if (!m_peer || m_screenTrack<0 || m_screenSharing) return false;
+    m_screenEncoder=std::make_unique<VideoSender>();
+    auto *encoder=m_screenEncoder.get();
+    connect(encoder,&VideoSender::encoded,encoder,[this,encoder](const QByteArray &data,quint32 ts) {
+        if (m_screenSharing && m_peer && !m_peer->sendFrame(m_screenTrack,data,ts))
+            encoder->requestKeyFrame();
+    });
+    m_screenSharing=true;
+    if (!applyBandwidthProfile(targetProfile(),true)) {
+        stopScreen();
+        return false;
+    }
+    m_screenCapture=std::make_unique<CaptureSource>(this);
+    auto *capture=m_screenCapture.get();
+    capture->setObjectName("screenCapture");
+    capture->setPreviewSink(m_screenPreview);
+    capture->setAudioEnabled(false);
+    capture->setVideoEnabled(false);
+    capture->start();
+    connect(capture,&CaptureSource::videoFrame,encoder,[encoder](const FrameRef &frame) {
+        if (frame) encoder->submit(frame,true);
+    });
+    connect(capture,&CaptureSource::errorOccurred,this,&CallEngine::errorOccurred);
+    const QPointer<CaptureSource> source(capture);
+    connect(capture,&CaptureSource::videoFailed,this,[this,source](const QString &message) {
+        if (source && source==m_screenCapture.get()) onVideoFailure(message);
+    },Qt::QueuedConnection);
+    if (!window) updateScreenRate();
+    if (!(window ? capture->reopenWindow(*window,m_profile.fps) : capture->reopenVideo(m_screen,true))) {
+        stopScreen();
+        return false;
+    }
     Q_EMIT screenSharingChanged(true);
+    Q_EMIT qualityChanged();
+    return true;
+}
+
+void CallEngine::stopScreen(bool restoreCamera)
+{
+    setShareAudio(false);
+    if (!m_screenSharing) return;
+    m_screenSharing=false;
+    m_screenCapture.reset();
+    m_screenEncoder.reset();
+    if (m_screenPreview) m_screenPreview->setVideoFrame({});
+    m_screen={};
+    if (restoreCamera && m_peer) applyBandwidthProfile(targetProfile(),true);
+    Q_EMIT screenSharingChanged(false);
     Q_EMIT qualityChanged();
 }
 
 void CallEngine::setScreenSharing(bool enabled)
 {
-    qCInfo(lcRtc) << "setScreenSharing request" << enabled << "current" << m_screenSharing
-                   << "active" << isActive() << "capture" << (m_capture != nullptr)
-                   << "previewSink" << (m_localPreview != nullptr)
-                   << "cameraEnabled" << m_cameraEnabled;
-
-    if (m_screenSharing == enabled)
-        return;
-    if (m_videoEncoder)
-        m_videoEncoder->discardPending();
-
-    // Outside an active call: still show local screen preview (e.g. while ringing).
-    if (!isActive()) {
-        if (enabled) {
-            if (m_screen.location.isEmpty())
-                m_screen = MediaSource::defaultScreen();
-            if (m_screen.location.isEmpty()) {
-                Q_EMIT errorOccurred(QStringLiteral("Screen capture is not available on this platform"));
-                return;
-            }
-            if (!m_capture) {
-                m_capture = std::make_unique<CaptureSource>(this);
-                connect(m_capture.get(), &CaptureSource::videoFrame, this, &CallEngine::onCapturedVideo);
-                connect(m_capture.get(), &CaptureSource::audioFrame, this, &CallEngine::onCapturedAudio);
-                connect(m_capture.get(), &CaptureSource::errorOccurred, this, &CallEngine::errorOccurred);
-                connect(m_capture.get(), &CaptureSource::videoFailed, this, &CallEngine::onVideoFailure);
-            }
-            if (m_localPreview)
-                m_capture->setPreviewSink(m_localPreview);
-            m_capture->open(m_screen, {});
-            m_capture->setAudioEnabled(false);
-            if (!m_capture->reopenVideo(m_screen, true)) {
-                qCWarning(lcRtc) << "preview reopenVideo(screen) failed";
-                Q_EMIT errorOccurred(QStringLiteral("Failed to open screen capture for preview"));
-                return;
-            }
-            if (!m_capture->isRunning())
-                m_capture->start();
-            m_screenSharing = true;
-            m_cameraEnabled = true;
-            qCInfo(lcRtc) << "Screen preview started (no active call yet)" << m_screen.format
-                           << m_screen.location << "preview" << (m_localPreview != nullptr);
-        } else {
-            m_screenSharing = false;
-            if (m_capture) {
-                m_capture->stop();
-                m_capture.reset();
-            }
-            qCInfo(lcRtc) << "Screen preview stopped (no active call)";
-        }
-        Q_EMIT screenSharingChanged(m_screenSharing);
-        return;
-    }
-
-    if (enabled) {
-        if (m_screen.location.isEmpty())
-            m_screen = MediaSource::defaultScreen();
-        if (m_screen.location.isEmpty()) {
-            Q_EMIT errorOccurred(QStringLiteral("Screen capture is not available on this platform"));
-            return;
-        }
-        if (!ensureVideoPipeline()) {
-            Q_EMIT errorOccurred(QStringLiteral("Cannot start video track for screen share"));
-            return;
-        }
-        if (m_capture) {
-            if (m_localPreview)
-                m_capture->setPreviewSink(m_localPreview);
-            updateScreenRate();
-            // Open screen directly (do not start the camera first on audio-only calls).
-            if (!m_capture->reopenVideo(m_screen, true)) {
-                qCWarning(lcRtc) << "reopenVideo(screen) failed" << m_screen.format
-                                 << m_screen.location;
-                Q_EMIT errorOccurred(QStringLiteral("Failed to open screen capture (gdigrab/desktop)"));
-                Q_EMIT screenSharingChanged(false);
-                return;
-            }
-        } else {
-            qCWarning(lcRtc) << "No CaptureSource after ensureVideoPipeline";
-            Q_EMIT errorOccurred(QStringLiteral("Capture pipeline missing"));
-            return;
-        }
-        m_screenSharing = true;
-        qCInfo(lcRtc) << "Screen sharing started" << m_screen.format << m_screen.location
-                       << "preview" << (m_localPreview != nullptr);
-    } else {
-        m_screenSharing = false;
-        m_screen = {};
-        if (m_localPreview) m_localPreview->setVideoFrame({});
-        if (m_capture) {
-            if (m_localPreview)
-                m_capture->setPreviewSink(m_localPreview);
-            if (m_cameraEnabled && !m_camera.location.isEmpty())
-                m_capture->reopenVideo(m_camera, true);
-            else {
-                m_capture->setVideoEnabled(false);
-                // Clear the desktop source even on machines with no camera.
-                // A later camera toggle must never resume sharing.
-                m_capture->reopenVideo(m_camera);
-            }
-        }
-        qCInfo(lcRtc) << "Screen sharing stopped";
-    }
-    applyBandwidthProfile(targetProfile());
-    Q_EMIT screenSharingChanged(m_screenSharing);
+    if (!enabled) { stopScreen(); return; }
+    if (m_screenSharing || !isActive()) return;
+    if (m_screen.location.isEmpty()) m_screen=MediaSource::defaultScreen();
+    if (m_screen.location.isEmpty() || !startScreen(nullptr))
+        Q_EMIT errorOccurred(tr("Cannot start screen sharing. Check the display and video encoder."));
 }
 
 bool CallEngine::isScreenSharing() const
@@ -717,9 +777,33 @@ void CallEngine::detachRemoteSink(UserId user)
     m_remoteSinks.remove(user);
 }
 
-SourceSpec CallEngine::activeVideoSpec() const
+void CallEngine::setScreenPreview(QVideoSink *sink)
 {
-    return m_screenSharing ? m_screen : m_camera;
+    m_screenPreview=sink;
+    if (m_screenCapture) m_screenCapture->setPreviewSink(sink);
+}
+
+void CallEngine::attachScreenSink(UserId user,QVideoSink *sink)
+{
+    if (sink) m_screenSinks.insert(user,sink);
+    else m_screenSinks.remove(user);
+}
+
+void CallEngine::forgetPublisher(UserId user)
+{
+    detachRemoteSink(user);
+    m_screenSinks.remove(user);
+    for (auto it=m_ssrcToUser.begin();it!=m_ssrcToUser.end();) {
+        if (it.value()!=user) { ++it; continue; }
+        m_screenSsrcs.remove(it.key());
+        m_videoTrackForSsrc.remove(it.key());
+        it=m_ssrcToUser.erase(it);
+    }
+    for (auto it=m_remoteByTrack.begin();it!=m_remoteByTrack.end();) {
+        if ((*it)->user!=user) { ++it; continue; }
+        delete *it;
+        it=m_remoteByTrack.erase(it);
+    }
 }
 
 void CallEngine::applySpeakerMute()
@@ -757,8 +841,7 @@ bool CallEngine::ensureVideoPipeline()
         connect(m_capture.get(), &CaptureSource::videoFrame, this, &CallEngine::onCapturedVideo);
         connect(m_capture.get(), &CaptureSource::audioFrame, this, &CallEngine::onCapturedAudio);
         connect(m_capture.get(), &CaptureSource::errorOccurred, this, &CallEngine::errorOccurred);
-        connect(m_capture.get(), &CaptureSource::videoFailed, this, &CallEngine::onVideoFailure);
-        m_capture->open(activeVideoSpec(), m_microphone);
+        m_capture->open(m_camera, m_microphone);
         m_capture->setVideoEnabled(true);
         m_capture->setAudioEnabled(m_wantAudio && m_micEnabled);
         m_capture->start();
@@ -799,9 +882,9 @@ void CallEngine::applyPcmGain(AVFrame *frame, qreal gain)
 
 void CallEngine::onCapturedVideo(const FrameRef &frame)
 {
-    if ((!m_cameraEnabled && !m_screenSharing) || !m_videoEncoder || !m_peer || m_videoTrack < 0 || !frame)
+    if (!m_cameraEnabled || !m_videoEncoder || !m_peer || m_videoTrack < 0 || !frame)
         return;
-    m_videoEncoder->submit(frame, m_screenSharing);
+    m_videoEncoder->submit(frame,false);
 }
 
 // Sample at most 48 points per decoded frame. The gate removes low ambient
@@ -838,6 +921,14 @@ void CallEngine::onCapturedAudio(const FrameRef &frame)
     applyPcmGain(frame.get(), m_micVolume);
 
     m_localPeak=qMax(m_localPeak,audioMeter(frame.get()));
+    if (m_shareMixer) m_shareMixer->append(false,frame.get());
+    else sendAudio(frame);
+}
+
+void CallEngine::sendAudio(const FrameRef &frame)
+{
+    if (!frame || !m_audioEncoder || !m_peer || m_audioTrack<0) return;
+    if (m_recorder) m_recorder->mix(0,frame.get());
     for (const auto &packet : m_audioEncoder->encodeAudio(frame.get())) {
         const QByteArray opus(reinterpret_cast<const char *>(packet->data), int(packet->size));
         m_peer->sendFrame(m_audioTrack, opus, m_audioTimestamp);
@@ -887,8 +978,9 @@ void CallEngine::onRemoteRtp(int trackId, const QByteArray &packet, qint64 arriv
             connect(stream->video.get(), &VideoReceiver::frameReady, this,
                     [this, stream](const QVideoFrame &frame) {
                 m_receivedSize = frame.size();
-                QVideoSink *sink = m_remoteSinks.value(stream->user);
-                if (!sink && !stream->user && m_remoteSinks.size() == 1)
+                const bool screen=m_screenSsrcs.contains(stream->ssrc);
+                QVideoSink *sink = screen ? m_screenSinks.value(stream->user) : m_remoteSinks.value(stream->user);
+                if (!sink && !stream->user && m_ssrcToUser.isEmpty() && m_remoteSinks.size()==1)
                     sink = m_remoteSinks.begin().value();
                 if (sink)
                     sink->setVideoFrame(frame);
@@ -913,6 +1005,8 @@ void CallEngine::onRemoteRtp(int trackId, const QByteArray &packet, qint64 arriv
         stream->depacketizer->push(ordered);
         RtpDepacketizer::Frame frame;
         while (stream->depacketizer->takeFrame(frame)) {
+            if (m_recorder && m_recorder->stream())
+                m_recorder->receive(!audio,frame.data,frame.timestamp,frame.keyFrame,m_receivedSize);
             if (stream->video) {
                 stream->video->submit(frame.data, frame.timestamp, frame.keyFrame);
                 continue;
@@ -925,6 +1019,7 @@ void CallEngine::onRemoteRtp(int trackId, const QByteArray &packet, qint64 arriv
                 continue;
             auto decoded = makeFrame();
             while (stream->decoder->receive(decoded.get()) == MediaResult::Ok) {
+                if (m_recorder && !m_recorder->stream()) m_recorder->mix(quint64(key)+1,decoded.get());
                 const int peak=audioMeter(decoded.get());
                 if (peak) m_levels[stream->user]=qMax(peak,m_levels.value(stream->user));
                 QByteArray samples;
@@ -957,10 +1052,23 @@ void CallEngine::updateQuality()
         return;
     const auto elapsed = qMax<qint64>(1, m_reportClock.restart());
     const bool highLoad = m_monitor && m_monitor->pressure() == ResourceMonitor::Pressure::High;
-    if (m_videoEncoder)
-        m_bitrate.setDeviceLimit(m_videoEncoder->updateLimit(highLoad));
-    for (auto *stream : std::as_const(m_remoteByTrack)) {
+    int limit=VideoBudget::Unlimited;
+    if (m_videoEncoder && m_cameraEnabled) limit=m_videoEncoder->updateLimit(highLoad);
+    if (m_screenEncoder) limit=qMin(limit,m_screenEncoder->updateLimit(highLoad));
+    m_bitrate.setDeviceLimit(limit);
+    for (auto it=m_remoteByTrack.begin(); it!=m_remoteByTrack.end();) {
+        auto *stream=it.value();
         const auto sample = stream->jitter->takeInterval();
+        // A presenter can stop sharing and stay in the call for hours. Release
+        // the decoder and its worker after a quiet interval without a screen
+        // tile. Retain the negotiated SSRC so a new share can start immediately.
+        if (stream->video && !sample.received && !sample.lost &&
+            m_screenSsrcs.contains(stream->ssrc) && !m_screenSinks.value(stream->user)) {
+            it=m_remoteByTrack.erase(it);
+            delete stream;
+            continue;
+        }
+        ++it;
         if (stream->video)
             stream->video->updateLimit(highLoad);
         if (!sample.received && !sample.lost)
@@ -986,11 +1094,13 @@ void CallEngine::updateQuality()
         onLocalSignal(signal);
     }
     m_reception.tick();
-    m_bitrate.tick(m_videoEncoder && (m_cameraEnabled || m_screenSharing));
+    m_bitrate.tick((m_videoEncoder && m_cameraEnabled) || m_screenSharing);
     if (m_bitrate.targetKbps() * 1000 != m_profile.videoBitrate)
         applyBandwidthProfile(targetProfile());
-    if (m_videoEncoder && m_bitrate.last().keyFrame)
-        m_videoEncoder->requestKeyFrame();
+    if (m_bitrate.last().keyFrame) {
+        if (m_videoEncoder && m_cameraEnabled) m_videoEncoder->requestKeyFrame();
+        if (m_screenEncoder) m_screenEncoder->requestKeyFrame();
+    }
     Q_EMIT qualityChanged();
 }
 

@@ -14,6 +14,7 @@ MenuItem {
     opacity: enabled ? 1 : 0.46
     hoverEnabled: true
     indicator: null
+    PressFeedback { ink:entry.destructive ? entry.theme.danger : entry.theme.accent; radius:8 }
     HoverHandler { enabled: entry.enabled; cursorShape: Qt.PointingHandCursor }
     background: Rectangle {
         color: entry.hot ? (entry.destructive ? entry.theme.dangerSoft : entry.theme.accentSoft) : "transparent"

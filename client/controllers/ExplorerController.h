@@ -45,9 +45,12 @@ public:
     Q_INVOKABLE void viewImage(const QUrl &url,const QString &name);
     Q_INVOKABLE void viewEntry(int row);
     Q_INVOKABLE void selectEntry(int row);
+    Q_INVOKABLE void startPlayback(QObject *player,const QUrl &url);
+    Q_INVOKABLE void stopPlayback(QObject *player);
     Q_INVOKABLE QVariantList bufferedRanges(QObject *player) const;
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void openPath(const QString &path);
+    Q_INVOKABLE QObject *openPdf(QObject *viewer, const QUrl &url);
     Q_INVOKABLE void openEntry(int row);           // folder: navigate, file: set mediaUrl
     Q_INVOKABLE void downloadEntry(int row);       // save hosted file to Downloads
     Q_INVOKABLE void goUp();

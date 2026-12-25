@@ -183,13 +183,19 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
     me->set_id(user->id);
     me->set_username(user->username.toStdString());
     me->set_display_name(user->displayName.toStdString());
-    me->set_presence(proto::PRESENCE_ONLINE);
+    me->set_presence(proto::PRESENCE_OFFLINE);
 
-    for (const auto &row : m_storage->recentChats(user->id).result()) {
+    const auto recent=m_storage->recentChats(user->id).result();
+    QList<UserId> ids;
+    for (const auto &row:recent) ids.append(row.peer);
+    const auto times=m_storage->lastActive(user->id,ids).result();
+    for (const auto &row : recent) {
         auto *chat = res->add_recent_chats();
         chat->mutable_peer()->set_id(row.peer);
         chat->mutable_peer()->set_display_name(row.name.toStdString());
-        chat->mutable_peer()->set_presence(m_sessions->isOnline(row.peer)
+        const auto stamp=times.value(row.peer,-1);
+        chat->mutable_peer()->set_last_active_ms(stamp);
+        chat->mutable_peer()->set_presence(stamp>=0 && m_sessions->chatActive(row.peer)
             ? proto::PRESENCE_ONLINE : proto::PRESENCE_OFFLINE);
         chat->set_unread(row.unread);
         auto *last = chat->mutable_last_message();
@@ -200,11 +206,7 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
     }
     m_sessions->sendToConn(context.conn, reply);
 
-    proto::Envelope evt = EnvelopeFactory::event();
-    auto *presence = evt.mutable_presence_evt();
-    presence->set_user_id(user->id);
-    presence->set_presence(proto::PRESENCE_ONLINE);
-    m_sessions->broadcastAll(evt);
+
 }
 
 void AuthService::onLogout(const RequestContext &context, const proto::Envelope &envelope)
@@ -217,11 +219,7 @@ void AuthService::onLogout(const RequestContext &context, const proto::Envelope 
         m_http->revokeUser(context.user);
     m_sessions->unbind(context.conn);
 
-    proto::Envelope evt = EnvelopeFactory::event();
-    auto *presence = evt.mutable_presence_evt();
-    presence->set_user_id(context.user);
-    presence->set_presence(proto::PRESENCE_OFFLINE);
-    m_sessions->broadcastAll(evt);
+
 }
 
 } // namespace qm

@@ -6,7 +6,9 @@ import "Emoji.js" as Emoji
 
 PanelSurface {
     id: box
-    required property TextArea editor
+    required property var editor
+    property bool allowPeople: true
+    property var catalog: []
     readonly property Theme theme: Theme {}
     property string token: ""
     property int begin: 0
@@ -14,7 +16,7 @@ PanelSurface {
     readonly property bool people: token.startsWith("@")
     objectName: "completions"
     visible: !!token && editor.activeFocus && options.count > 0
-    height: Math.min(5, options.count) * 42 + 12
+    height: (people ? Math.min(5, options.count) : 1) * 42 + 12
     radius: theme.radius
     color: theme.surface
     border.color: theme.border
@@ -23,6 +25,7 @@ PanelSurface {
         const prefix = editor.text.slice(0, editor.cursorPosition)
         const match = /(?:^|\s)([:@][^\s:@]{0,36})$/.exec(prefix)
         const next = match && !editor.inputMethodComposing && editor.activeFocus ? match[1] : ""
+        if (!allowPeople && next.startsWith("@")) { token=""; return }
         if (token === next) return
         ready = false
         token = next
@@ -47,6 +50,8 @@ PanelSurface {
         if (!visible || editor.inputMethodComposing) return false
         switch (event.key) {
         case Qt.Key_Escape: token = ""; break
+        case Qt.Key_Left: if (people) return false; options.decrementCurrentIndex(); break
+        case Qt.Key_Right: if (people) return false; options.incrementCurrentIndex(); break
         case Qt.Key_Up: options.decrementCurrentIndex(); break
         case Qt.Key_Down: options.incrementCurrentIndex(); break
         case Qt.Key_Tab: case Qt.Key_Return: case Qt.Key_Enter:
@@ -73,35 +78,63 @@ PanelSurface {
         clip: true
         keyNavigationWraps: true
         model: !box.token ? [] : box.people ? (box.ready ? Chat.mentions : [])
-             : Emoji.customEntries(Session.account.emoji,box.token.slice(1)).concat(Emoji.search(box.token.slice(1))).slice(0, 20)
+             : Emoji.customEntries(box.catalog,box.token.slice(1)).concat(Emoji.search(box.token.slice(1))).slice(0, 120)
         onCountChanged: if (count) currentIndex = 0
-        ScrollBar.vertical: ScrollBar {}
+        orientation: box.people ? ListView.Vertical : ListView.Horizontal
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: box.people ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+        WheelHandler {
+            enabled: !box.people
+            target: null
+            onWheel: event => {
+                const delta=event.pixelDelta.y || event.angleDelta.y*0.8
+                if (delta) {
+                    options.contentX=Math.max(0,Math.min(options.contentWidth-options.width,options.contentX-delta))
+                    event.accepted=true
+                }
+            }
+        }
         delegate: ItemDelegate {
             id: choice
             required property int index
             required property var modelData
-            width: options.width
+            width: box.people ? options.width : 43
             height: 42
             focusPolicy: Qt.NoFocus
-            text: box.people ? modelData.name + "   @" + modelData.username : modelData.replace(" ", "    ")
+            readonly property bool person: typeof modelData !== "string"
+            text: person ? modelData.name + "   @" + modelData.username : ""
+            Accessible.name: person ? text : modelData.slice(modelData.indexOf(" ")+1)
             background: Rectangle {
                 radius: box.theme.radiusSm
                 color: choice.ListView.isCurrentItem ? box.theme.accentSoft :
                        choice.hovered ? box.theme.surfaceHover : "transparent"
             }
             contentItem: Label {
-                leftPadding: box.people ? 4 : 34
-                Image {
-                    width: 23; height: 23
-                    anchors.verticalCenter: parent.verticalCenter
-                    source: box.people ? "" : Emoji.source(choice.modelData.split(" ")[0],Session.account.emoji)
+                leftPadding: choice.person ? 42 : 0
+                Avatar {
+                    objectName:"mentionAvatar"; userId:seed
+                    visible:choice.person
+                    anchors.left:parent.left; anchors.verticalCenter:parent.verticalCenter
+                    size:30
+                    name:choice.person ? choice.modelData.name : ""
+                    seed:choice.person ? Number(choice.modelData.id||0) : 0
                 }
-                text: box.people ? choice.text : choice.text.slice(choice.text.indexOf(" ")).trim()
+                Image {
+                    width: 26; height: 26
+                    anchors.centerIn: parent
+                    source: choice.person ? "" : Emoji.source(choice.modelData.split(" ")[0],box.catalog)
+                }
+                text: choice.text
                 textFormat: Text.PlainText
                 color: box.theme.text
                 font.pixelSize: 15
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
+            }
+            TapHandler {
+                enabled: !choice.person
+                acceptedButtons: Qt.RightButton
+                onTapped: Shell.copyText(Emoji.portable(choice.modelData.split(" ")[0]))
             }
             onClicked: box.accept(index)
         }

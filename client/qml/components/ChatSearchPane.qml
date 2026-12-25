@@ -166,7 +166,7 @@ ColumnLayout {
         }
         RowLayout {
             Layout.fillWidth: true
-            Avatar { name: pane.roomTitle; seed: Number(pane.room===Chat.activeConversationId ? Chat.activePeerId || pane.room : pane.room); size: 32 }
+            Avatar { name: pane.roomTitle; userId:pane.room===Chat.activeConversationId ? Chat.activePeerId : 0; seed: Number(pane.room===Chat.activeConversationId ? Chat.activePeerId || pane.room : pane.room); size: 32 }
             Label {
                 Layout.fillWidth: true
                 font.weight: Font.DemiBold
@@ -223,7 +223,7 @@ ColumnLayout {
             clip: true
             reuseItems: true
             model: pane.rows
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ChatScrollBar {}
             delegate: Column {
                 id: row
                 required property int index
@@ -261,6 +261,7 @@ ColumnLayout {
                         Avatar {
                             visible: !row.modelData.picture
                             name: row.title
+                            userId: Number(row.modelData.peer || 0)
                             seed: Number(row.modelData.peer || row.modelData.chat)
                             size: 38
                         }

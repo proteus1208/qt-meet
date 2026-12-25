@@ -8,8 +8,71 @@
 #include <QScopeGuard>
 #include <QThread>
 #include <cstring>
+#include <atomic>
+#include <QLibrary>
 
 namespace qm {
+// The bundled MinGW SDK has mmdeviceapi but no audioclientactivationparams.h.
+// Windows build 20348+ can exclude QtMeet and its children across outputs.
+// See Microsoft's ApplicationLoopback sample and AUDIOCLIENT_ACTIVATION_PARAMS.
+class LoopbackActivation final : public IActivateAudioInterfaceCompletionHandler, public IAgileObject
+{
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void **out) override {
+        if (!out) return E_POINTER;
+        *out=nullptr;
+        if (iid==__uuidof(IUnknown) || iid==__uuidof(IActivateAudioInterfaceCompletionHandler))
+            *out=static_cast<IActivateAudioInterfaceCompletionHandler *>(this);
+        else if (iid==__uuidof(IAgileObject)) *out=static_cast<IAgileObject *>(this);
+        else return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto count=--refs;
+        if (!count) delete this;
+        return count;
+    }
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation *operation) override {
+        Microsoft::WRL::ComPtr<IUnknown> out;
+        HRESULT result=E_FAIL;
+        if (SUCCEEDED(operation->GetActivateResult(&result,&out)) && SUCCEEDED(result) && out)
+            out.As(&client);
+        SetEvent(ready);
+        return S_OK;
+    }
+    HANDLE ready=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    Microsoft::WRL::ComPtr<IAudioClient> client;
+private:
+    ~LoopbackActivation() { if (ready) CloseHandle(ready); }
+    std::atomic<ULONG> refs{1};
+};
+
+template<class Stopping>
+bool activateOtherApps(Microsoft::WRL::ComPtr<IAudioClient> &result,Stopping stopped)
+{
+    using Microsoft::WRL::ComPtr;
+    static const auto activate=reinterpret_cast<decltype(&ActivateAudioInterfaceAsync)>(
+            QLibrary::resolve("Mmdevapi","ActivateAudioInterfaceAsync"));
+    if (!activate) return false;
+    ComPtr<LoopbackActivation> callback;
+    callback.Attach(new LoopbackActivation);
+    if (!callback->ready) return false;
+    struct { DWORD type, pid, mode; } params{1,GetCurrentProcessId(),1}; // PROCESS_LOOPBACK, EXCLUDE_TARGET_PROCESS_TREE
+    PROPVARIANT input{};
+    input.vt=VT_BLOB;
+    input.blob={sizeof(params),reinterpret_cast<BYTE *>(&params)};
+    ComPtr<IActivateAudioInterfaceAsyncOperation> task;
+    if (FAILED(activate(L"VAD\\Process_Loopback",__uuidof(IAudioClient),&input,callback.Get(),&task))) return false;
+    for (int i=0;i<150 && !stopped();++i) {
+        if (WaitForSingleObject(callback->ready,20)!=WAIT_OBJECT_0) continue;
+        result=callback->client;
+        return result.Get()!=nullptr;
+    }
+    return false;
+}
+
 template<class Stopping, class Deliver>
 QString captureEndpoint(const QString &endpoint, Stopping stopped, Deliver deliver)
 {
@@ -21,16 +84,26 @@ QString captureEndpoint(const QString &endpoint, Stopping stopped, Deliver deliv
     ComPtr<IMMDevice> device;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> reader;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))))
-        return QStringLiteral("Cannot access Windows audio endpoints.");
-    const HRESULT open = endpoint == "default"
-        ? devices->GetDefaultAudioEndpoint(eRender, eConsole, &device)
-        : devices->GetDevice(reinterpret_cast<LPCWSTR>(endpoint.utf16()), &device);
-    if (FAILED(open) || FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client)))
-        return QStringLiteral("The selected speaker output is unavailable.");
-    WAVEFORMATEX *fmt = nullptr;
-    if (FAILED(client->GetMixFormat(&fmt))) return QStringLiteral("Cannot read speaker format.");
-    const auto releaseFormat = qScopeGuard([&] { CoTaskMemFree(fmt); });
+    WAVEFORMATEX mix{WAVE_FORMAT_PCM,2,48000,192000,4,16,0};
+    WAVEFORMATEX *fmt=nullptr;
+    DWORD options=AUDCLNT_STREAMFLAGS_LOOPBACK;
+    if (endpoint=="other-apps") {
+        // Never silently broaden capture to include the call if activation fails.
+        if (!activateOtherApps(client,stopped))
+            return QStringLiteral("Cannot start app audio. Screen sharing continues without computer sound.");
+        fmt=&mix;
+        options|=AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+    } else {
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))))
+            return QStringLiteral("Cannot access Windows audio endpoints.");
+        const HRESULT open = endpoint == "default"
+            ? devices->GetDefaultAudioEndpoint(eRender, eConsole, &device)
+            : devices->GetDevice(reinterpret_cast<LPCWSTR>(endpoint.utf16()), &device);
+        if (FAILED(open) || FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client)))
+            return QStringLiteral("The selected speaker output is unavailable.");
+        if (FAILED(client->GetMixFormat(&fmt))) return QStringLiteral("Cannot read speaker format.");
+    }
+    const auto releaseFormat = qScopeGuard([&] { if (fmt!=&mix) CoTaskMemFree(fmt); });
     WORD tag = fmt->wFormatTag;
     if (tag == WAVE_FORMAT_EXTENSIBLE && fmt->cbSize >= 22)
         tag = WORD(reinterpret_cast<WAVEFORMATEXTENSIBLE *>(fmt)->SubFormat.Data1);
@@ -38,7 +111,7 @@ QString captureEndpoint(const QString &endpoint, Stopping stopped, Deliver deliv
     const bool pcm = tag == WAVE_FORMAT_PCM && (fmt->wBitsPerSample == 16 || fmt->wBitsPerSample == 24 || fmt->wBitsPerSample == 32);
     if ((!floating && !pcm) || !fmt->nChannels || fmt->nBlockAlign != fmt->nChannels * (fmt->wBitsPerSample / 8))
         return QStringLiteral("Unsupported speaker format. Choose another output.");
-    if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 1000000, 0, fmt, nullptr))
+    if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, options, 1000000, 0, fmt, nullptr))
         || FAILED(client->GetService(IID_PPV_ARGS(&reader))) || FAILED(client->Start()))
         return QStringLiteral("Cannot start system audio. Check the Windows playback device.");
     const auto stop = qScopeGuard([&] { client->Stop(); });

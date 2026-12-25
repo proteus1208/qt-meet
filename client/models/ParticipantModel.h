@@ -13,8 +13,12 @@ namespace qm {
 class ParticipantModel : public QAbstractListModel
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantList presenters READ presenters NOTIFY presentersChanged)
+    Q_SIGNAL void presentersChanged();
 
 public:
+    QVariantList presenters() const;
+    void setLocalPresentation(bool active);
     enum Role {
         UserIdRole = Qt::UserRole + 1,
         DisplayNameRole,

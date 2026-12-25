@@ -32,10 +32,16 @@ ComboBox {
     }
     background: Rectangle {
         radius: control.theme.radiusSm
-        color: control.hovered ? control.theme.surfaceHover : control.theme.surfaceAlt
+        color: control.theme.surfaceAlt
+        Rectangle {
+            anchors.fill: parent; anchors.margins: 2; radius: parent.radius-2
+            color: control.theme.surfaceHover
+            opacity: control.hovered ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 105 } }
+        }
         border.color: control.visualFocus || control.down ? control.theme.accent : control.theme.border
         border.width: control.visualFocus ? 2 : 1
-        Behavior on color { ColorAnimation { duration: 100 } }
+
     }
     delegate: ItemDelegate {
         id: option
@@ -72,8 +78,9 @@ ComboBox {
         }
         background: Rectangle {
             radius: 7
-            color: option.highlighted || option.hovered ? control.theme.accentSoft : "transparent"
-            Behavior on color { ColorAnimation { duration: 85 } }
+            color: control.theme.accentSoft
+            opacity: option.highlighted || option.hovered ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 85 } }
         }
     }
     popup: Popup {
@@ -107,7 +114,7 @@ ComboBox {
             currentIndex: control.highlightedIndex
             boundsBehavior: Flickable.StopAtBounds
             highlightMoveDuration: 80
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ChatScrollBar {}
         }
     }
 }

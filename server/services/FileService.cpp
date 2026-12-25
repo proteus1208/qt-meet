@@ -12,14 +12,16 @@
 #include "common/Logger.h"
 #include "net/SessionRegistry.h"
 #include "storage/StorageManager.h"
+#include "storage/Accounts.h"
 
 namespace qm {
 
-FileService::FileService(StorageManager *storage, SessionRegistry *sessions, const QString &blobDir)
+FileService::FileService(StorageManager *storage, SessionRegistry *sessions)
     : m_storage(storage)
     , m_sessions(sessions)
-    , m_blobDir(blobDir)
+    , m_blobDir(storage->defaultAttachmentRoot())
 {
+    if (m_blobDir.isEmpty()) return;
     QDir().mkpath(m_blobDir);
     QDir().mkpath(m_blobDir + QStringLiteral("/.partial"));
 }
@@ -90,8 +92,15 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
         return;
     }
 
+    const auto limit=m_storage->storageLimit(context.user).result();
+    if (limit<=0 || size>quint64(limit)) {
+        m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+            limit<=0 ? QObject::tr("Storage is currently unavailable.") :
+                       QObject::tr("This file exceeds your %1 GB storage limit. Choose a smaller file.").arg(limit/1e9,0,'g',9)));
+        return;
+    }
     const auto adminRoom=m_storage->adminDirect(context.user,offer.conversation_id(),offer.to_user_id()).result();
-    if (size>quint64(std::numeric_limits<qint64>::max()) || (!adminRoom && (!m_storage->meter(context.user,"files",1,size,true).result()
+    if (size>quint64(std::numeric_limits<qint64>::max()) || (!adminRoom && (!m_storage->meter(context.user,accounts::attachmentTraffic(mime),1,size,true).result()
         || (mime.startsWith("video/") && !m_storage->meter(context.user,"videos",1,size,true).result())
         || (mime.startsWith("image/") && !m_storage->meter(context.user,"images",1,size,true).result())))) {
         m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
@@ -99,7 +108,13 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
         return;
     }
     const QString fileId = Ids::uuid();
-    const QString finalPath = blobPathFor(sha);
+    const QString folder=m_storage->attachmentRoot(qint64(size),sha).result();
+    if (folder.isEmpty()) {
+        m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+            QObject::tr("No server attachment folder has enough space. Contact the administrator.")));
+        return;
+    }
+    const QString finalPath=folder+"/"+sha.left(2)+"/"+sha.mid(2);
     FileRecord record;
     record.fileId = fileId;
     record.name = name;
@@ -109,6 +124,7 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
     record.size = size;
     record.owner = context.user;
     record.adminRoom = adminRoom;
+    record.uploadRoom = offer.conversation_id();
 
     // Reuse verified content for this owner, keeping each attachment's name and id separate.
     if (auto existing = m_storage->fileBySha(sha).result();
@@ -134,7 +150,7 @@ void FileService::onOffer(const RequestContext &context, const proto::Envelope &
     upload->size = size;
     upload->received = 0;
     upload->expectedSha = sha;
-    upload->file = std::make_unique<QTemporaryFile>(m_blobDir + "/.partial/" + fileId + "-XXXXXX");
+    upload->file = std::make_unique<QTemporaryFile>(folder + "/.partial/" + fileId + "-XXXXXX");
     upload->hash = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
 
     if (!upload->file->open()) {

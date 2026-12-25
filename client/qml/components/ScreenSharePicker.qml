@@ -25,14 +25,20 @@ Popup {
     property int displayIndex: -1
     property int choice: -1
     property int mode: 0
+    property bool withSound: false
+    property int revision: 0
+    readonly property bool compact: height<510 && !live
+    readonly property var order: [1,0,2]
+    readonly property bool showing: visible && !live && !drawing
+    onKindChanged: { desktop.cancelPreviews(); grid.positionViewAtBeginning() }
     property var windows: []
     parent: Overlay.overlay
     anchors.centerIn: parent
     modal: true
     focus: true
-    width: Math.min(live ? 506 : 636, parent.width - 24)
-    height: Math.min(live ? 296 : 554, parent.height - 24)
-    padding: 20
+    width: Math.min(live ? 530 : 724, parent.width - 24)
+    height: Math.min(live ? 306 : 606, parent.height - 24)
+    padding: compact ? 12 : 19
     opacity: drawing ? 0 : 1
     closePolicy: drawing ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
     background: PanelSurface { color: picker.theme.surface; radius: picker.theme.radius; border.color: picker.theme.border }
@@ -40,6 +46,7 @@ Popup {
     Connections {
         target: picker.desktop
         function onLayoutChanged() {
+            picker.revision++
             picker.displayIndex = -1
             if (picker.kind === "all") picker.kind = "display"
         }
@@ -52,12 +59,17 @@ Popup {
     }
 
     function refresh() {
-        choice = -1
-        windows = sessionCall.listShareWindows()
-        windowList.positionViewAtBeginning()
+        desktop.cancelPreviews()
+        if (kind === "window") {
+            choice = -1
+            windows = sessionCall.listShareWindows()
+        }
+        revision++
+        grid.positionViewAtBeginning()
     }
     onAboutToShow: {
         mode = sessionCall.shareMode
+        withSound = live && sessionCall.shareAudio
         if (!live) {
             desktop.resetSelection()
             displayIndex = -1
@@ -66,17 +78,17 @@ Popup {
         }
     }
     onAboutToHide: {
-        if (preview.item) preview.item.stopPreview()
+        desktop.cancelPreviews()
         desktop.cancelSelection()
     }
     onClosed: { windows = []; choice = -1 }
     onLiveChanged: if (visible && !live) close()
 
     contentItem: ColumnLayout {
-        spacing: picker.theme.gap
+        spacing: picker.compact ? 6 : picker.theme.gap
         RowLayout {
             Layout.fillWidth: true
-            spacing: picker.theme.gap
+            spacing: picker.compact ? 6 : picker.theme.gap
             Glyph { name: "screen"; size: 23; color: picker.theme.accent }
             Label {
                 Layout.fillWidth: true
@@ -85,10 +97,10 @@ Popup {
                 font.weight: Font.DemiBold
             }
             ActionButton {
-                visible: !picker.live && picker.kind === "window"
+                visible: !picker.live
                 implicitHeight: 34
                 kind: "quiet"
-                hint: qsTr("Refresh windows")
+                hint: qsTr("Refresh previews")
                 glyph: "refresh"
                 onClicked: picker.refresh()
             }
@@ -125,186 +137,176 @@ Popup {
                 }
             }
         }
-        Rectangle {
-            visible: !picker.live && picker.kind === "window"
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: 56
-            color: picker.theme.bg
-            radius: picker.theme.radiusSm
-            border.color: picker.theme.border
-            ListView {
-                id: windowList
-                objectName: "shareWindows"
+            Layout.minimumHeight: 92
+            visible: !picker.live
+            GridView {
+                id: grid
+                readonly property bool apps: picker.kind === "window"
+                readonly property int columns: apps ? (width >= 600 ? 3 : 2) : Math.max(1,Math.min(2,count))
+                objectName: apps ? "shareWindows" : "displayList"
                 anchors.fill: parent
-                anchors.margins: 5
-                anchors.rightMargin: previewBox.visible ? previewBox.width + 10 : 5
-                spacing: 2
                 clip: true
-                model: picker.windows
-                ScrollBar.vertical: ScrollBar {}
-                delegate: ActionButton {
+                boundsBehavior: Flickable.StopAtBounds
+                visible: apps || picker.kind === "display"
+                cacheBuffer: 0
+                cellWidth: Math.floor((width-7)/columns)
+                cellHeight: apps ? Math.max(114,Math.floor(height/2)) : Math.max(112,Math.floor(height/Math.min(2,Math.max(1,Math.ceil(count/columns)))))
+                model: !visible || !picker.showing ? null : apps ? picker.windows : picker.desktop.displays
+                ScrollBar.vertical: ChatScrollBar {}
+                delegate: Item {
+                    id: entry
                     required property int index
-                    required property string modelData
-                    width: windowList.width - 10
-                    implicitHeight: 38
-                    alignLeft: true
-                    text: modelData
-                    hint: modelData
-                    glyph: picker.choice === index + 1 ? "check" : "panel"
-                    kind: picker.choice === index + 1 ? "selected" : "quiet"
-                    onClicked: picker.choice = index + 1
-                }
-            }
-            Rectangle {
-                id: previewBox
-                visible: preview.active
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.margins: 5
-                width: Math.round(parent.width * 0.41)
-                radius: 7
-                color: "#0a0c13"
-                Loader {
-                    id: preview
-                    active: picker.visible && !picker.live && picker.kind === "window" && picker.choice > 0
-                    anchors.fill: parent
-                    anchors.margins: 4
-                    sourceComponent: WindowSharePreview {
-                        targetWindow: picker.sessionCall.shareWindowAt(picker.choice)
+                    required property var modelData
+                    readonly property bool app: typeof modelData === "string"
+                    readonly property string title: app ? modelData : modelData.label + "   ·   " + modelData.rect.width + " × " + modelData.rect.height
+                    readonly property bool selected: app ? picker.choice === index+1 : picker.displayIndex === index
+                    width: grid.cellWidth
+                    height: grid.cellHeight
+                    Button {
+                        id: tile
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        objectName: (entry.app ? "shareApp-" : "shareMonitor-") + entry.index
+                        padding: 0
+                        Accessible.name: entry.title
+                        Accessible.checked: entry.selected
+                        onClicked: {
+                            if (entry.app) picker.choice = entry.index+1
+                            else picker.displayIndex = entry.index
+                        }
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        ToolTip.visible: hovered && label.truncated
+                        ToolTip.text: entry.title
+                        ToolTip.delay: 450
+                        background: Rectangle {
+                            radius: 11
+                            color: entry.selected ? picker.theme.accentSoft : tile.hovered ? picker.theme.surfaceHover : picker.theme.surfaceAlt
+                            border.width: entry.selected || tile.visualFocus ? 2 : 1
+                            border.color: entry.selected || tile.visualFocus ? picker.theme.accent : tile.hovered ? picker.theme.textDim : picker.theme.border
+                            Behavior on color { ColorAnimation { duration: 110 } }
+                        }
+                        contentItem: Item {
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 5
+                                anchors.bottomMargin: 32
+                                radius: 7
+                                color: "#10131a"
+                                Loader {
+                                    id: thumbnail
+                                    anchors.fill: parent
+                                    anchors.margins: 3
+                                    active: entry.visible && entry.y < grid.contentY+grid.height && entry.y+entry.height>grid.contentY && picker.showing
+                                    sourceComponent: WindowSharePreview {
+                                        objectName: (entry.app ? "appThumb-" : "displayThumb-") + entry.index
+                                        desktop: picker.desktop
+                                        targetWindow: picker.sessionCall.shareWindowAt(entry.app ? entry.index+1 : -1)
+                                        displayIndex: entry.app ? -2 : entry.index
+                                    }
+                                    Connections {
+                                        target: picker
+                                        function onRevisionChanged() { if (thumbnail.item) { thumbnail.item.requested=false; thumbnail.item.request() } }
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                anchors.left: parent.left; anchors.right: parent.right
+                                anchors.leftMargin: 10; anchors.rightMargin: 10
+                                anchors.bottom: parent.bottom; height: 32
+                                spacing: 7
+                                Glyph { name: entry.app ? "panel" : "screen"; size: 16; color: entry.selected ? picker.theme.accent : picker.theme.textMuted }
+                                Label {
+                                    id: label
+                                    text: entry.title
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                    color: entry.selected ? picker.theme.accent : picker.theme.text
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                                Glyph { visible: entry.selected; name: "check"; size: 16; color: picker.theme.accent }
+                            }
+                        }
                     }
                 }
+                Label {
+                    anchors.centerIn: parent
+                    width: parent.width - 16
+                    visible: !grid.count
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    color: picker.theme.textMuted
+                    text: grid.apps ? qsTr("No windows available. Open or restore a window and refresh.") : qsTr("No displays available")
+                }
             }
-            Label {
-                visible: !windowList.count
-                anchors.centerIn: parent
-                width: parent.width - 16
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                color: picker.theme.textMuted
-                text: qsTr("No windows available. Open or restore a window and refresh.")
-            }
-        }
-        Rectangle {
-            visible: !picker.live && picker.kind !== "window"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumHeight: 124
-            color: picker.theme.bg
-            radius: picker.theme.radiusSm
-            border.color: picker.theme.border
             RowLayout {
+                visible: picker.kind === "area" || picker.kind === "all"
                 anchors.fill: parent
-                anchors.margins: 12
                 spacing: 16
-                Item {
+                Rectangle {
                     id: diagram
                     Layout.fillHeight: true
                     Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    readonly property rect desktopBounds: picker.desktop.bounds
-                    readonly property real ratio: Math.max(0, Math.min((width-8)/Math.max(1,desktopBounds.width),
-                                                                     (height-8)/Math.max(1,desktopBounds.height)))
-                    function px(x) { return (width-desktopBounds.width*ratio)/2 + (x-desktopBounds.x)*ratio }
-                    function py(y) { return (height-desktopBounds.height*ratio)/2 + (y-desktopBounds.y)*ratio }
-                    Repeater {
-                        model: picker.desktop.displays
-                        delegate: Rectangle {
-                            required property var modelData
-                            required property int index
-                            readonly property bool chosen: picker.kind === "all" || (picker.kind === "display" && picker.displayIndex === index)
-                            x: diagram.px(modelData.rect.x)+2
-                            y: diagram.py(modelData.rect.y)+2
-                            width: Math.max(1,modelData.rect.width*diagram.ratio-4)
-                            height: Math.max(1,modelData.rect.height*diagram.ratio-4)
-                            radius: 6
-                            color: chosen ? picker.theme.accentSoft : picker.theme.surfaceAlt
-                            border.color: chosen ? picker.theme.accent : picker.theme.textDim
-                            border.width: 2
-                            Label {
-                                anchors.centerIn: parent
-                                text: parent.index + 1
-                                font.pixelSize: 22
-                                font.weight: Font.DemiBold
-                                color: parent.chosen ? picker.theme.accent : picker.theme.textMuted
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                enabled: picker.kind === "display"
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: picker.displayIndex = parent.index
-                            }
+                    color: "#10131a"
+                    radius: 10
+                    border.color: picker.theme.border
+                    readonly property rect bounds: picker.desktop.bounds
+                    readonly property real ratio: Math.max(0,Math.min((width-12)/Math.max(1,bounds.width),(height-12)/Math.max(1,bounds.height)))
+                    Loader {
+                        id: allThumb
+                        active: visible && picker.showing
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        sourceComponent: WindowSharePreview {
+                            objectName: "desktopThumb"
+                            desktop: picker.desktop
+                            displayIndex: -1
+                        }
+                        Connections {
+                            target: picker
+                            function onRevisionChanged() { if (allThumb.item) { allThumb.item.requested=false; allThumb.item.request() } }
                         }
                     }
                     Rectangle {
                         objectName: "areaMap"
                         visible: picker.kind === "area" && picker.hasArea
-                        x: diagram.px(picker.desktop.area.x)
-                        y: diagram.py(picker.desktop.area.y)
+                        x: (diagram.width-diagram.bounds.width*diagram.ratio)/2 + (picker.desktop.area.x-diagram.bounds.x)*diagram.ratio
+                        y: (diagram.height-diagram.bounds.height*diagram.ratio)/2 + (picker.desktop.area.y-diagram.bounds.y)*diagram.ratio
                         width: Math.max(3,picker.desktop.area.width*diagram.ratio)
                         height: Math.max(3,picker.desktop.area.height*diagram.ratio)
                         color: "#4028ddaa"
-                        border.color: picker.theme.success
+                        border.color: "#28ddaa"
                         border.width: 2
                         radius: 3
                     }
                 }
-                ListView {
-                    objectName: "displayList"
-                    visible: picker.kind === "display"
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1.15
-                    Layout.fillHeight: true
-                    model: picker.desktop.displays
-                    spacing: 5
-                    clip: true
-                    ScrollBar.vertical: ScrollBar {}
-                    delegate: ActionButton {
-                        required property int index
-                        required property var modelData
-                        objectName: "shareMonitor-" + index
-                        width: ListView.view.width - 8
-                        implicitHeight: 58
-                        alignLeft: true
-                        kind: picker.displayIndex === index ? "selected" : "secondary"
-                        glyph: picker.displayIndex === index ? "check" : "screen"
-                        text: modelData.label + "\n" + modelData.rect.width + " × " + modelData.rect.height
-                        hint: modelData.model || modelData.name
-                        onClicked: picker.displayIndex = index
-                    }
-                    Label {
-                        visible: !parent.count
-                        anchors.centerIn: parent
-                        text: qsTr("No displays available")
-                        color: picker.theme.textMuted
-                    }
-                }
                 ColumnLayout {
-                    visible: picker.kind === "area" || picker.kind === "all"
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1.15
-                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: picker.width*0.34
+                    Layout.maximumWidth: picker.width*0.34
                     spacing: 8
                     Label {
                         Layout.fillWidth: true
                         font.weight: Font.DemiBold
-                        color: picker.theme.text
-                        wrapMode: Text.Wrap
                         text: picker.kind === "area" ? (picker.hasArea
-                            ? qsTr("Area  ·  %1 × %2 px").arg(picker.desktop.area.width).arg(picker.desktop.area.height)
-                            : qsTr("Select a rectangle"))
-                            : qsTr("Entire desktop  ·  %1 × %2 px").arg(diagram.desktopBounds.width).arg(diagram.desktopBounds.height)
+                            ? qsTr("Area  ·  %1 × %2").arg(picker.desktop.area.width).arg(picker.desktop.area.height)
+                            : qsTr("Choose an area"))
+                            : qsTr("All displays  ·  %1 × %2").arg(diagram.bounds.width).arg(diagram.bounds.height)
+                        wrapMode: Text.Wrap
                     }
                     Label {
                         Layout.fillWidth: true
+                        visible: !picker.compact || picker.kind === "all"
                         wrapMode: Text.Wrap
                         font.pixelSize: 13
                         color: picker.theme.textMuted
                         text: picker.kind === "area"
-                            ? (picker.hasArea ? qsTr("The green outline stays visible while you share. You can click through it.")
-                                              : qsTr("Drag across the screen, then release to review. Press Esc to cancel."))
-                            : qsTr("Everything on all connected displays will be visible, including notifications.")
+                            ? (picker.hasArea ? qsTr("A green outline marks the area while sharing.")
+                                              : qsTr("Drag to select a rectangle. Press Esc to cancel."))
+                            : qsTr("Everything on all screens will be visible, including notifications.")
                     }
                     ActionButton {
                         objectName: "drawShareArea"
@@ -317,34 +319,106 @@ Popup {
                 }
             }
         }
-        Label { text: qsTr("Sharing priority"); font.weight: Font.DemiBold }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: picker.theme.border }
         RowLayout {
-            spacing: picker.theme.gapXs
             Layout.fillWidth: true
-            Repeater {
-                model: picker.modes
-                delegate: ActionButton {
-                    required property int index
-                    required property string modelData
-                    objectName: "shareMode-" + index
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    implicitHeight: 38
-                    text: modelData
-                    kind: picker.mode === index ? "selected" : "secondary"
-                    Accessible.checked: picker.mode === index
-                    onClicked: picker.mode = index
-                }
+            Label { text: qsTr("Sharing priority"); font.weight: Font.DemiBold; Layout.fillWidth: true }
+            Toggle {
+                id: sound
+                objectName: "shareSound"
+                enabled: Qt.platform.os === "windows" && !picker.sessionCall.outputAsInput
+                text: qsTr("Share computer sound")
+                checked: picker.withSound && enabled
+                onToggled: picker.withSound = checked
             }
         }
-        Label {
+        ColumnLayout {
             Layout.fillWidth: true
-            Layout.minimumHeight: 36
-            Layout.fillHeight: picker.live
-            wrapMode: Text.Wrap
-            color: picker.theme.textMuted
-            font.pixelSize: 13
-            text: picker.descriptions[picker.mode]
+            spacing: 2
+            Slider {
+                id: priority
+                objectName: "prioritySlider"
+                Layout.fillWidth: true
+                Layout.leftMargin: 34; Layout.rightMargin: 34
+                implicitHeight: 32
+                padding: 0
+                from: 0; to: 2; stepSize: 1; snapMode: Slider.SnapAlways
+                value: picker.order.indexOf(picker.mode)
+                onMoved: picker.mode = picker.order[Math.round(value)]
+                Accessible.name: qsTr("Sharing priority")
+                Accessible.description: picker.modes[picker.mode]
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                background: Rectangle {
+                    y: (priority.height-height)/2
+                    width: priority.width
+                    height: 20
+                    radius: 10
+                    color: picker.theme.dark ? "#394156" : "#d3daea"
+                    Rectangle {
+                        height: parent.height
+                        radius: height/2
+                        width: priority.handle.x+priority.handle.width/2+10
+                        color: "#2088ef"
+                    }
+                    Repeater {
+                        model: 3
+                        delegate: Rectangle {
+                            required property int index
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: 12+(priority.width-24)*index/2-width/2
+                            width: 5; height: 5; radius: 3
+                            color: index<priority.value ? "#a6d6ff" : picker.theme.textDim
+                        }
+                    }
+                }
+                handle: Rectangle {
+                    x: priority.visualPosition*(priority.width-width)
+                    y: (priority.height-height)/2
+                    implicitWidth: 24; implicitHeight: 24; radius: 12
+                    color: "white"
+                    border.width: priority.visualFocus ? 2 : 1
+                    border.color: priority.visualFocus ? "#198bff" : "#27000000"
+                    scale: priority.pressed ? 1.12 : 1
+                    Behavior on scale { NumberAnimation { duration: 100 } }
+                }
+            }
+            Item {
+                Layout.fillWidth: true
+                implicitHeight: 22
+                Repeater {
+                    model: picker.order
+                    delegate: Button {
+                        required property int index
+                        required property int modelData
+                        objectName: "shareMode-" + modelData
+                        x: 46+(parent.width-92)*index/2-width/2
+                        width: 92; height: 23; padding: 0
+                        text: picker.modes[modelData]
+                        onClicked: picker.mode=modelData
+                        background: Rectangle { radius: 7; color: parent.hovered || parent.visualFocus ? picker.theme.surfaceHover : "transparent" }
+                        contentItem: Label {
+                            text: parent.text
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            font.weight: Font.DemiBold; font.pixelSize: 13
+                            color: picker.mode===parent.modelData ? picker.theme.accent : picker.theme.textMuted
+                        }
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.topMargin: 3
+                wrapMode: Text.Wrap
+                color: picker.theme.textMuted
+                font.pixelSize: 12
+                horizontalAlignment: Text.AlignHCenter
+                text: !sound.enabled ? (picker.sessionCall.outputAsInput ? qsTr("Computer sound is selected as the microphone input.") : qsTr("Computer sound requires Windows."))
+                    : !picker.withSound ? picker.descriptions[picker.mode]
+                    : picker.sessionCall.excludesCallAudio ? qsTr("Sound from all other apps is shared, including notifications.")
+                    : qsTr("Everything on the default output is shared. Play the call on another device to avoid echo.")
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -356,6 +430,7 @@ Popup {
                 kind: "primary"
                 enabled: !picker.drawing && (picker.live || picker.valid)
                 onClicked: {
+                    const audio = picker.withSound && sound.enabled
                     const start = !picker.live
                     const source = picker.choice
                     const type = picker.kind
@@ -366,6 +441,7 @@ Popup {
                         if (type === "window") picker.sessionCall.startSharing(source)
                         else picker.sessionCall.startDesktopSharing(type,display)
                     }
+                    picker.sessionCall.shareAudio = audio
                 }
             }
         }

@@ -1,5 +1,6 @@
 #include "Accounts.h"
 #include "ChatSearch.h"
+#include "ChatSpaces.h"
 #include <QUuid>
 #include <QSet>
 #include "common/Logger.h"
@@ -108,12 +109,45 @@ qint64 cycleStart(QSqlDatabase db,qint64 uid,qint64 now)
     return start;
 }
 
-int category(const QString &kind)
+// The original four bits exempt whole groups. Extra bits exempt individual
+// services. A database with only the old bits keeps exactly the same policy.
+struct TrafficRule { const char *key; int group; int bit; };
+constexpr TrafficRule rules[]={
+    {"messages",1,16}, {"images",1,32}, {"videos",1,64}, {"files",1,128},
+    {"folderVideo",2,256}, {"downloads",2,512}, {"channels",4,4},
+    {"calls",8,1024}, {"meetings",8,2048}
+};
+
+Map countedTraffic(int mask)
 {
-    if (kind=="downloads") return 2;
-    if (kind=="channels") return 4;
-    if (kind=="calls" || kind=="meetings") return 8;
-    return 1;
+    Map counted;
+    for (const auto &rule:rules) counted[rule.key]=!(mask & (rule.group | rule.bit));
+    return counted;
+}
+
+int trafficMask(const Map &counted)
+{
+    if (counted.size()!=qsizetype(std::size(rules))) throw failure;
+    int mask=0;
+    for (const auto &rule:rules) {
+        const auto value=counted.value(rule.key);
+        if (value.typeId()!=QMetaType::Bool) throw failure;
+        if (!value.toBool()) mask |= rule.bit;
+    }
+    // Retain the compact group representation for older client summaries.
+    for (int group:{1,2,8}) {
+        int bits=0;
+        for (const auto &rule:rules) if (rule.group==group) bits |= rule.bit;
+        if ((mask & bits)==bits) mask=(mask & ~bits) | group;
+    }
+    return mask;
+}
+
+bool exempt(int mask,const QString &category)
+{
+    for (const auto &rule:rules)
+        if (category==QLatin1String(rule.key)) return mask & (rule.group | rule.bit);
+    return false;
 }
 
 // Images and videos are subsets of uploads. Count each transferred byte once.
@@ -155,12 +189,34 @@ Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
         out["receipts"]=receipts(db,uid);
         out["history"]=rows(db,"SELECT delta,reason,stamp FROM credit_log WHERE uid=? ORDER BY id DESC LIMIT 30",{uid});
     }
-    const auto plan=rows(db,"SELECT price,monthly_bytes,shared_mode,reset_price,free_mask FROM plan_price WHERE id=1").first().toMap();
+    const auto plan=rows(db,"SELECT price,monthly_bytes,shared_mode,reset_price,free_mask,storage_free,storage_premium,meeting_days,grace_hours,cleanup_auto,pins_free,pins_premium,net_premium,badge_free,badge_premium,frame_premium FROM plan_price WHERE id=1").first().toMap();
     out["resetPrice"]=plan["reset_price"];
-    out["freeMask"]=plan["free_mask"];
+    const int mask=plan["free_mask"].toInt();
+    out["freeMask"]=mask & 15;
+    out["countedTraffic"]=countedTraffic(mask);
     out["adminId"]=value(db,"SELECT id FROM users WHERE service='news'");
     out["price"]=plan["price"];
     out["monthlyBytes"]=plan["monthly_bytes"];
+    out["premiumBytes"]=plan["net_premium"];
+    out["freePins"]=plan["pins_free"];
+    out["premiumPins"]=plan["pins_premium"];
+    out["freeBadge"]=plan["badge_free"].toBool();
+    out["premiumBadge"]=plan["badge_premium"].toBool();
+    out["premiumFrame"]=plan["frame_premium"].toBool();
+    const bool premium=out.value("premium").toBool();
+    out["pinLimit"]=plan[premium?"pins_premium":"pins_free"];
+    out["networkLimit"]=plan[premium?"net_premium":"monthly_bytes"];
+    out["allowBadge"]=plan[premium?"badge_premium":"badge_free"].toBool();
+    out["storageFree"]=plan["storage_free"];
+    out["storagePremium"]=plan["storage_premium"];
+    out["meetingDays"]=plan["meeting_days"];
+    out["graceHours"]=plan["grace_hours"];
+    out["cleanupAuto"]=plan["cleanup_auto"].toBool();
+    if (uid) {
+        out["storageLimit"]=plan[out["premium"].toBool() ? "storage_premium" : "storage_free"];
+        out["storageUsed"]=value(db,"SELECT coalesce(sum(bytes),0) FROM (SELECT max(size) AS bytes FROM files "
+                                    "WHERE owner=? AND complete=1 GROUP BY sha256) usage_rows",{uid}).toLongLong();
+    }
     out["sharedMode"]=plan["shared_mode"].toBool();
     const auto start=uid ? cycleStart(db,uid,now) : now;
     const auto key=QString::number(start);
@@ -170,13 +226,32 @@ Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
     out["limits"]=rows(db,"SELECT l.kind,l.unit,l.cap,coalesce(m.actions,0) AS actions,coalesce(m.volume,0) AS volume FROM free_limits l "
         "LEFT JOIN monthly_usage m ON m.kind=l.kind AND m.uid=? AND m.period=? ORDER BY l.kind",{uid,key});
     Map badges;
-    for (const auto &entry:rows(db,"SELECT uid,tag,CASE WHEN until_ms>? THEN badge ELSE '' END AS badge FROM wallets WHERE tag<>'' OR until_ms>?",{now,now})) {
-        const auto b=entry.toMap();
-        badges.insert(b["uid"].toString(),b);
+    Map avatars;
+    for (const auto &entry:rows(db,"SELECT id,avatar_rev FROM users WHERE service='' AND avatar<>'' AND approved=1")) {
+        const auto row=entry.toMap();
+        avatars.insert(row["id"].toString(),row["avatar_rev"]);
     }
+    out["avatars"]=avatars;
+    for (const auto &entry:rows(db,"SELECT uid,tag,badge,until_ms FROM wallets WHERE tag<>'' OR badge<>'' OR until_ms>?",{now})) {
+        auto b=entry.toMap();
+        const bool active=b.take("until_ms").toLongLong()>now;
+        b["premium"]=active;
+        b["frame"]=active && plan["frame_premium"].toBool();
+        if (!plan[active?"badge_premium":"badge_free"].toBool()) b.remove("badge");
+        if (active || !b["badge"].toString().isEmpty() || !b["tag"].toString().isEmpty()) badges.insert(b["uid"].toString(),b);
+    }
+    for (const auto &entry:rows(db,"SELECT id,role_name FROM users WHERE role_name<>'' AND approved=1 AND service=''")) {
+        const auto row=entry.toMap();
+        const auto key=row["id"].toString();
+        auto b=badges[key].toMap();
+        b["role"]=row["role_name"];
+        badges[key]=b;
+    }
+    if (out["adminId"].toLongLong()>0)
+        badges[out["adminId"].toString()]=Map{{"role",QStringLiteral("Admin")}};
     out["badges"]=badges;
     out["emoji"]=rows(db,"SELECT pattern,glyph,picture FROM custom_emoji ORDER BY pattern");
-    out["items"]=rows(db,"SELECT c.id,c.title,c.asset,c.media,c.supply,coalesce(i.owned,0) AS owned,coalesce(i.listed,0) AS listed,coalesce(i.price,0) AS price "
+    out["items"]=rows(db,"SELECT c.id,c.title,c.asset,c.media,c.supply,c.original_price,coalesce(i.owned,0) AS owned,coalesce(i.listed,0) AS listed,coalesce(i.price,0) AS price "
         "FROM collectibles c LEFT JOIN inventory i ON i.item=c.id AND i.seller=? ORDER BY c.id DESC",{uid});
     out["offers"]=rows(db,"SELECT i.item,i.seller,i.listed,i.price,coalesce(u.display_name,'QtMeet') AS name FROM inventory i "
         "LEFT JOIN users u ON u.id=i.seller WHERE i.listed>0 ORDER BY i.price,i.seller");
@@ -184,31 +259,52 @@ Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
 }
 } // namespace
 
-bool meter(QSqlDatabase db,UserId user,const QString &kind,qint64 count,qint64 bytes,bool checkOnly)
+QString attachmentTraffic(const QString &mime,bool download)
+{
+    if (mime.startsWith("image/",Qt::CaseInsensitive)) return download ? "image_download" : "image_upload";
+    if (mime.startsWith("video/",Qt::CaseInsensitive)) return download ? "video_download" : "video_upload";
+    return download ? "chat_downloads" : "files";
+}
+
+bool meter(QSqlDatabase db,UserId user,const QString &traffic,qint64 count,qint64 bytes,bool checkOnly)
 {
     if (!user || count<0 || bytes<0) return false;
+    // A preview uses the channel budget, but unlike an RTP batch it has
+    // not been sent yet. Never charge for a denied thumbnail request.
+    const bool preview=traffic=="channel_preview";
+    // Classify exemptions separately from the existing accounting buckets.
+    // Image/video bytes are included once in the upload or download total.
+    QString kind=traffic,category=traffic;
+    if (preview) kind=category="channels";
+    else if (traffic=="folderVideo") kind="downloads";
+    else if (traffic=="chat_downloads") category="files";
+    else if (traffic=="image_upload" || traffic=="video_upload" ||
+             traffic=="image_download" || traffic=="video_download") {
+        kind=traffic.endsWith("_upload") ? "files" : "chat_downloads";
+        category=traffic.startsWith("image_") ? "images" : "videos";
+    }
     const qint64 uid=user;
     try {
         const auto service=value(db,"SELECT service FROM users WHERE id=?",{uid}).toString();
         if (!service.isEmpty()) return service=="news" || service=="bot";
         const auto key=QString::number(cycleStart(db,uid,QDateTime::currentMSecsSinceEpoch()));
-        auto q=run(db,"SELECT l.unit,l.cap,coalesce(m.actions,0),coalesce(m.volume,0),coalesce(w.until_ms,0),p.free_mask,p.monthly_bytes,p.shared_mode FROM free_limits l JOIN plan_price p ON p.id=1 "
+        auto q=run(db,"SELECT l.unit,l.cap,coalesce(m.actions,0),coalesce(m.volume,0),coalesce(w.until_ms,0),p.free_mask,p.monthly_bytes,p.shared_mode,p.net_premium FROM free_limits l JOIN plan_price p ON p.id=1 "
             "JOIN users u ON u.id=? LEFT JOIN wallets w ON w.uid=u.id LEFT JOIN monthly_usage m ON m.uid=u.id AND m.period=? AND m.kind=l.kind WHERE l.kind=?",
             {uid,key,kind});
         if (!q.next()) return false;
-        if (q.value(5).toInt() & category(kind)) return true;
-        const bool combined=q.value(7).toBool();
+        if (exempt(q.value(5).toInt(),category)) return true;
+        const bool combined=q.value(7).toBool() || q.value(4).toLongLong()>QDateTime::currentMSecsSinceEpoch();
         const bool free=q.value(4).toLongLong()<=QDateTime::currentMSecsSinceEpoch();
         const bool volume=combined || q.value(0).toBool();
-        const qint64 cap=q.value(combined?6:1).toLongLong();
+        const qint64 cap=q.value(!free ? 8 : combined?6:1).toLongLong();
         qint64 used=q.value(volume?3:2).toLongLong();
         q.finish();
         const bool charge=!combined || (kind!="images" && kind!="videos");
-        if (combined && charge && free && cap>=0) used=networkUsage(db,uid,key);
-        const bool exceeded=charge && free && cap>=0 && (volume || count) &&
+        if (combined && charge && cap>=0) used=networkUsage(db,uid,key);
+        const bool exceeded=charge && cap>=0 && (volume || count) &&
             (used>=cap || (volume?bytes:count)>cap-used);
         // Live RTP is counted in short batches. Record the final batch even on cutoff.
-        const bool live=kind=="calls" || kind=="meetings" || kind=="channels";
+        const bool live=kind=="calls" || kind=="meetings" || traffic=="channels";
         if (exceeded && (checkOnly || count || !volume || !live)) return false;
         if (!checkOnly && (count || bytes))
             run(db,"INSERT INTO monthly_usage(uid,period,kind,actions,volume) VALUES(?,?,?,?,?) ON CONFLICT(uid,period,kind) "
@@ -225,6 +321,14 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
         const qint64 uid=user, now=QDateTime::currentMSecsSinceEpoch();
         const auto op=r.value("op","STATUS").toString();
         if (!uid && !admin) throw failure;
+        // A status request with a peer returns only that public portrait. Never
+        // include every user's image in each wallet and metering refresh.
+        if (!admin && op=="STATUS" && r.value("recipient").toLongLong()>0) {
+            result.state["picture"]=value(db,"SELECT coalesce((SELECT avatar FROM users WHERE id=? AND service='' AND approved=1),'')",
+                                           {r.value("recipient").toLongLong()});
+            if (!db.commit()) throw failure;
+            return result;
+        }
         if (uid) ensureWallet(db,uid);
         const auto price=value(db,"SELECT price FROM plan_price WHERE id=1").toLongLong();
         auto changeCredits=[&](qint64 id,qint64 delta,const QString &reason) {
@@ -233,10 +337,10 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 throw QString("Insufficient credits or balance limit reached.");
             run(db,"INSERT INTO credit_log(uid,delta,reason,stamp) VALUES(?,?,?,?)",{id,delta,reason,now});
         };
-        auto notify=[&](qint64 target,const QString &message) {
-            auto q=run(db,"INSERT INTO messages(conversation_id,from_user,text,timestamp_ms,recipient) "
-                "SELECT s.conversation_id,u.id,?,?,? FROM chat_spaces s JOIN users u ON s.owner_id=u.id WHERE u.service='news' "
-                "RETURNING id,conversation_id,from_user",{message,now,target});
+        auto notify=[&](qint64 target,const QString &message,const QString &kind=QStringLiteral("")) {
+            auto q=run(db,"INSERT INTO messages(conversation_id,from_user,text,timestamp_ms,recipient,transfer_kind) "
+                "SELECT s.conversation_id,u.id,?,?,?,? FROM chat_spaces s JOIN users u ON s.owner_id=u.id WHERE u.service='news' "
+                "RETURNING id,conversation_id,from_user",{message,now,target,kind});
             if (!q.next()) throw QString("Admin news is unavailable.");
             proto::ChatEvt evt;
             evt.set_message_id(q.value(0).toULongLong());
@@ -246,15 +350,55 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
             evt.set_space_title("Admin news");
             evt.set_timestamp_ms(now);
             evt.set_text(message.toStdString());
+            evt.set_transfer_kind(kind.toStdString());
             result.notices.append({UserId(target),evt});
         };
         auto extend=[&](qint64 target,qint64 expiry,qint64 renewal) {
-            run(db,"UPDATE wallets SET until_ms=?,renewal=? WHERE uid=?",{expiry,renewal,target});
+            run(db,"UPDATE wallets SET until_ms=?,renewal=?,reminded_until=0 WHERE uid=?",{expiry,renewal,target});
+            if (!expiry) {
+                const int cap=value(db,"SELECT pins_free FROM plan_price WHERE id=1").toInt();
+                if (cap>=0) {
+                    const auto excess=rows(db,
+                        "SELECT id,conversation_id FROM (SELECT m.id,m.conversation_id,"
+                        "row_number() OVER(PARTITION BY m.conversation_id ORDER BY m.pin_rank,m.id DESC) AS pos "
+                        "FROM messages m LEFT JOIN cleared_chats c ON c.user_id=m.pinned_by AND c.conversation_id=m.conversation_id "
+                        "WHERE m.pinned_by=? AND m.pinned=1 AND m.deleted=0 AND m.id>coalesce(c.through_id,0)) ranked WHERE pos>?",
+                        {target,cap});
+                    for (const auto &entry:excess) {
+                        const auto row=entry.toMap();
+                        run(db,"UPDATE messages SET pinned=0,pinned_by=0,pin_rank=-1 WHERE id=?",{row["id"]});
+                        result.removedPins.append({row["conversation_id"].toULongLong(),row["id"].toULongLong()});
+                    }
+                }
+            }
             notify(target,expiry ? QString("Premium active until %1 UTC.").arg(QDateTime::fromMSecsSinceEpoch(expiry,QTimeZone::UTC).toString("dd MMM yyyy, HH:mm"))
                                  : QString("Your Premium membership ended. Free plan limits now apply."));
             result.broadcast=true;
         };
-        if (admin && op=="BULK") {
+        // A Wallet refresh can race the 30-second timer. Settle before returning
+        // the plan so the client never trims paid pins during a successful renewal.
+        if ((admin && op=="TICK") || (op=="STATUS" && uid)) {
+            QString due="SELECT uid,until_ms,renewal,credits FROM wallets WHERE until_ms>0 AND until_ms<=?";
+            List args{now};
+            if (op=="STATUS") { due+=" AND uid=?"; args.append(uid); }
+            for (const auto &entry:rows(db,due,args)) {
+                const auto wallet=entry.toMap();
+                const auto target=wallet["uid"].toLongLong();
+                if (run(db,"UPDATE wallets SET until_ms=0 WHERE uid=? AND until_ms=?",
+                        {target,wallet["until_ms"]}).numRowsAffected()!=1) continue;
+                const auto agreed=wallet["renewal"].toLongLong();
+                if (agreed>=price && wallet["credits"].toLongLong()>=price) {
+                    changeCredits(target,-price,"Premium renewal");
+                    extend(target,now+month,agreed);
+                } else {
+                    extend(target,0,0);
+                    if (agreed) notify(target,agreed<price ? "Renewal stopped because the price increased." : "Renewal stopped because your balance was too low.");
+                }
+            }
+        }
+        if (op=="STATUS") {
+            // Return the caller's own snapshot below.
+        } else if (admin && op=="BULK") {
             const auto action=r["action"].toString();
             QSet<qint64> selected;
             List changed;
@@ -311,23 +455,73 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
             result.state={{"changed",changed},{"owners",owners}};
             result.broadcast=action=="DELETE" || action=="SKIP";
         } else if (op=="TICK" && admin) {
-            for (const auto &entry:rows(db,"SELECT uid,renewal,credits FROM wallets WHERE until_ms>0 AND until_ms<=?",{now})) {
-                const auto wallet=entry.toMap();
-                const auto target=wallet["uid"].toLongLong();
-                const auto agreed=wallet["renewal"].toLongLong();
-                if (agreed>=price && wallet["credits"].toLongLong()>=price) {
-                    changeCredits(target,-price,"Premium renewal");
-                    extend(target,now+month,agreed);
-                } else {
-                    extend(target,0,0);
-                    if (agreed) notify(target,agreed<price ? "Renewal stopped because the price increased." : "Renewal stopped because your balance was too low.");
+            // Claim each paid-through date once, in the transaction that writes the DM.
+            for (const auto &entry:rows(db,"SELECT uid,until_ms,renewal,credits FROM wallets WHERE until_ms>? AND until_ms<=? "
+                                          "AND reminded_until<>until_ms",{now,now+86400000LL})) {
+                const auto w=entry.toMap();
+                const auto target=w["uid"].toLongLong();
+                if (run(db,"UPDATE wallets SET reminded_until=until_ms WHERE uid=? AND until_ms=? AND reminded_until<>until_ms",
+                        {target,w["until_ms"]}).numRowsAffected()!=1) continue;
+                const auto agreed=w["renewal"].toLongLong();
+                const auto deadline=QDateTime::fromMSecsSinceEpoch(w["until_ms"].toLongLong(),QTimeZone::UTC).toString("dd MMM yyyy, HH:mm");
+                QString text=QString("Your Premium period ends on %1 UTC. ").arg(deadline);
+                if (!agreed) text+="Auto-renewal is off. You can extend Premium in Wallet.";
+                else if (price>agreed) text+=QString("The new price is %1 credits. Review it in Wallet to continue.").arg(price);
+                else {
+                    text+=QString("Auto-renewal costs %1 credits for 30 days. ").arg(price);
+                    if (w["credits"].toLongLong()<price) text+="Your balance is too low to renew. ";
+                    text+="Manage renewal in Wallet.";
                 }
+                const auto sender=value(db,"SELECT id FROM users WHERE service='news'").toLongLong();
+                if (!sender) throw failure;
+                const auto key=QString("%1:%2").arg(qMin(target,sender)).arg(qMax(target,sender));
+                const auto room=value(db,"INSERT INTO conversations(kind,direct_key,created_ms) VALUES(?,?,?) "
+                    "ON CONFLICT(direct_key) DO UPDATE SET direct_key=excluded.direct_key RETURNING id",
+                    {int(ConversationRecord::Kind::Direct),key,now});
+                for (auto userId:{sender,target})
+                    run(db,"INSERT INTO conversation_members(conversation_id,user_id) VALUES(?,?) ON CONFLICT DO NOTHING",{room,userId});
+                auto id=value(db,"INSERT INTO messages(conversation_id,from_user,text,timestamp_ms) VALUES(?,?,?,?) RETURNING id",
+                              {room,sender,text,now});
+                proto::ChatEvt msg;
+                msg.set_message_id(id.toULongLong());
+                msg.set_conversation_id(room.toULongLong());
+                msg.set_from_user_id(sender);
+                msg.set_from_display_name("Admin");
+                msg.set_timestamp_ms(now);
+                msg.set_text(text.toStdString());
+                result.notices.append({UserId(target),msg});
             }
-        } else if (op=="STATUS") {
-            // Read the caller's own state. Only the local console may select a target.
+        } else if (admin && op=="PLANS") {
+            constexpr qint64 maxBytes=9000000000000000LL;
+            run(db,"UPDATE plan_price SET price=?,reset_price=?,monthly_bytes=?,net_premium=?,storage_free=?,storage_premium=?,"
+                   "pins_free=?,pins_premium=?,badge_free=?,badge_premium=?,frame_premium=?,shared_mode=1 WHERE id=1",
+                {number(r,"price",1,maxPrice),number(r,"resetPrice",1,maxPrice),
+                 number(r,"bytes",-1,maxBytes),number(r,"premiumBytes",-1,maxBytes),
+                 number(r,"storageFree",1,maxBytes),number(r,"storagePremium",1,maxBytes),
+                 number(r,"freePins",-1,1000000),number(r,"premiumPins",-1,1000000),
+                 number(r,"freeBadge",0,1),number(r,"premiumBadge",0,1),number(r,"premiumFrame",0,1)});
+            result.broadcast=true;
+        } else if (!admin && op=="AVATAR") {
+            const auto picture=profilePicture(r.value("photo").toByteArray().toStdString());
+            if (picture.isNull()) throw QString("Choose a valid profile image.");
+            run(db,"UPDATE users SET avatar=?,avatar_rev=avatar_rev+1 WHERE id=? AND service=''",{picture,uid});
+            result.broadcast=true;
         } else if (admin && op=="ALLOWANCE") {
-            run(db,"UPDATE plan_price SET monthly_bytes=?,shared_mode=1,reset_price=?,free_mask=? WHERE id=1",
-                {number(r,"bytes",-1,9000000000000000LL),number(r,"resetPrice",1,maxPrice),number(r,"freeMask",0,15)});
+            if (r.contains("price"))
+                run(db,"UPDATE plan_price SET price=? WHERE id=1",{number(r,"price",1,maxPrice)});
+            run(db,"UPDATE plan_price SET monthly_bytes=?,shared_mode=1,reset_price=? WHERE id=1",
+                {number(r,"bytes",-1,9000000000000000LL),number(r,"resetPrice",1,maxPrice)});
+            if (r.contains("freeMask"))
+                run(db,"UPDATE plan_price SET free_mask=? WHERE id=1",{number(r,"freeMask",0,15)});
+            result.broadcast=true;
+        } else if (admin && op=="TRAFFIC") {
+            run(db,"UPDATE plan_price SET free_mask=? WHERE id=1",
+                {trafficMask(r.value("countedTraffic").toMap())});
+            result.broadcast=true;
+        } else if (admin && op=="STORAGE") {
+            run(db,"UPDATE plan_price SET storage_free=?,storage_premium=?,meeting_days=?,grace_hours=?,cleanup_auto=? WHERE id=1",
+                {number(r,"storageFree",1,9000000000000000LL),number(r,"storagePremium",1,9000000000000000LL),
+                 number(r,"meetingDays",1,36500),number(r,"graceHours",1,87600),number(r,"cleanupAuto",0,1)});
             result.broadcast=true;
         } else if (admin && op=="PLAN") {
             const auto newPrice=number(r,"price",1,maxPrice);
@@ -344,8 +538,8 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
             const auto supply=number(r,"quantity",1,1000000);
             const auto cost=number(r,"price",1,maxPrice);
             if (title.isEmpty() || title.size()>80 || r.value("asset").toString().isEmpty()) throw QString("Enter a title and select media.");
-            const auto item=value(db,"INSERT INTO collectibles(title,asset,media,supply) VALUES(?,?,?,?) RETURNING id",
-                {title,r.value("asset"),r.value("media"),supply});
+            const auto item=value(db,"INSERT INTO collectibles(title,asset,media,supply,original_price) VALUES(?,?,?,?,?) RETURNING id",
+                {title,r.value("asset"),r.value("media"),supply,cost});
             run(db,"INSERT INTO inventory(item,seller,owned,listed,price) VALUES(?,0,?,?,?)",{item,supply,supply,cost});
             result.broadcast=true;
         } else if (admin && (op=="EMOJI" || op=="REMOVE_EMOJI")) {
@@ -372,7 +566,7 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
         else if (admin && op=="CREDIT") {
             const auto amount=number(r,"amount",1,maxPrice);
             changeCredits(uid,amount,"Administrator credit");
-            notify(uid,QString("Your account received %1 credits.").arg(amount));
+            notify(uid,QString("Your account received %1 credits.").arg(amount),"credit");
         } else if (admin && op=="TAG") {
             const auto tag=r.value("tag").toString().simplified();
             if (tag.size()>24) throw QString("Tags may have up to 24 characters.");
@@ -388,8 +582,8 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 const auto request=r.value("key").toString();
                 if (request.isEmpty() || request.size()>64 || run(db,"INSERT INTO purchase_keys(uid,request_id) VALUES(?,?) "
                     "ON CONFLICT DO NOTHING",{uid,request}).numRowsAffected()!=1) throw QString("Reset already processed.");
-                if (!networkUsage(db,uid,key) || value(db,"SELECT until_ms FROM wallets WHERE uid=?",{uid}).toLongLong()>now
-                    || value(db,"SELECT monthly_bytes FROM plan_price WHERE id=1").toLongLong()<=0)
+                if (!networkUsage(db,uid,key) || value(db,"SELECT CASE WHEN w.until_ms>? THEN p.net_premium ELSE p.monthly_bytes END "
+                    "FROM plan_price p JOIN wallets w ON w.uid=? WHERE p.id=1",{now,uid}).toLongLong()<=0)
                     throw QString("A reset is not needed for this account.");
                 changeCredits(uid,-expected,"Network allowance reset");
             }
@@ -404,9 +598,13 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
         } else if (!admin && op=="BADGE") {
             const auto glyph=r.value("badge").toString().trimmed();
             if (!glyph.isEmpty() && !supportedEmoji(glyph)) throw QString("Choose one emoji.");
-            if (!run(db,"UPDATE wallets SET badge=? WHERE uid=? AND until_ms>?",{glyph.isEmpty()?QStringLiteral(""):glyph,uid,now}).numRowsAffected())
-                throw QString("Premium is required for a name emoji.");
+            if (!run(db,"UPDATE wallets SET badge=? WHERE uid=? AND (SELECT CASE WHEN wallets.until_ms>? THEN badge_premium ELSE badge_free END FROM plan_price WHERE id=1)=1",{glyph.isEmpty()?QStringLiteral(""):glyph,uid,now}).numRowsAffected())
+                throw QString("Your plan does not include a name emoji.");
             result.broadcast=true;
+        } else if (!admin && op=="END_PREMIUM") {
+            if (value(db,"SELECT until_ms FROM wallets WHERE uid=?",{uid}).toLongLong()<=now)
+                throw QString("An active membership is required.");
+            extend(uid,0,0);
         } else if (!admin && op=="RENEWAL") {
             const auto enabled=r.value("enabled").toBool();
             if (enabled && r.value("price").toLongLong()!=price) throw QString("Price changed. Review the new price first.");
@@ -447,8 +645,9 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                         {target,uid,item,qty,now});
                     description=QString("%1 × %2").arg(qty).arg(value(db,"SELECT title FROM collectibles WHERE id=?",{item}).toString());
                 }
-                notify(target,QString("%1 sent you %2. Open Wallet for details.").arg(sender,description));
-                notify(uid,QString("You sent %1 to %2.").arg(description,recipient));
+                const auto kind=op=="GIFT" ? QStringLiteral("gift") : QStringLiteral("credit");
+                notify(target,QString("%1 sent you %2.").arg(sender,description),kind);
+                notify(uid,QString("You sent %1 to %2.").arg(description,recipient),kind);
             }
         } else if (!admin && (op=="BUY" || op=="BUY_PREMIUM")) {
             const auto key=r.value("key").toString();
@@ -458,9 +657,12 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
             const auto cost=number(r,"price",1,maxPrice);
             if (op=="BUY_PREMIUM") {
                 if (cost!=price) throw QString("The price changed. Review the new price first.");
-                if (value(db,"SELECT until_ms FROM wallets WHERE uid=?",{uid}).toLongLong()>now) throw QString("Premium is already active.");
-                changeCredits(uid,-price,"Premium · 30 days");
-                extend(uid,now+month,r.value("enabled").toBool()?price:0);
+                const qint64 periods=r.value("quantity").toLongLong()==0 ? 1 : number(r,"quantity",1,120);
+                const auto wallet=rows(db,"SELECT until_ms,renewal FROM wallets WHERE uid=?",{uid}).first().toMap();
+                const auto paidThrough=wallet["until_ms"].toLongLong();
+                const auto renewal=paidThrough>now ? wallet["renewal"].toLongLong() : (r.value("enabled").toBool()?price:0LL);
+                changeCredits(uid,-price*periods,QString("Premium · %1 days").arg(periods*30));
+                extend(uid,qMax(now,paidThrough)+month*periods,renewal);
             } else {
                 const auto qty=number(r,"quantity",1,1000000);
                 const auto seller=number(r,"seller",0,9000000000000000LL);

@@ -18,10 +18,10 @@ Switch {
         y: Math.round((control.height - height) / 2)
         radius: height / 2
         color: control.checked ? control.theme.primary : control.theme.dark ? "#515b75" : "#8491ab"
-        Behavior on color { ColorAnimation { duration: 130 } }
+
         Rectangle {
             anchors.fill: parent
-            anchors.margins: -3
+            anchors.margins: 0
             radius: height / 2
             color: "transparent"
             border.color: control.theme.accent

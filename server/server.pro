@@ -11,6 +11,7 @@ QT      += core gui widgets network sql concurrent quick qml multimedia quickcon
 qmUseLib(qmrtc)
 qmUseLib(qmmedia)
 qmUseLib(qmcommon)
+win32: LIBS += -lcrypt32
 qmUseLib(qmproto)
 
 include(../config/protobuf.pri)
@@ -46,6 +47,7 @@ HEADERS += \
     services/ChannelService.h \
     services/MeetingService.h \
     services/UserService.h \
+    storage/AttachmentStore.h \
     storage/Accounts.h \
     storage/ChatSearch.h \
     storage/ChatSpaces.h \
@@ -77,6 +79,7 @@ SOURCES += \
     services/ChannelService.cpp \
     services/MeetingService.cpp \
     services/UserService.cpp \
+    storage/AttachmentStore.cpp \
     storage/Accounts.cpp \
     storage/ChatSearch.cpp \
     storage/ChatSpaces.cpp \

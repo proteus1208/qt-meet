@@ -9,7 +9,11 @@ Rectangle {
     required property string fileId
     required property bool selected
     required property bool inView
+    required property string fileName
     signal startPlayback()
+    function openPlayer() {
+        if (fileId) Explorer.openMedia(Chat.attachmentUrl(fileId),fileName)
+    }
     signal stopPlayback()
     color: "#11172a"
     radius: 9
@@ -52,6 +56,20 @@ Rectangle {
         fillMode: Image.PreserveAspectFit
         visible: !playback.active
     }
+    Item {
+        objectName: "openChatVideo"
+        anchors.fill: parent
+        anchors.bottomMargin: playback.active ? 40 : 0
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        TapHandler {
+            acceptedModifiers: Qt.NoModifier
+            onTapped: point => {
+                if (point.position.y<42 && point.position.x>tile.width-85) return
+                if (playback.item) playback.item.player.pause()
+                tile.openPlayer()
+            }
+        }
+    }
     ActionButton {
         objectName: "inlinePlay"
         enabled: !!tile.fileId
@@ -63,8 +81,8 @@ Rectangle {
         background: Rectangle { color: "#ba0e1220"; radius: 26 }
         glyph: "play"
         iconSize: 24
-        hint: qsTr("Play in chat")
-        onClicked: tile.startPlayback()
+        hint: qsTr("Open video player")
+        onClicked: tile.openPlayer()
     }
     Loader {
         id: playback
@@ -103,7 +121,6 @@ Rectangle {
                 }
             }
             VideoSurface { id: surface; anchors.fill: parent }
-            MouseArea { anchors.fill: parent; onClicked: parent.toggle() }
             BusyIndicator {
                 anchors.centerIn: parent
                 running: media.mediaStatus === MediaPlayer.LoadingMedia || media.mediaStatus === MediaPlayer.StalledMedia

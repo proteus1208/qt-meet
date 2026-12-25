@@ -1,4 +1,6 @@
 #include "NetworkFeed.h"
+#include <QRandomGenerator>
+#include <algorithm>
 
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -17,7 +19,8 @@ QHash<QString, std::weak_ptr<NetworkFeed>> registry;
 
 QString key(const SourceSpec &spec)
 {
-    return spec.format + '|' + spec.location;
+    return QString::number(int(spec.kind)) + "|" + spec.format + '|' + spec.location
+        + '|' + spec.options.value("qt_playlist") + '|' + spec.options.value("qt_shuffle");
 }
 
 // FFmpeg can assign different indices after reconnecting mid-broadcast.
@@ -68,6 +71,16 @@ QVariantMap describe(MediaSource &source)
 SourceSpec NetworkFeed::source(const QString &location, const QString &format)
 {
     const auto url = QUrl(location.trimmed());
+    if (format=="file") {
+        const QFileInfo file(url.isLocalFile() ? url.toLocalFile() : location.trimmed());
+        static const QStringList types{"mp4","mov","mkv","webm","m4v","avi","ts","m2ts","mpg","mpeg","flv","wmv"};
+        if (!file.isAbsolute() || !types.contains(file.suffix().toLower()) || !file.isFile() || !file.isReadable()) return {};
+        SourceSpec local;
+        local.kind=SourceKind::File;
+        local.location=file.canonicalFilePath();
+        local.options={{"protocol_whitelist","file"},{"format_whitelist","mov,matroska,webm,avi,mpegts,mpeg,flv,asf"}};
+        return local;
+    }
     static const QStringList allowed{"udp","rtp","tcp","rtsp","rtmp","rtmps","http","https"};
     static const QStringList formats{"","sdp","mpegts","mov","flv","hls"};
     if (!formats.contains(format)) return {};
@@ -107,7 +120,7 @@ QVariantList NetworkFeed::audioTracks(const SourceSpec &spec)
 QVariantMap NetworkFeed::probe(const SourceSpec &spec)
 {
     if (spec.location.isEmpty())
-        return {{"error",tr("Enter a network URL without credentials or choose a local .sdp file.")}};
+        return {{"error",tr("Choose a readable video or SDP file, or enter a network URL without credentials.")}};
     {
         QMutexLocker lock(&registryLock);
         // Do not bind another socket while the live reader owns this feed.
@@ -165,8 +178,16 @@ void NetworkFeed::select(int index, bool add)
 
 void NetworkFeed::run()
 {
+    auto list=QJsonDocument::fromJson(m_spec.options.value("qt_playlist").toUtf8()).toVariant().toStringList();
+    const bool playlist=m_spec.kind==SourceKind::File && list.size()>1;
+    const bool shuffle=m_spec.options.value("qt_shuffle")=="1";
+    int cursor=0;
+    // Keep the first video's stream keys stable across files and codecs.
+    if (playlist && shuffle) std::shuffle(list.begin()+1,list.end(),*QRandomGenerator::global());
     while (!isInterruptionRequested()) {
-        if (m_source.open(m_spec)) {
+        const auto spec=playlist ? source(list.at(cursor),"file") : m_spec;
+        m_advanced=false;
+        if (!spec.location.isEmpty() && m_source.open(spec)) {
             {
                 QMutexLocker lock(&registryLock);
                 descriptions.insert(key(m_spec), describe(m_source));
@@ -175,7 +196,18 @@ void NetworkFeed::run()
             m_source.close();
         }
         if (isInterruptionRequested()) break;
-        Q_EMIT status(tr("Input interrupted. Reconnecting…"));
+        if (playlist) {
+            if (++cursor>=list.size()) {
+                cursor=0;
+                if (shuffle) {
+                    const auto previous=list.last();
+                    std::shuffle(list.begin(),list.end(),*QRandomGenerator::global());
+                    if (previous==list.first()) list.swapItemsAt(0,1);
+                }
+            }
+            if (m_advanced) continue;
+            Q_EMIT status(tr("Skipping an unavailable playlist file…"));
+        } else Q_EMIT status(tr("Input interrupted. Reconnecting…"));
         for (int i = 0; i < 20 && !isInterruptionRequested(); ++i) msleep(100);
     }
 }
@@ -200,18 +232,64 @@ void NetworkFeed::readStreams()
     const auto streams = m_source.streams();
     QHash<int, StreamInfo> info;
     QHash<int, int> keys;
+    const bool playlist=m_spec.options.contains("qt_playlist");
+    const bool initial=m_videoKeys.isEmpty() && m_audioKeys.isEmpty();
+    int vi=0,ai=0;
     for (const auto &s : streams) {
+        if (s.type==MediaType::Other) continue;
+        auto &mapped=s.type==MediaType::Video ? m_videoKeys : m_audioKeys;
+        const int nth=s.type==MediaType::Video ? vi++ : ai++;
+        const int key=trackKey(m_source,s.index);
+        if (initial) mapped.append(key);
+        if (playlist && nth>=mapped.size()) continue;
         info.insert(s.index,s);
-        keys.insert(s.index,trackKey(m_source,s.index));
+        keys.insert(s.index,playlist ? mapped.at(nth) : key);
     }
     auto packet = makePacket();
     QElapsedTimer clock;
     clock.start();
     qint64 origin = AV_NOPTS_VALUE;
+    bool hasPackets=false;
     while (!isInterruptionRequested()) {
         const auto result = m_source.readPacket(packet.get());
         if (result == MediaResult::Again) { msleep(2); continue; }
+        if (result==MediaResult::Eof && m_spec.kind==SourceKind::File && hasPackets) {
+            // Keep publisher, RTP timestamps and subscriptions alive across loops.
+            // Drain delayed B-frames before rewinding the shared demuxer.
+            for (auto it=decoders.begin();it!=decoders.end();++it) {
+                auto &decoder=*it.value();
+                if (!decoder.isOpen()) continue;
+                const int id=it.key();
+                const int track=keys.value(id);
+                const bool video=info.value(id).type==MediaType::Video;
+                decoder.send(nullptr);
+                auto frame=makeFrame();
+                while (frame && decoder.receive(frame.get())==MediaResult::Ok) {
+                    bool native,legacy;
+                    {
+                        QMutexLocker lock(&m_lock);
+                        native=m_wanted.contains(track);
+                        legacy=!playlist && track!=id && m_wanted.contains(id);
+                    }
+                    if (native) deliver(track,video,frame);
+                    if (legacy) deliver(id,video,frame);
+                    frame=makeFrame();
+                }
+                decoder.flush();
+            }
+            const auto remaining=m_source.durationUs()/1000-clock.elapsed();
+            if (remaining>0 && remaining<1500)
+                for (int ms=0;ms<remaining && !isInterruptionRequested();ms+=4) msleep(4);
+            if (playlist) { m_advanced=true; return; }
+            if (isInterruptionRequested() || !m_source.seek(0)) return;
+            if (clock.elapsed()<10) msleep(10);
+            clock.restart();
+            origin=AV_NOPTS_VALUE;
+            hasPackets=false;
+            continue;
+        }
         if (result != MediaResult::Ok) return;
+        hasPackets=true;
         const int id = packet->stream_index;
         if (!info.contains(id)) continue;
         const auto &s = info[id];
@@ -228,7 +306,7 @@ void NetworkFeed::readStreams()
         {
             QMutexLocker guard(&m_lock);
             byTrack = m_wanted.contains(track);
-            byIndex = track != id && m_wanted.contains(id);
+            byIndex = !playlist && track != id && m_wanted.contains(id);
         }
         if (!byTrack && !byIndex) { decoders.remove(id); continue; }
         auto &decoder = decoders[id];

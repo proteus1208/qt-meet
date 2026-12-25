@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtMeet.Server
 import "theme"
 import "components"
+import "components/Emoji.js" as Emoji
 
 Item {
     id: page
@@ -84,7 +85,7 @@ Item {
             page.results = page.appending ? page.results.concat(data.results || []) : data.results || []
             page.next = data.next || 0
             if (page.appending) Qt.callLater(() => entries.contentY = y)
-            else entries.positionViewAtBeginning()
+            else Qt.callLater(entries.positionViewAtBeginning)
         }
     }
     Label {
@@ -128,7 +129,7 @@ Item {
                     clip: true
                     reuseItems: true
                     spacing: 3
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.vertical: ChatScrollBar {}
                     model: {
                         const query=roomSearch.text.trim().toLowerCase()
                         return page.rooms.filter(r => !query || String(r.id)===query.replace(/^#/,"")
@@ -211,105 +212,143 @@ Item {
                 Item { Layout.fillWidth: true }
                 Label { text: qsTr("%1 shown").arg(page.results.length); color: page.theme.textMuted }
             }
-            ListView {
-                id: entries
-                objectName: "auditEntries"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                model: page.results
-                clip: true
-                spacing: 8
-                reuseItems: true
-                ScrollBar.vertical: ScrollBar {}
-                verticalLayoutDirection: ListView.BottomToTop
-                boundsBehavior: Flickable.StopAtBounds
-                topMargin: 12
-                bottomMargin: 12
-                delegate: Item {
-                    id: entry
-                    required property var modelData
-                    width: entries.width-12
-                    height: bubble.height
-                    readonly property bool outgoing: modelData.username===page.primaryAuthor
-                    Avatar {
-                        id: face
-                        size: 34
-                        seed: entry.modelData.username.split("").reduce((n,c)=>(n*31+c.charCodeAt(0))|0,0)
-                        name: entry.modelData.author
-                        anchors.bottom: parent.bottom
-                        x: entry.outgoing ? parent.width-width : 0
-                    }
-                    Rectangle {
-                        id: bubble
-                        x: entry.outgoing ? parent.width-width-42 : 42
-                        width: Math.min(entry.width-54, Math.max(220,Math.min(entry.width*0.76,body.implicitWidth+28),
-                                        Math.min(entry.width*0.76,author.implicitWidth+26)))
-                        height: content.implicitHeight+20
-                        radius: 15
-                        bottomLeftRadius: entry.outgoing ? radius : 3
-                        bottomRightRadius: entry.outgoing ? 3 : radius
-                        color: hover.hovered ? page.theme.surfaceHover : entry.outgoing ? page.theme.accentSoft : page.theme.surface
-                        border.color: entry.modelData.deleted ? page.theme.danger : page.theme.border
-                        HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: { details.entry=entry.modelData; details.open() } }
-                        Column {
-                            id: content
-                            x: 13; y: 10; width: parent.width-26
-                            spacing: 4
-                            Label {
-                                id: author
-                                width: parent.width
-                                text: entry.modelData.author + (page.chatId ? "" : "   ·   " + page.title(entry.modelData.chat))
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                font.weight: Font.DemiBold
-                                color: page.theme.accent
-                                font.pixelSize: 13
+            Rectangle {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                color: page.theme.chatBg
+                Image { anchors.fill: parent; fillMode: Image.Tile; source: "theme/ChatPattern.svg"; opacity: page.theme.dark ? 0.12 : 0.2 }
+                ListView {
+                    id: entries
+                    MiddleScroll { view:entries }
+                    objectName: "auditEntries"
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    model: page.results
+                    clip: true
+                    spacing: 2
+                    reuseItems: true
+                    ScrollBar.vertical: ChatScrollBar {}
+                    boundsBehavior: Flickable.StopAtBounds
+                    topMargin: 12
+                    bottomMargin: 12
+                    delegate: Item {
+                        id: entry
+                        required property var modelData
+                        required property int index
+                        width: entries.width-16
+                        readonly property date sent: new Date(Number(modelData.sent))
+                        readonly property var previous: index>0 ? page.results[index-1] : null
+                        readonly property bool day: !previous || new Date(Number(previous.sent)).toDateString()!==sent.toDateString()
+                        readonly property var following:page.results[index+1]
+                        function grouped(m) {
+                            return !!m && m.authorId===modelData.authorId && m.chat===modelData.chat &&
+                                Math.abs(Number(m.sent)-Number(modelData.sent))<300000 &&
+                                new Date(Number(m.sent)).toDateString()===sent.toDateString()
+                        }
+                        readonly property bool first:!grouped(previous)
+                        readonly property bool last:!grouped(following)
+                        height: bubble.height+(day ? 41 : first ? 6 : 0)
+                        Label {
+                            visible: entry.day
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: Qt.formatDate(entry.sent, "MMMM d, yyyy")
+                            color: page.theme.text; font.weight: Font.DemiBold; font.pixelSize: 12
+                            leftPadding: 13; rightPadding: 13; topPadding: 5; bottomPadding: 5
+                            background: Rectangle { color: page.theme.surfaceHover; radius: 15 }
+                        }
+                        readonly property string emojiImage:!modelData.attachment ? Emoji.source((modelData.body||"").trim(),[]) : ""
+                        readonly property bool outgoing: modelData.username===page.primaryAuthor
+                        Avatar {
+                            id: face; visible:entry.last
+                            size: 34
+                            seed: Number(entry.modelData.authorId)
+                            name: entry.modelData.author
+                            anchors.bottom: parent.bottom
+                            x: entry.outgoing ? parent.width-width : 0
+                        }
+                        Rectangle {
+                            id: bubble
+                            anchors.bottom: parent.bottom
+                            x: entry.outgoing ? parent.width-width-42 : 42
+                            width: Math.min(entry.width*0.77,entry.width-56,Math.max(entry.modelData.photo.toString() ? 300 : 56,
+                                        entry.emojiImage ? Math.max(100,stamp.width+24) : body.implicitWidth+stamp.width+34, author.visible ? author.implicitWidth+24 : 0))
+                            height: content.implicitHeight+14
+                            radius: 15
+                            bottomLeftRadius: entry.outgoing ? radius : entry.last ? 2 : 6
+                            bottomRightRadius: entry.outgoing ? (entry.last ? 2 : 6) : radius
+                            topLeftRadius:entry.outgoing || entry.first ? radius : 6
+                            topRightRadius:!entry.outgoing || entry.first ? radius : 6
+                            MessageTail { visible:entry.last && !entry.emojiImage; outgoing:entry.outgoing; fill:bubble.color }
+                            color: entry.emojiImage ? "transparent" : hover.hovered ? page.theme.surfaceHover : entry.outgoing ? page.theme.bubbleOut : page.theme.bubbleIn
+                            Row {
+                                id:stamp; anchors.right:parent.right; anchors.rightMargin:10; anchors.bottom:parent.bottom; anchors.bottomMargin:6
+                                spacing:5
+                                Glyph {
+                                    visible:!!page.status(entry.modelData); name:"trash"; size:15; color:page.theme.danger
+                                    ToolTip.visible:trashHover.hovered; ToolTip.text:page.status(entry.modelData)
+                                    HoverHandler {id:trashHover}
+                                }
+                                Label { text:Qt.formatTime(entry.sent,"h:mm AP"); font.pixelSize:11; color:page.theme.textMuted }
                             }
-                            Label {
-                                id: body
-                                width: parent.width
-                                text: page.message(entry.modelData)
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                maximumLineCount: 12
-                                elide: Text.ElideRight
-                                font.pixelSize: 15
-                            }
-                            Label {
-                                visible: !!text
-                                text: page.status(entry.modelData)
-                                font.pixelSize: 12
-                                color: page.theme.danger
-                            }
-                            Label {
-                                width: parent.width
-                                horizontalAlignment: Text.AlignRight
-                                text: Qt.formatDateTime(new Date(Number(entry.modelData.sent)), "d MMM yyyy  ·  hh:mm")
-                                color: page.theme.textMuted
-                                font.pixelSize: 11
+                            HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: { details.entry=entry.modelData; details.open() } }
+                            Column {
+                                id: content
+                                x: 11; y: 7; width: parent.width-22
+                                spacing: 4
+                                Label {
+                                    id: author; visible:entry.first
+                                    width: parent.width
+                                    text: entry.modelData.author + (page.chatId ? "" : "   ·   " + page.title(entry.modelData.chat))
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    font.weight: Font.DemiBold
+                                    color: page.theme.accent
+                                    font.pixelSize: 13
+                                }
+                                Image {
+                                    width: parent.width
+                                    visible: !!source.toString()
+                                    height: visible ? Math.min(220,width*0.7) : 0
+                                    source: entry.modelData.photo
+                                    asynchronous: true; autoTransform: true
+                                    sourceSize.width: 520; fillMode: Image.PreserveAspectFit
+                                }
+                                Image {
+                                    anchors.horizontalCenter:parent.horizontalCenter
+                                    width:68; height:68; sourceSize:Qt.size(96,96)
+                                    source:entry.emojiImage; visible:!!entry.emojiImage
+                                }
+                                Label {
+                                    id: body; visible:!entry.emojiImage
+                                    width: parent.width
+                                    text: page.message(entry.modelData)
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: 15
+                                }
+                                Item { width:1; height:entry.emojiImage || body.contentWidth+stamp.width+10>body.width ? stamp.height : 0 }
                             }
                         }
                     }
-                }
-                footer: ActionButton {
-                    width: entries.width-10
-                    visible: !!page.next
-                    height: visible ? 44 : 0
-                    text: qsTr("Load older messages")
-                    enabled: !page.busy
-                    onClicked: page.refresh(true)
-                }
-                Label {
-                    anchors.centerIn: parent
-                    visible: !entries.count || !!page.error
-                    text: page.error || (page.busy ? qsTr("Searching…") : qsTr("No messages found"))
-                    color: page.theme.textMuted
+                    footer: ActionButton {
+                        width: entries.width-10
+                        visible: !!page.next
+                        height: visible ? 44 : 0
+                        text: page.busy ? qsTr("Loading…") : qsTr("Load newer messages")
+                        enabled: !page.busy
+                        onClicked: page.refresh(true)
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        visible: !entries.count || !!page.error
+                        text: page.error || (page.busy ? qsTr("Searching…") : qsTr("No messages found"))
+                        color: page.theme.textMuted
+                    }
                 }
             }
         }
     }
-    Dialog {
+    AppDialog {
         id: details
         property var entry: ({})
         modal: true
@@ -339,6 +378,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 TextArea {
+                    id: inputEditor
+                    ContextMenu.menu: EditMenu { editor:inputEditor }
                     readOnly: true
                     selectByMouse: true
                     textFormat: TextEdit.PlainText

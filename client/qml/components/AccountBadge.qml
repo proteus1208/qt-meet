@@ -12,13 +12,14 @@ RowLayout {
     readonly property Theme theme: Theme {}
     visible: !!entry
     spacing: 4
+    RoleTag { objectName: "roleTag-"+badge.userId; value: badge.entry?.role || "" }
     Image {
         visible: !!badge.entry?.badge
         source: Emoji.symbols.get(badge.entry?.badge) || ""
         Layout.preferredWidth: 18; Layout.preferredHeight: 18
     }
     Label {
-        visible: !!badge.entry && !badge.entry.badge && !badge.entry.tag
+        visible: !!badge.entry?.premium && !badge.entry.badge
         text: "✦"; color: badge.theme.accent; font.pixelSize: 17
     }
     Label {

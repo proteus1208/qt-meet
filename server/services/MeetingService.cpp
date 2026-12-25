@@ -251,6 +251,8 @@ void MeetingService::onMediaState(const RequestContext &context, const proto::En
         auto &media = m_rooms[roomId].media[context.user];
         media.audioOn = state.audio_on();
         media.videoOn = state.video_on();
+        media.screenOn = state.screen_on();
+        media.recording = state.recording();
         room = m_rooms.value(roomId);
     }
 
@@ -513,6 +515,8 @@ proto::Participant MeetingService::makeParticipant(const Room &room, UserId user
     const MemberMedia media = room.media.value(user, {true, true});
     p.set_audio_on(media.audioOn);
     p.set_video_on(media.videoOn);
+    p.set_screen_on(media.screenOn);
+    p.set_recording(media.recording);
     if (m_sfu) {
         const QList<proto::TrackInfo> tracks = m_sfu->tracksOf(room.roomId, user);
         for (const proto::TrackInfo &t : tracks)

@@ -24,7 +24,7 @@ Popup {
         spacing: 12
         Item {
             Layout.fillWidth: true; implicitHeight: 86
-            Avatar { anchors.centerIn: parent; name: Chat.activePeerName; seed: Chat.activePeerId; size: 82 }
+            Avatar { anchors.centerIn: parent; name: Chat.activePeerName; userId:Chat.activePeerId; seed: Chat.activePeerId; size: 82 }
             ActionButton { anchors.right: parent.right; glyph: "close"; kind: "quiet"; hint: qsTr("Close"); onClicked: card.close() }
         }
         RowLayout {
@@ -34,7 +34,7 @@ Popup {
         }
         Label {
             Layout.alignment: Qt.AlignHCenter
-            text: card.admin ? qsTr("Server administrator") : card.theme.presenceText(Chat.activePeerPresence) + "  ·  #" + Chat.activePeerId
+            text: card.admin ? qsTr("Server administrator") : card.theme.presenceText(Chat.activePeerPresence,Chat.presenceTimes[String(Chat.activePeerId)]) + "  ·  #" + Chat.activePeerId
             color: card.theme.textMuted
         }
         RowLayout {

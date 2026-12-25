@@ -62,6 +62,7 @@ inline QVariantList spaceRows(const proto::SpaceList &list, qint64 me)
             {"mine",me == qint64(s.owner())}, {"member",s.member()}, {"pending",s.pending()},
             {"writable",s.writable()}, {"archived",s.archived()}, {"count",int(s.count())},
             {"members",people(s.members())}, {"applicants",people(s.applicants())},
+            {"handle",QString::fromStdString(s.handle())},{"hidden",s.private_space()},{"invited",s.invited()},
             {"picture",QString::fromStdString(s.picture())}, {"news",s.news()}, {"departing",s.departing()}, {"unread",int(s.unread())},
             {"preview",QString::fromStdString(s.preview())}, {"lastMs",qint64(s.last_ms())}
         });

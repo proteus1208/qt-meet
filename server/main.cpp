@@ -12,6 +12,7 @@
 #include <QTemporaryDir>
 #include <QSystemTrayIcon>
 #include <QQmlApplicationEngine>
+#include "../client/core/EmojiProvider.h"
 #include <QQuickStyle>
 #include <QtQml>
 
@@ -217,6 +218,7 @@ int main(int argc, char *argv[])
     });
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider("emoji",new EmojiProvider);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
                      app.get(), [] { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
     engine.load(QUrl(QStringLiteral("qrc:/qml/AdminMain.qml")));

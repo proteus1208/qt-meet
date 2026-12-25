@@ -114,6 +114,9 @@ void ConversationModel::upsertFromMessage(const proto::ChatEvt &message, const Q
     for (int row = 0; row < m_items.size(); ++row) {
         if (m_items[row].id != id)
             continue;
+        // An acknowledgement can be replayed after newer messages arrived.
+        if (message.message_id() && m_items[row].lastId > message.message_id())
+            return;
 
         beginRemoveRows({}, row, row);
         Item item = m_items.takeAt(row);
@@ -169,11 +172,11 @@ void ConversationModel::markRead(ConversationId conversation)
     }
 }
 
-void ConversationModel::deleted(ConversationId conversation, MessageId id)
+void ConversationModel::deleted(ConversationId conversation, MessageId id, const QString &replacement)
 {
     for (int i = 0; i < m_items.size(); ++i) {
         if (m_items[i].id == conversation && m_items[i].lastId == id) {
-            m_items[i].lastText = tr("Message deleted");
+            m_items[i].lastText = replacement.isEmpty() ? tr("Message deleted") : replacement;
             Q_EMIT dataChanged(index(i), index(i), {LastTextRole});
         }
     }

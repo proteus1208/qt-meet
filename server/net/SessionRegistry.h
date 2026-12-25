@@ -35,6 +35,10 @@ public:
     QString       displayName(UserId user) const;
     QString       username(UserId user) const;
     QList<ConnId> connectionsOf(UserId user) const;
+    // Transport connectivity is independent of a foreground chat.
+    bool chatActive(UserId user) const;
+    void setChatActive(ConnId conn, UserId user, bool active);
+    void expireChatActivity();
     bool          isOnline(UserId user) const;
     QList<UserId> onlineUsers() const;
 
@@ -45,10 +49,14 @@ public:
     void broadcastAll(const proto::Envelope &envelope);
 
 Q_SIGNALS:
+    void chatActivityChanged(qm::UserId user);
     void userOnline(qm::UserId user);
     void userOffline(qm::UserId user);
 
 private:
+    bool chatActiveLocked(UserId user) const;
+    void dropActivityLocked(ConnId conn,UserId user);
+    QHash<ConnId,qint64> m_foreground;
     QHash<UserId,QList<QPair<qint64,int>>> m_requests;
     mutable QReadWriteLock      m_lock;
     QHash<ConnId, NetWorker *>  m_workers;

@@ -37,6 +37,8 @@ private:
     {
         bool audioOn = true;
         bool videoOn = true;
+        bool recording = false;
+        bool screenOn = false;
     };
 
     struct Room

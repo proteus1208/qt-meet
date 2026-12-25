@@ -1,5 +1,9 @@
 <RCC>
     <qresource prefix="/">
+        <file>sounds/msg_incoming.mp3</file>
+        <file>sounds/call_incoming.mp3</file>
+        <file>sounds/call_outgoing.mp3</file>
+        <file>sounds/LICENSE</file>
         <file>qml/theme/AppIcon.svg</file>
         <file>qml/CallView.qml</file>
         <file>qml/ChannelsPage.qml</file>
@@ -8,10 +12,10 @@
         <file>qml/components/PressFeedback.qml</file>
         <file>qml/components/PanelSurface.qml</file>
         <file>qml/components/Toggle.qml</file>
+        <file>qml/components/MicDots.qml</file>
         <file>qml/components/ValueSlider.qml</file>
         <file>qml/components/ChoiceBox.qml</file>
         <file>qml/components/Coin.qml</file>
-        <file>qml/components/WindowLayouts.qml</file>
         <file>qml/components/PaneHandle.qml</file>
         <file>qml/components/TypingDots.qml</file>
         <file>qml/components/VoiceDraft.qml</file>
@@ -22,16 +26,28 @@
         <file>qml/components/AppMenuItem.qml</file>
         <file>qml/components/SpacePanel.qml</file>
         <file>qml/components/ActionButton.qml</file>
+        <file>qml/components/AppCheckBox.qml</file>
+        <file>qml/components/ChannelStill.qml</file>
+        <file>qml/components/ChatScrollBar.qml</file>
         <file>qml/components/Avatar.qml</file>
         <file>qml/components/Brand.qml</file>
         <file>qml/components/DesktopHeader.qml</file>
         <file>qml/components/CallMediaControls.qml</file>
+        <file>qml/components/SessionStatus.qml</file>
         <file>qml/components/ScreenSharePicker.qml</file>
         <file>qml/components/WindowSharePreview.qml</file>
         <file>qml/components/ChatThread.qml</file>
+        <file>qml/components/PinGrip.qml</file>
+        <file>qml/components/MessageTail.qml</file>
         <file>qml/components/ChatSearchPane.qml</file>
         <file>qml/components/EmojiPicker.qml</file>
+        <file>qml/components/MessageMenu.qml</file>
+        <file>qml/components/ReactionBrowser.qml</file>
+        <file>qml/components/ReactionButton.qml</file>
+        <file>qml/components/ReactionStrip.qml</file>
         <file>qml/components/Emoji.js</file>
+        <file>qml/components/RoleTag.qml</file>
+        <file>qml/components/NotificationStack.qml</file>
         <file>qml/components/EmojiData.js</file>
         <file>emoji/google32.png</file>
         <file>emoji/LICENSE.txt</file>
@@ -49,6 +65,7 @@
         <file>qml/components/QualityPanel.qml</file>
         <file>qml/components/SectionPage.qml</file>
         <file>qml/components/VideoTile.qml</file>
+        <file>qml/components/SessionStage.qml</file>
         <file>qml/components/VideoSurface.qml</file>
         <file>qml/ExplorerPage.qml</file>
         <file>qml/HomePage.qml</file>
@@ -64,5 +81,8 @@
         <file>qml/theme/Dusk.svg</file>
         <file>qml/theme/Theme.qml</file>
         <file>qml/TransfersPage.qml</file>
+        <file>qml/components/AppDialog.qml</file>
+        <file>qml/components/EditMenu.qml</file>
+        <file>qml/components/MiddleScroll.qml</file>
     </qresource>
 </RCC>

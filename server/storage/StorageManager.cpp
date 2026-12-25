@@ -2,6 +2,7 @@
 #include "ChatSpaces.h"
 #include "ChatSearch.h"
 #include "Accounts.h"
+#include "AttachmentStore.h"
 #include <limits>
 
 #include <QDateTime>
@@ -16,6 +17,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QVariant>
+#include <QUrl>
 
 #include <atomic>
 #include <memory>
@@ -26,7 +28,6 @@ namespace qm {
 
 namespace {
 
-constexpr int kSchemaVersion = 12;
 
 // SQLite extended result code SQLITE_CONSTRAINT_UNIQUE.
 const QString kUniqueViolation = QStringLiteral("2067");
@@ -104,14 +105,24 @@ QFuture<T> StorageManager::post(std::function<T()> job)
 QFuture<bool> StorageManager::start(bool initialize)
 {
     if (m_thread.isRunning())
-        return QtFuture::makeReadyValueFuture(true);
+        return post<bool>([this,initialize] {
+            if (!QSqlDatabase::database(m_connectionName,false).isOpen()) return false;
+            if (!initialize || m_initialized) return true;
+            if (!m_schemaStatus.isEmpty()) return false; // Retry only after a clean close.
+            return m_initialized=migrate();
+        });
 
     m_worker = new QObject;
     m_worker->moveToThread(&m_thread);
     m_thread.setObjectName(QStringLiteral("StorageThread"));
     m_thread.start();
 
-    return post<bool>([this, initialize] { return openDatabase() && (!initialize || migrate()); });
+    m_initialized=false;
+    m_schemaStatus.clear();
+    return post<bool>([this, initialize] {
+        if (!openDatabase()) return false;
+        return !initialize || (m_initialized=migrate());
+    });
 }
 
 void StorageManager::stop()
@@ -170,8 +181,8 @@ QFuture<std::optional<UserRecord>> StorageManager::createUser(const UserRecord &
 
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
         q.prepare(QStringLiteral(
-            "INSERT INTO users (username, display_name, password_hash, salt, created_ms, approved) "
-            "VALUES (?, ?, ?, ?, ?, ?) RETURNING id"));
+            "INSERT INTO users (username, display_name, password_hash, salt, created_ms, approved, role_name) "
+            "VALUES (?, ?, ?, ?, ?, ?, '') RETURNING id"));
         q.addBindValue(created.username);
         q.addBindValue(created.displayName);
         q.addBindValue(created.passwordHash);
@@ -287,6 +298,42 @@ QFuture<bool> StorageManager::adminAttachment(const QString &id)
     });
 }
 
+QFuture<QHash<UserId,qint64>> StorageManager::lastActive(UserId viewer,QList<UserId> users)
+{
+    return post<QHash<UserId,qint64>>([this,viewer,users] {
+        QHash<UserId,qint64> times;
+        if (users.isEmpty()) return times;
+        QSqlQuery q(QSqlDatabase::database(m_connectionName,false));
+        QStringList placeholders;
+        for (qsizetype i=0;i<users.size();++i) placeholders.append("?");
+        q.prepare("SELECT id,CASE WHEN EXISTS (SELECT 1 FROM blocked_peers b WHERE "
+                  "(b.user_id=? AND b.peer=u.id) OR (b.user_id=u.id AND b.peer=?)) THEN -1 ELSE last_active_ms END "
+                  "FROM users u WHERE id IN ("+placeholders.join(',')+")");
+        q.addBindValue(qint64(viewer)); q.addBindValue(qint64(viewer));
+        for (auto id:users) q.addBindValue(qint64(id));
+        if (q.exec()) while(q.next()) times[q.value(0).toULongLong()]=q.value(1).toLongLong();
+        return times;
+    });
+}
+
+QFuture<QSet<UserId>> StorageManager::presenceExclusions(UserId user,qint64 stamp)
+{
+    return post<QSet<UserId>>([this,user,stamp] {
+        QSqlQuery q(QSqlDatabase::database(m_connectionName,false));
+        if (stamp) {
+            q.prepare("UPDATE users SET last_active_ms=? WHERE id=? AND last_active_ms<?");
+            q.addBindValue(stamp); q.addBindValue(qint64(user)); q.addBindValue(stamp);
+            q.exec();
+        }
+        QSet<UserId> hidden;
+        q.prepare("SELECT peer FROM blocked_peers WHERE user_id=? UNION SELECT user_id FROM blocked_peers WHERE peer=?");
+        q.addBindValue(qint64(user)); q.addBindValue(qint64(user));
+        if (!q.exec()) return QSet<UserId>{0}; // fail closed
+        while (q.next()) hidden.insert(q.value(0).toULongLong());
+        return hidden;
+    });
+}
+
 QFuture<bool> StorageManager::blocked(UserId first, UserId second)
 {
     return post<bool>([this,first,second] {
@@ -302,7 +349,9 @@ QFuture<QVariantMap> StorageManager::account(UserId user,const QVariantMap &requ
     return post<QVariantMap>([this,user,request,localAdmin] {
         auto result=accounts::execute(QSqlDatabase::database(m_connectionName,false),user,request,localAdmin);
         if (!result.error.isEmpty()) return QVariantMap{{"error",result.error}};
+        for (const auto &pin:result.removedPins) Q_EMIT pinRemoved(pin.first,pin.second);
         for (const auto &notice : result.notices) {
+            Q_EMIT messageChanged(notice.second.conversation_id());
             Q_EMIT privateNews(notice.first,notice.second);
             if (!result.broadcast) Q_EMIT accountChanged(notice.first);
         }
@@ -381,6 +430,24 @@ QFuture<std::optional<proto::PersonalState>> StorageManager::personal(UserId use
                     db.rollback();
                     return {};
                 }
+            }
+            // Keep a file available while either party can see it. When both
+            // have cleared a message, retain its caption and filename for audit.
+            if (!run("SELECT min(coalesce(h.through_id,0)) FROM conversation_members c "
+                     "LEFT JOIN cleared_chats h ON h.user_id=c.user_id AND h.conversation_id=c.conversation_id "
+                     "WHERE c.conversation_id=?",{id}) || !q.next()) { db.rollback(); return {}; }
+            const auto hidden=q.value(0).toLongLong();
+            q.finish();
+            if (hidden>0 &&
+                (!run("UPDATE files SET orphan_ms=? WHERE file_id IN "
+                      "(SELECT file_id FROM messages WHERE conversation_id=? AND id<=? AND file_id IS NOT NULL) "
+                      "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.file_id=files.file_id AND (m.conversation_id<>? OR m.id>?))",
+                      {QDateTime::currentMSecsSinceEpoch(),id,hidden,id,hidden})
+                 || !run("UPDATE messages SET text=coalesce(nullif(text,'') || ' ','') || '[' || "
+                         "coalesce((SELECT name FROM files WHERE file_id=messages.file_id),'Attachment') || ']',file_id=NULL "
+                         "WHERE conversation_id=? AND id<=? AND file_id IS NOT NULL",{id,hidden}))) {
+                db.rollback();
+                return {};
             }
             if (!db.commit()) { db.rollback(); return {}; }
             break;
@@ -597,15 +664,15 @@ QFuture<QPair<UserId,ConversationId>> StorageManager::ensureNews()
 QFuture<bool> StorageManager::setCreationRights(UserId id, const QString &role, bool groups, bool channels)
 {
     return post<bool>([this,id,name=role.simplified(),groups,channels] {
-        if (name.isEmpty() || name.size()>40) return false;
+        if (name.size()>40) return false;
         QSqlQuery q(QSqlDatabase::database(m_connectionName,false));
         q.prepare("UPDATE users SET role_name=?,can_group=?,can_channel=? WHERE id=? AND service=''");
-        q.addBindValue(name);
+        q.addBindValue(name.isEmpty() ? QStringLiteral("") : name);
         q.addBindValue(int(groups));
         q.addBindValue(int(channels));
         q.addBindValue(qint64(id));
         if (!q.exec() || q.numRowsAffected()!=1) return false;
-        Q_EMIT accountChanged(id);
+        Q_EMIT accountChanged(0); // the role is displayed in everyone's contact list
         return true;
     });
 }
@@ -617,19 +684,27 @@ QFuture<QVariantList> StorageManager::adminThread(UserId admin, UserId peer, Mes
     return post<QVariantList>([this,admin,peer,before] {
         QVariantList result;
         QSqlQuery q(QSqlDatabase::database(m_connectionName,false));
-        q.prepare(R"(SELECT m.id,m.from_user,m.text,m.timestamp_ms,m.deleted,f.name,m.conversation_id
+        q.prepare(R"(SELECT m.id,m.from_user,m.text,m.timestamp_ms,m.deleted,f.name,m.conversation_id,
+                 m.pinned,m.reply_to,coalesce(nullif(p.text,''),pf.name),ra.emoji,rb.emoji,
+                 coalesce(seen.last_seen,0)>=m.id,coalesce(opened.last_seen,0)>=m.id,m.file_id,f.mime,f.blob_path,m.edited
           FROM conversations c
           JOIN conversation_members a ON a.conversation_id=c.id AND a.user_id=?
           JOIN users sender ON sender.id=a.user_id AND sender.service='news'
           JOIN conversation_members b ON b.conversation_id=c.id AND b.user_id=?
-          JOIN users u ON u.id=b.user_id AND u.service='' AND u.approved=1
+          JOIN users u ON u.id=b.user_id AND ((u.service='' AND u.approved=1) OR (u.service='news' AND b.user_id=a.user_id))
           JOIN messages m ON m.conversation_id=c.id AND m.recipient=0
           LEFT JOIN files f ON f.file_id=m.file_id
           LEFT JOIN cleared_chats h ON h.conversation_id=c.id AND h.user_id=a.user_id
+          LEFT JOIN messages p ON p.id=m.reply_to AND p.conversation_id=c.id AND p.deleted=0 AND p.id>coalesce(h.through_id,0)
+          LEFT JOIN files pf ON pf.file_id=p.file_id
+          LEFT JOIN reactions ra ON ra.message_id=m.id AND ra.user_id=a.user_id
+          LEFT JOIN reactions rb ON rb.message_id=m.id AND rb.user_id=b.user_id
+          LEFT JOIN chat_reads seen ON seen.conversation_id=c.id AND seen.user_id=b.user_id
+          LEFT JOIN chat_reads opened ON opened.conversation_id=c.id AND opened.user_id=a.user_id
           WHERE c.kind=? AND m.id>coalesce(h.through_id,0) AND m.id<? ORDER BY m.id DESC LIMIT 60)");
         q.addBindValue(qint64(admin));
         q.addBindValue(qint64(peer));
-        q.addBindValue(int(ConversationRecord::Kind::Direct));
+        q.addBindValue(int(peer==admin ? ConversationRecord::Kind::Channel : ConversationRecord::Kind::Direct));
         q.addBindValue(before ? qint64(before) : std::numeric_limits<qint64>::max());
         if (!q.exec()) {
             qCWarning(lcStorage) << "Admin conversation:" << q.lastError().text();
@@ -637,9 +712,17 @@ QFuture<QVariantList> StorageManager::adminThread(UserId admin, UserId peer, Mes
         }
         while (q.next()) {
             const bool deleted=q.value(4).toBool();
-            result.prepend(QVariantMap{{"id",q.value(0)},{"mine",q.value(1).toULongLong()==admin},
+            const auto mime=q.value(15).toString();
+            const bool photo=!deleted && (mime=="image/jpeg" || mime=="image/png" || mime=="image/webp" || mime=="image/gif");
+            result.prepend(QVariantMap{{"fileId",deleted ? QString() : q.value(14).toString()},
+                {"photo",photo ? QUrl::fromLocalFile(q.value(16).toString()) : QUrl()},
+                {"id",q.value(0)},{"mine",q.value(1).toULongLong()==admin},
                 {"text",deleted ? QString() : q.value(2).toString()},{"time",q.value(3)},{"deleted",deleted},
-                {"file",deleted ? QString() : q.value(5).toString()},{"room",q.value(6)}});
+                {"file",deleted ? QString() : q.value(5).toString()},{"room",q.value(6)},
+                {"edited",q.value(17).toBool()},{"pinned",q.value(7).toBool()},{"replyId",q.value(8)},{"reply",q.value(9).toString().left(120)},
+                {"mineEmoji",deleted ? QString() : q.value(10).toString()},
+                {"peerEmoji",deleted ? QString() : q.value(11).toString()},
+                {"seen",q.value(12).toBool()},{"opened",q.value(13).toBool()}});
         }
         return result;
     });
@@ -738,20 +821,9 @@ QFuture<proto::SpaceList> StorageManager::spaces(UserId user, const proto::Space
         q.finish();
         auto result=manageChatSpaces(db,user,request,admin);
         if (!result.error().empty()) return result;
-        const auto root=QFileInfo(m_databasePath).absoluteDir().filePath("blobs");
-        static const QRegularExpression hashPattern("^[a-f0-9]{64}$");
-        for (const auto &hash : candidates) {
-            if (!hashPattern.match(hash).hasMatch()) continue;
-            q.prepare("SELECT 1 FROM files WHERE sha256=? LIMIT 1");
-            q.addBindValue(hash);
-            if (!q.exec() || q.next()) continue;
-            const auto shard=root+"/"+hash.left(2);
-            const auto path=shard+"/"+hash.mid(2);
-            if (QFileInfo(shard).canonicalPath()!=QDir(root).canonicalPath()
-                || QFileInfo(shard).isSymLink() || QFileInfo(shard).isJunction()) continue;
-            if (QFile::exists(path) && !QFile::remove(path))
-                qCWarning(lcStorage) << "Unreferenced attachment still in use";
-        }
+        const auto root=defaultAttachmentRoot();
+        attachments::reclaim(db,root,candidates);
+        if (!candidates.isEmpty()) Q_EMIT accountChanged(0);
         return result;
     });
 }
@@ -781,10 +853,10 @@ QFuture<std::optional<proto::ChatSearchRes>> StorageManager::searchMessages(User
     });
 }
 
-QFuture<QVariantMap> StorageManager::audit(ConversationId room,const QString &query,bool removedOnly,MessageId before)
+QFuture<QVariantMap> StorageManager::audit(ConversationId room,const QString &query,bool removedOnly,MessageId after)
 {
-    return post<QVariantMap>([this,room,query,removedOnly,before] {
-        return auditMessages(QSqlDatabase::database(m_connectionName,false),room,query,removedOnly,before);
+    return post<QVariantMap>([this,room,query,removedOnly,after] {
+        return auditMessages(QSqlDatabase::database(m_connectionName,false),room,query,removedOnly,after);
     });
 }
 
@@ -819,6 +891,27 @@ QFuture<QList<RecentChatRecord>> StorageManager::recentChats(UserId user)
     });
 }
 
+QFuture<bool> StorageManager::savePinOrder(ConversationId room,UserId user,QList<MessageId> order)
+{
+    return post<bool>([this,room,user,order] {
+        auto db=QSqlDatabase::database(m_connectionName,false);
+        if (!db.transaction()) return false;
+        QSqlQuery q(db);
+        q.prepare("UPDATE messages SET pin_rank=? WHERE id=? AND conversation_id=? AND pinned_by=? AND pinned=1");
+        int rank=0;
+        for (auto id:order) {
+            q.bindValue(0,rank++);
+            q.bindValue(1,qint64(id));
+            q.bindValue(2,qint64(room));
+            q.bindValue(3,qint64(user));
+            if (!q.exec()) { db.rollback(); return false; }
+        }
+        if (db.commit()) return true;
+        db.rollback();
+        return false;
+    });
+}
+
 QFuture<bool> StorageManager::changeMessage(ConversationId conversation, MessageId id, UserId user, Change change, QString reaction)
 {
     return post<bool>([this, conversation, id, user, change, reaction] {
@@ -833,8 +926,22 @@ QFuture<bool> StorageManager::changeMessage(ConversationId conversation, Message
         if (change==Delete) {
             if (!id || !user || !db.transaction()) return false;
             if (!archiveMessages(db,conversation,id,user)) { db.rollback(); return false; }
+            // Start the grace period at deletion, even for a very old upload.
+            q.prepare("UPDATE files SET orphan_ms=? WHERE file_id=(SELECT file_id FROM messages WHERE id=?) "
+                      "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.file_id=files.file_id AND m.id<>?)");
+            q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+            q.addBindValue(qint64(id));
+            q.addBindValue(qint64(id));
+            if (!q.exec()) { db.rollback(); return false; }
+            q.finish();
         }
         switch (change) {
+        case Edit:
+            if (reaction.trimmed().isEmpty() || reaction.toUtf8().size()>8192) return false;
+            q.prepare("UPDATE messages SET text=?,edited=1 WHERE conversation_id=? AND id=? "
+                      "AND recipient=0 AND deleted=0 AND from_user=? AND transfer_kind='' AND file_id IS NULL");
+            q.addBindValue(reaction);
+            break;
         case React:
             if (reaction.isEmpty()) {
                 q.prepare("DELETE FROM reactions WHERE user_id=? AND message_id IN "
@@ -860,18 +967,33 @@ QFuture<bool> StorageManager::changeMessage(ConversationId conversation, Message
                       "WHERE conversation_id=? AND id=? AND recipient=0 AND deleted=0 AND from_user=?");
             break;
         default:
-            q.prepare("UPDATE messages SET pinned=? WHERE conversation_id=? AND id=? AND recipient=0 AND deleted=0");
+            if (change==Pin) {
+                q.prepare("SELECT 1 FROM (SELECT CASE WHEN u.service='news' THEN -1 WHEN w.until_ms>? "
+                          "THEN p.pins_premium ELSE p.pins_free END AS cap,u.id FROM users u "
+                          "JOIN plan_price p ON p.id=1 LEFT JOIN wallets w ON w.uid=u.id WHERE u.id=?) plan "
+                          "WHERE plan.cap<0 OR (SELECT count(*) FROM messages m "
+                          "LEFT JOIN cleared_chats c ON c.user_id=m.pinned_by AND c.conversation_id=m.conversation_id "
+                          "WHERE m.conversation_id=? AND m.pinned_by=plan.id AND m.pinned=1 AND m.deleted=0 "
+                          "AND m.id>coalesce(c.through_id,0))<plan.cap");
+                q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+                q.addBindValue(qint64(user));
+                q.addBindValue(qint64(conversation));
+                if (!q.exec() || !q.next()) return false;
+                q.finish();
+            }
+            q.prepare("UPDATE messages SET pinned=?,pinned_by=?,pin_rank=-1 WHERE conversation_id=? AND id=? AND recipient=0 AND deleted=0"
+                      + QString(change==Pin ? " AND pinned=0" : ""));
             q.addBindValue(int(change == Pin));
+            q.addBindValue(change==Pin ? qint64(user) : 0LL);
         }
         q.addBindValue(qint64(conversation));
         q.addBindValue(qint64(id));
-        if (change == Delete) q.addBindValue(qint64(user));
+        if (change == Delete || change == Edit) q.addBindValue(qint64(user));
         const bool changed=q.exec() && q.numRowsAffected()>0;
-        if (change!=Delete) return changed;
         q.finish();
-        if (changed && db.commit()) return true;
-        db.rollback();
-        return false;
+        if (change==Delete && (!changed || !db.commit())) { db.rollback(); return false; }
+        if (changed) Q_EMIT messageChanged(conversation);
+        return changed;
     });
 }
 
@@ -906,6 +1028,7 @@ QFuture<MessageRecord> StorageManager::saveMessage(const MessageRecord &message)
             find.addBindValue(qint64(saved.fromUser));
             find.addBindValue(saved.clientMsgId);
             if (find.exec() && find.next()) {
+                saved.replay = true;
                 saved.id = find.value(0).toULongLong();
                 saved.conversationId = find.value(1).toULongLong();
                 saved.fromUser = find.value(2).toULongLong();
@@ -925,8 +1048,11 @@ QFuture<MessageRecord> StorageManager::saveMessage(const MessageRecord &message)
             QSqlQuery file(db);
             file.prepare("SELECT f.mime,f.size,a.room FROM files f LEFT JOIN admin_uploads a ON a.file_id=f.file_id WHERE f.file_id=?");
             file.addBindValue(saved.fileId);
-            if (!file.exec()) allowed=false;
-            else if (file.next()) {
+            if (!file.exec() || !file.next()) {
+                db.rollback();
+                saved.error=tr("This file is no longer available. Upload it again.");
+                return saved;
+            } else {
                 // A free admin upload cannot be redirected to a different chat.
                 if (!file.value(2).isNull() && file.value(2).toULongLong()!=saved.conversationId) allowed=false;
                 // A completing upload can consume the last available byte.
@@ -935,7 +1061,7 @@ QFuture<MessageRecord> StorageManager::saveMessage(const MessageRecord &message)
                     QSqlQuery prior(db);
                     prior.prepare("SELECT 1 FROM messages WHERE file_id=? LIMIT 1");
                     prior.addBindValue(saved.fileId);
-                    if (!prior.exec() || (prior.next() && !accounts::meter(db,saved.fromUser,"files",0,0,true))) allowed=false;
+                    if (!prior.exec() || (prior.next() && !accounts::meter(db,saved.fromUser,accounts::attachmentTraffic(file.value(0).toString()),0,0,true))) allowed=false;
                 }
                 if (!admin && file.value(0).toString().startsWith("image/"))
                     allowed=allowed && accounts::meter(db,saved.fromUser,"images",1,file.value(1).toLongLong());
@@ -966,8 +1092,39 @@ QFuture<MessageRecord> StorageManager::saveMessage(const MessageRecord &message)
         if (!q.next()) { db.rollback(); return MessageRecord{}; }
         saved.id = q.value(0).toULongLong();
         q.finish();
+        if (!saved.fileId.isEmpty()) {
+            q.prepare("UPDATE files SET orphan_ms=0 WHERE file_id=? AND complete=1 AND owner=?");
+            q.addBindValue(saved.fileId);
+            q.addBindValue(qint64(saved.fromUser));
+            if (!q.exec() || q.numRowsAffected()!=1) { db.rollback(); return MessageRecord{}; }
+        }
         if (!db.commit()) { db.rollback(); return MessageRecord{}; }
         return saved;
+    });
+}
+
+QFuture<QList<proto::PinPreview>> StorageManager::pins(ConversationId room,UserId viewer,MessageId before)
+{
+    return post<QList<proto::PinPreview>>([this,room,viewer,before] {
+        QList<proto::PinPreview> result;
+        const auto db=QSqlDatabase::database(m_connectionName,false);
+        if (!chatAccess(db,room,viewer,false)) return result;
+        QSqlQuery q(db);
+        q.prepare("SELECT m.id,m.pinned_by,substr(coalesce(nullif(m.text,''),f.name),1,120) FROM messages m "
+                  "LEFT JOIN files f ON f.file_id=m.file_id LEFT JOIN cleared_chats h ON h.conversation_id=m.conversation_id AND h.user_id=? "
+                  "WHERE m.conversation_id=? AND m.id>coalesce(h.through_id,0) AND m.id<? AND m.pinned=1 "
+                  "AND m.recipient=0 AND m.deleted=0 ORDER BY m.id DESC LIMIT 101");
+        q.addBindValue(qint64(viewer));
+        q.addBindValue(qint64(room));
+        q.addBindValue(before ? qint64(before) : std::numeric_limits<qint64>::max());
+        if (q.exec()) while (q.next()) {
+            proto::PinPreview item;
+            item.set_id(q.value(0).toULongLong());
+            item.set_pinned_by(q.value(1).toULongLong());
+            item.set_preview(q.value(2).toString().simplified().toStdString());
+            result.append(item);
+        }
+        return result;
     });
 }
 
@@ -980,7 +1137,7 @@ QFuture<QList<MessageRecord>> StorageManager::history(ConversationId conversatio
             SELECT m.id, m.conversation_id, m.from_user, m.client_msg_id, m.text, m.file_id, m.timestamp_ms,
                    m.reply_to, m.pinned, m.deleted, substr(coalesce(nullif(p.text,''),f.name),1,120),
                    EXISTS(SELECT 1 FROM chat_reads r WHERE r.conversation_id=m.conversation_id
-                          AND r.user_id<>m.from_user AND r.last_seen>=m.id), author.display_name
+                          AND r.user_id<>m.from_user AND r.last_seen>=m.id), author.display_name,m.edited,m.transfer_kind
               FROM messages m JOIN users author ON author.id=m.from_user
               LEFT JOIN cleared_chats h ON h.user_id=? AND h.conversation_id=m.conversation_id
               LEFT JOIN messages p ON p.id=m.reply_to AND p.recipient=0 AND p.deleted=0 AND p.id>coalesce(h.through_id,0)
@@ -1007,6 +1164,8 @@ QFuture<QList<MessageRecord>> StorageManager::history(ConversationId conversatio
             m.timestampMs = q.value(6).toLongLong();
             m.replyTo = q.value(7).toULongLong();
             m.pinned = q.value(8).toBool();
+            m.edited = q.value(13).toBool();
+            m.transferKind=q.value(14).toString();
             m.deleted = q.value(9).toBool();
             m.replyPreview = q.value(10).toString();
             m.seen = q.value(11).toBool();
@@ -1077,51 +1236,50 @@ QFuture<bool> StorageManager::canReadFile(const QString &fileId, UserId user)
     });
 }
 
+QString StorageManager::defaultAttachmentRoot() const
+{
+    return m_databasePath.isEmpty() ? QString() : QFileInfo(m_databasePath).absoluteDir().filePath("blobs");
+}
+
+QFuture<QString> StorageManager::attachmentRoot(qint64 size,QString hash)
+{
+    return post<QString>([this,size,hash] {
+        const auto root=defaultAttachmentRoot();
+        return attachments::selectFolder(QSqlDatabase::database(m_connectionName,false),root,size,hash);
+    });
+}
+
+QFuture<QString> StorageManager::setAttachmentFolder(QString path,qint64 quota,bool create)
+{
+    return post<QString>([this,path,quota,create] {
+        const auto root=defaultAttachmentRoot();
+        return attachments::setFolder(QSqlDatabase::database(m_connectionName,false),root,path,quota,create);
+    });
+}
+
+QFuture<qint64> StorageManager::storageLimit(UserId owner)
+{
+    return post<qint64>([this,owner] {
+        return attachments::limit(QSqlDatabase::database(m_connectionName,false),owner);
+    });
+}
+
+QFuture<QVariantMap> StorageManager::storageReport(Cleanup mode,qint64 nowMs)
+{
+    return post<QVariantMap>([this,mode,nowMs] {
+        const auto root=defaultAttachmentRoot();
+        return attachments::report(QSqlDatabase::database(m_connectionName,false),root,*this,mode,
+                                   nowMs>0 ? nowMs : QDateTime::currentMSecsSinceEpoch());
+    });
+}
+
 QFuture<bool> StorageManager::saveFile(const FileRecord &file,bool bill)
 {
-    return post<bool>([this, file,bill] {
-        // A concurrent space deletion may have removed a deduplication candidate.
-        if (file.complete && QFileInfo(file.blobPath).size()!=qint64(file.size)) return false;
-        auto db=QSqlDatabase::database(m_connectionName,false);
-        if (bill) {
-            if (!db.transaction()) return false;
-            if (file.adminRoom) {
-                QSqlQuery tag(db);
-                tag.prepare("INSERT INTO admin_uploads(file_id,room) VALUES(?,?)");
-                tag.addBindValue(file.fileId);
-                tag.addBindValue(qint64(file.adminRoom));
-                if (!adminChat(db,file.owner,file.adminRoom) || !tag.exec()) { db.rollback(); return false; }
-            } else if (!accounts::meter(db,file.owner,"files",1,file.size) ||
-                (file.mime.startsWith("video/") && !accounts::meter(db,file.owner,"videos",1,file.size))) {
-                db.rollback();
-                return false;
-            }
-        }
-        QSqlQuery q(db);
-        q.prepare(QStringLiteral(
-            "INSERT INTO files (file_id, name, mime, sha256, blob_path, size, received, owner, complete, created_ms) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(file_id) DO UPDATE SET "
-            "name=excluded.name, mime=excluded.mime, sha256=excluded.sha256, "
-            "blob_path=excluded.blob_path, size=excluded.size, received=excluded.received, "
-            "owner=excluded.owner, complete=excluded.complete"));
-        q.addBindValue(file.fileId);
-        q.addBindValue(file.name);
-        q.addBindValue(file.mime);
-        q.addBindValue(file.sha256);
-        q.addBindValue(file.blobPath);
-        q.addBindValue(qint64(file.size));
-        q.addBindValue(qint64(file.received));
-        q.addBindValue(qint64(file.owner));
-        q.addBindValue(file.complete ? 1 : 0);
-        q.addBindValue(file.createdMs == 0 ? QDateTime::currentMSecsSinceEpoch() : file.createdMs);
-        if (!q.exec()) {
-            qCWarning(lcStorage) << "saveFile failed:" << q.lastError().text();
-            if (bill) db.rollback();
-            return false;
-        }
-        if (bill && !db.commit()) { db.rollback(); return false; }
-        return true;
+    return post<bool>([this,file,bill] {
+        const auto db=QSqlDatabase::database(m_connectionName,false);
+        if (file.adminRoom && !adminChat(db,file.owner,file.adminRoom)) return false;
+        const auto root=defaultAttachmentRoot();
+        return attachments::save(db,root,*this,file,bill);
     });
 }
 
@@ -1259,7 +1417,8 @@ QFuture<bool> StorageManager::closeMeeting(const QString &meetingId)
         if (meetingId.isEmpty())
             return false;
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
-        q.prepare(QStringLiteral("UPDATE meetings SET active = 0 WHERE meeting_id = ?"));
+        q.prepare(QStringLiteral("UPDATE meetings SET active=0, ended_ms=CASE WHEN active=1 THEN ? ELSE ended_ms END WHERE meeting_id=?"));
+        q.addBindValue(QDateTime::currentMSecsSinceEpoch());
         q.addBindValue(meetingId);
         if (!q.exec()) {
             qCWarning(lcStorage) << "closeMeeting failed:" << q.lastError().text();
@@ -1279,6 +1438,10 @@ bool StorageManager::openDatabase()
         db.setConnectOptions(m_database.verifyTls ? "connect_timeout=5;sslmode=verify-full"
                                                   : "connect_timeout=5;sslmode=prefer");
         if (!db.open(m_database.user, m_database.password)) {
+            const QString error=db.lastError().databaseText();
+            m_schemaStatus=!db.isValid() ? tr("PostgreSQL driver unavailable. Check QPSQL and libpq.")
+                : error.contains("password",Qt::CaseInsensitive) ? tr("PostgreSQL requires a valid password for this user. Enter it again or check pgpass.conf.")
+                : tr("PostgreSQL connection failed. Check host, port, database, user and TLS settings.");
             qCWarning(lcStorage) << "PostgreSQL connection failed" << db.lastError().nativeErrorCode();
             return false;
         }
@@ -1309,27 +1472,19 @@ bool StorageManager::openDatabase()
     return true;
 }
 
-bool StorageManager::migrate()
+namespace {
+// Append new steps here. Never reuse a version number or edit an applied step.
+// This is the complete path for both a clean install and every supported upgrade.
+struct Migration {
+    int version;
+    QString name;
+    QStringList sql;
+};
+
+QList<Migration> migrations(bool pg)
 {
-    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
-    QSqlQuery q(db);
-
-    const bool pg = m_database.postgres;
-    if (pg && (!q.exec("CREATE SCHEMA IF NOT EXISTS qtmeet")
-            || !q.exec("CREATE TABLE IF NOT EXISTS qtmeet.schema_version (version INTEGER PRIMARY KEY)"))) {
-        qCCritical(lcStorage) << "Cannot initialize qtmeet schema" << q.lastError().text();
-        return false;
-    }
-    if (!q.exec(pg ? "SELECT coalesce(max(version),0) FROM qtmeet.schema_version" : "PRAGMA user_version") || !q.next()) {
-        qCCritical(lcStorage) << "Cannot read schema version:" << q.lastError().text();
-        return false;
-    }
-    const int version = q.value(0).toInt();
-    q.finish();
-    if (version >= kSchemaVersion)
-        return version == kSchemaVersion;
-
-    const QStringList v1 = {
+    QList<Migration> steps;
+    steps.append({1, "Core tables", {
         QStringLiteral(R"(CREATE TABLE users (
             id            INTEGER PRIMARY KEY AUTOINCREMENT,
             username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
@@ -1383,88 +1538,212 @@ bool StorageManager::migrate()
             active          INTEGER NOT NULL DEFAULT 1,
             created_ms      INTEGER NOT NULL))"),
 
-    };
-    QStringList statements;
-    if (version < 1) statements = v1;
-    if (version < 2)
-        statements << QStringLiteral("ALTER TABLE users ADD COLUMN approved INTEGER NOT NULL DEFAULT 1")
-                   << QStringLiteral("CREATE INDEX IF NOT EXISTS idx_messages_file ON messages(file_id) WHERE file_id IS NOT NULL");
-    if (version < 3)
-        statements << "ALTER TABLE messages ADD COLUMN reply_to BIGINT"
-                   << "ALTER TABLE messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"
-                   << "ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0"
-                   << "CREATE TABLE chat_reads (conversation_id BIGINT NOT NULL, user_id BIGINT NOT NULL, last_seen BIGINT NOT NULL, PRIMARY KEY(conversation_id,user_id))";
-    if (version < 4)
-        statements << "CREATE TABLE reactions (message_id BIGINT NOT NULL, user_id BIGINT NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY(message_id,user_id))";
-    if (version < 5)
-        statements << "CREATE TABLE chat_spaces (conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, "
-                      "title TEXT NOT NULL, owner_id BIGINT NOT NULL REFERENCES users(id), archived INTEGER NOT NULL DEFAULT 0)"
-                   << "CREATE TABLE chat_applications (conversation_id BIGINT NOT NULL REFERENCES chat_spaces(conversation_id) ON DELETE CASCADE, "
-                      "user_id BIGINT NOT NULL REFERENCES users(id), applied_ms BIGINT NOT NULL, PRIMARY KEY(conversation_id,user_id))"
-                   << "CREATE TABLE chat_writers (conversation_id BIGINT NOT NULL REFERENCES chat_spaces(conversation_id) ON DELETE CASCADE, "
-                      "user_id BIGINT NOT NULL REFERENCES users(id), PRIMARY KEY(conversation_id,user_id))";
-    if (version < 6)
-        statements << "ALTER TABLE users ADD COLUMN service TEXT NOT NULL DEFAULT ''"
-                   << "ALTER TABLE users ADD COLUMN restricted_until BIGINT NOT NULL DEFAULT 0"
-                   << "ALTER TABLE users ADD COLUMN bot_hash TEXT"
-                   << "CREATE UNIQUE INDEX idx_bot_hash ON users(bot_hash)"
-                   << "ALTER TABLE chat_spaces ADD COLUMN departing INTEGER NOT NULL DEFAULT 0"
-                   << "ALTER TABLE chat_spaces ADD COLUMN picture TEXT NOT NULL DEFAULT ''";
-    if (version < 7)
-        statements << "ALTER TABLE users ADD COLUMN birthday TEXT NOT NULL DEFAULT ''"
-                   << "CREATE TABLE blocked_peers (user_id BIGINT NOT NULL REFERENCES users(id), peer BIGINT NOT NULL REFERENCES users(id), PRIMARY KEY(user_id,peer))"
-                   << "CREATE TABLE cleared_chats (user_id BIGINT NOT NULL REFERENCES users(id), conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, through_id BIGINT NOT NULL, removed INTEGER NOT NULL, PRIMARY KEY(user_id,conversation_id))";
-    if (version < 8)
-        statements << "CREATE TABLE audit_deleted (message_id BIGINT PRIMARY KEY, conversation_id BIGINT NOT NULL, "
-                      "author_id BIGINT NOT NULL, body TEXT, attachment TEXT, sent_ms BIGINT NOT NULL, deleted_ms BIGINT NOT NULL)"
-                   << "CREATE INDEX idx_audit_chat ON audit_deleted(conversation_id,message_id)"
-                   << "CREATE TABLE audit_rooms (conversation_id BIGINT PRIMARY KEY, kind INTEGER NOT NULL, title TEXT NOT NULL)"
-                   << "CREATE INDEX idx_chat_clear ON cleared_chats(conversation_id,through_id)";
-    if (version < 9) statements << accounts::schema();
-    if (version < 10)
-        statements << "ALTER TABLE users ADD COLUMN role_name TEXT NOT NULL DEFAULT 'Member'"
-                   << "ALTER TABLE users ADD COLUMN can_group INTEGER NOT NULL DEFAULT 1"
-                   << "ALTER TABLE users ADD COLUMN can_channel INTEGER NOT NULL DEFAULT 1";
-    if (version < 11)
-        statements << "ALTER TABLE plan_price ADD COLUMN monthly_bytes BIGINT NOT NULL DEFAULT 5000000000"
-                   << "ALTER TABLE plan_price ADD COLUMN shared_mode INTEGER NOT NULL DEFAULT 1"
-                   << "ALTER TABLE plan_price ADD COLUMN reset_price BIGINT NOT NULL DEFAULT 50"
-                   << "ALTER TABLE plan_price ADD COLUMN free_mask INTEGER NOT NULL DEFAULT 0"
-                   << "ALTER TABLE wallets ADD COLUMN cycle_start BIGINT NOT NULL DEFAULT 0"
-                   << "CREATE TABLE admin_uploads(file_id TEXT PRIMARY KEY, room BIGINT NOT NULL)"
-                   << "INSERT INTO free_limits(kind,unit) VALUES('channels',1),('chat_downloads',1)";
-    if (version < 12)
-        statements << "CREATE TABLE gift_receipts(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id BIGINT NOT NULL REFERENCES users(id),"
+    }});
+    if (pg) steps.last().sql << "CREATE UNIQUE INDEX users_folded_name ON users(lower(username))";
+    steps.append({2, "User approval", {
+        QStringLiteral("ALTER TABLE users ADD COLUMN approved INTEGER NOT NULL DEFAULT 1"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_messages_file ON messages(file_id) WHERE file_id IS NOT NULL")}});
+    steps.append({3, "Replies and read receipts", {
+        "ALTER TABLE messages ADD COLUMN reply_to BIGINT",
+        "ALTER TABLE messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
+        "CREATE TABLE chat_reads (conversation_id BIGINT NOT NULL, user_id BIGINT NOT NULL, last_seen BIGINT NOT NULL, PRIMARY KEY(conversation_id,user_id))"}});
+    steps.append({4, "Reactions", {
+        "CREATE TABLE reactions (message_id BIGINT NOT NULL, user_id BIGINT NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY(message_id,user_id))"}});
+    steps.append({5, "Groups and channels", {
+        "CREATE TABLE chat_spaces (conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, "
+                      "title TEXT NOT NULL, owner_id BIGINT NOT NULL REFERENCES users(id), archived INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE chat_applications (conversation_id BIGINT NOT NULL REFERENCES chat_spaces(conversation_id) ON DELETE CASCADE, "
+                      "user_id BIGINT NOT NULL REFERENCES users(id), applied_ms BIGINT NOT NULL, PRIMARY KEY(conversation_id,user_id))",
+        "CREATE TABLE chat_writers (conversation_id BIGINT NOT NULL REFERENCES chat_spaces(conversation_id) ON DELETE CASCADE, "
+                      "user_id BIGINT NOT NULL REFERENCES users(id), PRIMARY KEY(conversation_id,user_id))"}});
+    steps.append({6, "Service accounts", {
+        "ALTER TABLE users ADD COLUMN service TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN restricted_until BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN bot_hash TEXT",
+        "CREATE UNIQUE INDEX idx_bot_hash ON users(bot_hash)",
+        "ALTER TABLE chat_spaces ADD COLUMN departing INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE chat_spaces ADD COLUMN picture TEXT NOT NULL DEFAULT ''"}});
+    steps.append({7, "Personal chats", {
+        "ALTER TABLE users ADD COLUMN birthday TEXT NOT NULL DEFAULT ''",
+        "CREATE TABLE blocked_peers (user_id BIGINT NOT NULL REFERENCES users(id), peer BIGINT NOT NULL REFERENCES users(id), PRIMARY KEY(user_id,peer))",
+        "CREATE TABLE cleared_chats (user_id BIGINT NOT NULL REFERENCES users(id), conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, through_id BIGINT NOT NULL, removed INTEGER NOT NULL, PRIMARY KEY(user_id,conversation_id))"}});
+    steps.append({8, "Message audit", {
+        "CREATE TABLE audit_deleted (message_id BIGINT PRIMARY KEY, conversation_id BIGINT NOT NULL, "
+                      "author_id BIGINT NOT NULL, body TEXT, attachment TEXT, sent_ms BIGINT NOT NULL, deleted_ms BIGINT NOT NULL)",
+        "CREATE INDEX idx_audit_chat ON audit_deleted(conversation_id,message_id)",
+        "CREATE TABLE audit_rooms (conversation_id BIGINT PRIMARY KEY, kind INTEGER NOT NULL, title TEXT NOT NULL)",
+        "CREATE INDEX idx_chat_clear ON cleared_chats(conversation_id,through_id)"}});
+    steps.append({9, "Wallet and plans", accounts::schema()});
+    steps.append({10, "Creation rights", {
+        "ALTER TABLE users ADD COLUMN role_name TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN can_group INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE users ADD COLUMN can_channel INTEGER NOT NULL DEFAULT 1"}});
+    steps.append({11, "Network allowances", {
+        "ALTER TABLE plan_price ADD COLUMN monthly_bytes BIGINT NOT NULL DEFAULT 5000000000",
+        "ALTER TABLE plan_price ADD COLUMN shared_mode INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE plan_price ADD COLUMN reset_price BIGINT NOT NULL DEFAULT 50",
+        "ALTER TABLE plan_price ADD COLUMN free_mask INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE wallets ADD COLUMN cycle_start BIGINT NOT NULL DEFAULT 0",
+        "CREATE TABLE admin_uploads(file_id TEXT PRIMARY KEY, room BIGINT NOT NULL)",
+        "INSERT INTO free_limits(kind,unit) VALUES('channels',1),('chat_downloads',1)"}});
+    steps.append({12, "Gift receipts", {
+        "CREATE TABLE gift_receipts(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id BIGINT NOT NULL REFERENCES users(id),"
                       "sender_id BIGINT NOT NULL REFERENCES users(id),item BIGINT NOT NULL REFERENCES collectibles(id),"
-                      "quantity BIGINT NOT NULL CHECK(quantity>0),received_ms BIGINT NOT NULL)"
-                   << "CREATE INDEX gift_owner ON gift_receipts(owner_id,item,id)";
-    if (pg) {
-        for (QString &sql : statements) {
-            sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
-               .replace(" COLLATE NOCASE", "").replace("BLOB", "BYTEA").replace("INTEGER", "BIGINT");
-        }
-        if (version < 1) statements << "CREATE UNIQUE INDEX users_folded_name ON users(lower(username))";
-        statements << QStringLiteral("INSERT INTO qtmeet.schema_version VALUES (%1)").arg(kSchemaVersion);
-    } else {
-        statements << QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion);
-    }
+                      "quantity BIGINT NOT NULL CHECK(quantity>0),received_ms BIGINT NOT NULL)",
+        "CREATE INDEX gift_owner ON gift_receipts(owner_id,item,id)"}});
+    steps.append({13, "Optional roles", {"UPDATE users SET role_name='' WHERE role_name='Member' AND service=''"}});
+    if (pg) steps.last().sql << "ALTER TABLE users ALTER COLUMN role_name SET DEFAULT ''";
+    steps.append({14, "Gift sender lookup", {"CREATE INDEX idx_gifts_sender ON gift_receipts(sender_id)"}});
+    const auto now=QDateTime::currentMSecsSinceEpoch();
+    steps.append({15, "Attachment quotas and retention", {
+        "ALTER TABLE plan_price ADD COLUMN storage_free BIGINT NOT NULL DEFAULT 3000000000",
+        "ALTER TABLE plan_price ADD COLUMN storage_premium BIGINT NOT NULL DEFAULT 15000000000",
+        "ALTER TABLE plan_price ADD COLUMN meeting_days INTEGER NOT NULL DEFAULT 7",
+        "ALTER TABLE plan_price ADD COLUMN grace_hours INTEGER NOT NULL DEFAULT 24",
+        "ALTER TABLE plan_price ADD COLUMN cleanup_auto INTEGER NOT NULL DEFAULT 1",
+        "UPDATE plan_price SET monthly_bytes=10000000000 WHERE monthly_bytes=5000000000",
+        "ALTER TABLE meetings ADD COLUMN ended_ms BIGINT NOT NULL DEFAULT 0",
+        QString("UPDATE meetings SET ended_ms=%1 WHERE active=0").arg(now),
+        "CREATE INDEX idx_meeting_end ON meetings(active,ended_ms,conversation_id)",
+        "ALTER TABLE files ADD COLUMN orphan_ms BIGINT NOT NULL DEFAULT 0",
+        QString("UPDATE files SET orphan_ms=%1 WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.file_id=files.file_id)").arg(now),
+        "CREATE INDEX idx_files_orphan ON files(orphan_ms)",
+        "CREATE INDEX idx_files_owner ON files(owner,sha256,created_ms)",
+        "CREATE TABLE blob_cleanup(sha256 TEXT PRIMARY KEY, due_ms BIGINT NOT NULL)"
+    }});
+    steps.append({16, "Attachment folders and pin ownership", {
+        "CREATE TABLE attachment_folders(path TEXT PRIMARY KEY,quota BIGINT NOT NULL,added_ms BIGINT NOT NULL)",
+        "INSERT INTO attachment_folders VALUES('',-1,0)",
+        "ALTER TABLE files ADD COLUMN folder TEXT NOT NULL DEFAULT ''",
+        "CREATE INDEX idx_file_folder ON files(folder,sha256)",
+        "ALTER TABLE messages ADD COLUMN pinned_by BIGINT NOT NULL DEFAULT 0",
+        // Legacy pins have no recorded actor. Preserve them without charging the author.
+        "CREATE INDEX idx_room_pins ON messages(conversation_id,pinned_by) WHERE pinned=1"
+    }});
+    steps.append({17, "Profiles, message edits and plan options", {
+        "ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE messages ADD COLUMN transfer_kind TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN avatar_rev BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE chat_spaces ADD COLUMN handle TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE chat_spaces ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+        "CREATE UNIQUE INDEX idx_space_handle ON chat_spaces(handle) WHERE handle<>''",
+        "CREATE TABLE chat_invites(conversation_id BIGINT REFERENCES conversations(id) ON DELETE CASCADE,"
+            "user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,PRIMARY KEY(conversation_id,user_id))",
+        "ALTER TABLE plan_price ADD COLUMN pins_free INTEGER NOT NULL DEFAULT 3",
+        "ALTER TABLE plan_price ADD COLUMN pins_premium INTEGER NOT NULL DEFAULT -1",
+        "ALTER TABLE plan_price ADD COLUMN net_premium BIGINT NOT NULL DEFAULT -1",
+        "ALTER TABLE plan_price ADD COLUMN badge_free INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE plan_price ADD COLUMN badge_premium INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE plan_price ADD COLUMN frame_premium INTEGER NOT NULL DEFAULT 1",
+        "UPDATE attachment_folders SET quota=100000000000 WHERE path='' AND quota=-1"
+    }});
+    steps.append({18, "Chat activity, Premium renewals and gift pricing", {
+        "ALTER TABLE users ADD COLUMN last_active_ms BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE wallets ADD COLUMN reminded_until BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE messages ADD COLUMN pin_rank INTEGER NOT NULL DEFAULT -1",
+        "ALTER TABLE collectibles ADD COLUMN original_price BIGINT NOT NULL DEFAULT 0",
+        "UPDATE collectibles SET original_price=coalesce((SELECT price FROM inventory WHERE seller=0 AND item=collectibles.id),0)",
+        "CREATE INDEX idx_blocked_reverse ON blocked_peers(peer,user_id)"
+    }});
+    return steps;
+}
 
-    if (!db.transaction()) {
-        qCCritical(lcStorage) << "Cannot begin migration:" << db.lastError().text();
+QString dialect(QString sql, bool postgres)
+{
+    if (postgres)
+        sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+           .replace(" COLLATE NOCASE", "").replace("BLOB", "BYTEA").replace("INTEGER", "BIGINT");
+    return sql;
+}
+} // namespace
+
+bool StorageManager::migrate()
+{
+    const bool pg=m_database.postgres;
+    const auto steps=migrations(pg);
+    const int latest=steps.size();
+    auto db=QSqlDatabase::database(m_connectionName,false);
+    QSqlQuery q(db);
+    bool locked=false;
+    QString backup;
+    const auto fail=[&](const QString &reason) {
+        const auto error=q.lastError();
+        q.finish();
+        if (locked) QSqlQuery(db).exec("ROLLBACK");
+        m_schemaStatus=reason;
+        qCCritical(lcStorage) << reason << error.text();
         return false;
-    }
-    for (const QString &statement : statements) {
-        if (!q.exec(statement)) {
-            qCCritical(lcStorage) << "Migration failed:" << q.lastError().text() << statement;
-            db.rollback();
-            return false;
+    };
+    for (int i=0;i<latest;++i)
+        if (steps[i].version!=i+1 || steps[i].sql.isEmpty())
+            return fail(tr("Invalid migration sequence at step %1.").arg(i+1));
+
+    // VACUUM INTO includes committed WAL data. It cannot run inside a transaction.
+    // Recheck the version under the write lock before applying any DDL.
+    int observed=0;
+    if (!pg) {
+        if (!q.exec("PRAGMA user_version") || !q.next()) return fail(tr("Cannot read the SQLite schema version."));
+        observed=q.value(0).toInt();
+        q.finish();
+        if (observed>0 && observed<latest && QFileInfo(m_databasePath).isFile()) {
+            const QString dir=QFileInfo(m_databasePath).absolutePath()+"/backups";
+            backup=dir+"/"+QFileInfo(m_databasePath).fileName()+QString(".v%1-").arg(observed)
+                +QDateTime::currentDateTimeUtc().toString("yyyyMMdd-hhmmss-zzz")+"-"+QUuid::createUuid().toString(QUuid::Id128).left(8)+".sqlite";
+            if (!QDir().mkpath(dir) || !q.prepare("VACUUM INTO ?"))
+                return fail(tr("Cannot prepare the pre-upgrade backup in %1.").arg(dir));
+            q.addBindValue(backup);
+            if (!q.exec()) return fail(tr("SQLite backup failed. Check free space and permissions in %1.").arg(dir));
+            q.finish();
+            qCInfo(lcStorage) << "Pre-upgrade SQLite backup" << backup;
         }
     }
-    if (!db.commit()) {
-        qCCritical(lcStorage) << "Cannot commit migration:" << db.lastError().text();
-        return false;
+    if (!q.exec(pg ? "BEGIN" : "BEGIN IMMEDIATE")) return fail(tr("Database is busy. Retry after the other server stops."));
+    locked=true;
+    if (pg && (!q.exec("SET LOCAL lock_timeout='10s'") ||
+               !q.exec("SELECT pg_advisory_xact_lock(193700, 417)") ||
+               !q.exec("CREATE SCHEMA IF NOT EXISTS qtmeet") ||
+               !q.exec("CREATE TABLE IF NOT EXISTS qtmeet.schema_version (version INTEGER PRIMARY KEY)")))
+        return fail(tr("Could not lock or initialize the PostgreSQL qtmeet schema."));
+    if (!q.exec(pg ? "SELECT coalesce(max(version),0) FROM qtmeet.schema_version" : "PRAGMA user_version") || !q.next())
+        return fail(tr("Cannot read the database schema version."));
+    const int version=q.value(0).toInt();
+    q.finish();
+    if (version<0 || version>latest)
+        return fail(tr("Database schema %1 is incompatible. This build supports up to %2. Use a matching or newer server.").arg(version).arg(latest));
+    if (!pg && version!=observed && version!=latest)
+        return fail(tr("The database changed during backup. Retry the upgrade."));
+    if (version==0) {
+        if (!q.exec(pg ? "SELECT 1 FROM information_schema.tables WHERE table_schema='qtmeet' AND table_name<>'schema_version' LIMIT 1"
+                       : "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1") || q.next())
+            return fail(tr("This nonempty database has no QtMeet version. Restore its versioned backup or choose an empty database."));
+        q.finish();
     }
-    qCInfo(lcStorage) << "Database schema migrated to version" << kSchemaVersion;
+    if (version<latest && !q.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_ms BIGINT NOT NULL)"))
+        return fail(tr("Cannot create the migration history."));
+    for (const auto &step:steps) {
+        if (step.version<=version) continue;
+        const auto failure=tr("Migration %1 (%2) failed. Rolled back to schema %3. See the server log.")
+                               .arg(step.version).arg(step.name).arg(version);
+        for (const auto &sql:step.sql)
+            if (!q.exec(dialect(sql,pg))) return fail(failure);
+        if (!q.prepare("INSERT INTO schema_migrations(version,name,applied_ms) VALUES (?,?,?)")) return fail(failure);
+        q.addBindValue(step.version);
+        q.addBindValue(step.name);
+        q.addBindValue(QDateTime::currentMSecsSinceEpoch());
+        if (!q.exec() || !q.exec(pg ? QString("INSERT INTO qtmeet.schema_version(version) VALUES (%1)").arg(step.version)
+                                    : QString("PRAGMA user_version=%1").arg(step.version)))
+            return fail(failure);
+    }
+    if (!q.exec("SELECT max(version) FROM schema_migrations") || !q.next() || q.value(0).toInt()!=latest)
+        return fail(tr("The migration history does not match the schema. Restore a consistent backup."));
+    q.finish();
+    if (!q.exec("COMMIT")) return fail(tr("Cannot commit the database upgrade."));
+    m_schemaStatus=version==latest ? tr("Schema %1 is current.").arg(latest)
+        : !version ? tr("Created schema %1.").arg(latest) : tr("Migrated schema %1 to %2.").arg(version).arg(latest);
+    if (!backup.isEmpty()) m_schemaStatus+=tr(" Backup in %1.").arg(QFileInfo(backup).absolutePath());
+    qCInfo(lcStorage) << m_schemaStatus;
     return true;
 }
 

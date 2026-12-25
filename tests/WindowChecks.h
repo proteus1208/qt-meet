@@ -32,13 +32,8 @@ inline void checkDesktopFrame(QQuickWindow *window)
     QCOMPARE(frame.bottom-frame.top,client.bottom);
     const auto normal=window->geometry();
     auto *header=window->findChild<QObject *>("desktopHeader");
-    auto *layouts=window->findChild<QObject *>("windowLayouts");
-    QVERIFY(header && layouts);
-    if (window->isActive() && window->screen()->availableGeometry().width()>=window->minimumWidth()*2) {
-        QVERIFY(QMetaObject::invokeMethod(header,"showLayouts"));
-        QTRY_VERIFY(layouts->property("visible").toBool());
-        QVERIFY(QMetaObject::invokeMethod(layouts,"close"));
-    }
+    QVERIFY(header);
+    QVERIFY(!window->findChild<QObject *>("windowLayouts"));
     SendMessageW(handle,WM_NCLBUTTONDOWN,HTMAXBUTTON,0);
     SendMessageW(handle,WM_LBUTTONUP,0,MAKELPARAM(client.right-qRound(69*window->devicePixelRatio()),qRound(20*window->devicePixelRatio())));
     QTRY_COMPARE(window->visibility(),QWindow::Maximized);

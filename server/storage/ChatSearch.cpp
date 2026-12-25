@@ -4,6 +4,7 @@
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QDateTime>
+#include <QUrl>
 #include <limits>
 
 namespace qm {
@@ -138,11 +139,11 @@ std::optional<proto::ChatSearchRes> searchVisible(QSqlDatabase db,UserId viewer,
     return out;
 }
 
-QVariantMap auditMessages(QSqlDatabase db,ConversationId room,const QString &query,bool removedOnly,MessageId before)
+QVariantMap auditMessages(QSqlDatabase db,ConversationId room,const QString &query,bool removedOnly,MessageId after)
 {
     const QVariantMap failed{{"error",QObject::tr("Could not read the audit history.")}};
     QVariantMap page;
-    if (!before) {
+    if (!after) {
         QSqlQuery rooms(db);
         if (!run(rooms,R"(
             SELECT c.id,c.kind,coalesce(s.title,mt.title,
@@ -165,22 +166,23 @@ QVariantMap auditMessages(QSqlDatabase db,ConversationId room,const QString &que
         page.insert("rooms",entries);
     }
     QString sql=R"(SELECT a.mid,a.cid,a.body,a.attachment,a.sent,a.deleted_at,a.removed,u.display_name,u.username,
-        (SELECT count(*) FROM cleared_chats h WHERE h.conversation_id=a.cid AND h.through_id>=a.mid)
+        (SELECT count(*) FROM cleared_chats h WHERE h.conversation_id=a.cid AND h.through_id>=a.mid),a.photo,a.author
         FROM (
             SELECT m.id AS mid,m.conversation_id AS cid,m.text AS body,f.name AS attachment,
-              m.timestamp_ms AS sent,0 AS deleted_at,m.deleted AS removed,m.from_user AS author
+              m.timestamp_ms AS sent,0 AS deleted_at,m.deleted AS removed,m.from_user AS author,
+              CASE WHEN f.mime IN ('image/jpeg','image/png','image/webp','image/gif') THEN f.blob_path END AS photo
             FROM messages m LEFT JOIN files f ON f.file_id=m.file_id
             WHERE NOT EXISTS (SELECT 1 FROM audit_deleted d WHERE d.message_id=m.id)
             UNION ALL
-            SELECT message_id,conversation_id,body,attachment,sent_ms,deleted_ms,1,author_id FROM audit_deleted
-        ) a JOIN users u ON u.id=a.author WHERE a.mid<?)";
-    QVariantList args{before ? qint64(before) : std::numeric_limits<qint64>::max()};
+            SELECT message_id,conversation_id,body,attachment,sent_ms,deleted_ms,1,author_id,NULL FROM audit_deleted
+        ) a JOIN users u ON u.id=a.author WHERE a.mid>?)";
+    QVariantList args{qint64(after)};
     if (room) { sql+=" AND a.cid=?"; args << qint64(room); }
     if (removedOnly)
         sql+=" AND (a.removed=1 OR EXISTS (SELECT 1 FROM cleared_chats h WHERE h.conversation_id=a.cid AND h.through_id>=a.mid))";
     const auto term=query.trimmed().left(128);
     const auto filter=prefilter(term,{"a.body","a.attachment","u.display_name","u.username"},args);
-    sql+=filter+" ORDER BY a.mid DESC";
+    sql+=filter+" ORDER BY a.mid ASC";
     if (term.isEmpty() || !filter.isEmpty()) sql+=" LIMIT "+QString::number(pageSize+1);
     QSqlQuery q(db);
     if (!run(q,sql,args)) return failed;
@@ -198,7 +200,9 @@ QVariantMap auditMessages(QSqlDatabase db,ConversationId room,const QString &que
             {"body",q.value(2).toString()},{"attachment",q.value(3).toString()},
             {"sent",q.value(4).toLongLong()},{"deletedAt",q.value(5).toLongLong()},
             {"deleted",q.value(6).toBool()},{"author",q.value(7).toString()},
-            {"username",q.value(8).toString()},{"cleared",q.value(9).toInt()}});
+            {"username",q.value(8).toString()},{"cleared",q.value(9).toInt()},
+            {"photo",q.value(10).toString().isEmpty() ? QUrl() : QUrl::fromLocalFile(q.value(10).toString())},
+            {"authorId",q.value(11).toLongLong()}});
     }
     if (q.lastError().isValid()) return failed;
     page.insert("results",results);

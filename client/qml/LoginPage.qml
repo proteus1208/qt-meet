@@ -103,31 +103,7 @@ Item {
         }
     }
 
-    component LoginOption: CheckBox {
-        id: option
-        spacing: page.theme.gapSm
-        leftPadding: 0
-        rightPadding: 0
-        indicator: Rectangle {
-            implicitHeight: 20
-            implicitWidth: 20
-            y: Math.round((option.height - height) / 2)
-            radius: 6
-            color: option.checked ? page.theme.primary : page.theme.surface
-            border.color: option.visualFocus || option.hovered ? page.theme.accent
-                          : option.checked ? page.theme.primary : page.theme.textDim
-            border.width: option.visualFocus ? 2 : 1
-            Behavior on color { ColorAnimation { duration: 110 } }
-            Glyph {
-                anchors.centerIn: parent
-                visible: option.checked
-                name: "check"
-                size: 15
-                color: "white"
-            }
-        }
-        HoverHandler { cursorShape: Qt.PointingHandCursor }
-    }
+    component LoginOption: AppCheckBox {}
 
     component Caption: Label {
         color: page.theme.textMuted

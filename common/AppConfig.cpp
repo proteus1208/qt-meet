@@ -4,9 +4,38 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
+#ifdef Q_OS_WIN
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
+#  include <dpapi.h>
+#  include <QDataStream>
+#endif
 #include <QStandardPaths>
 
 namespace qm {
+
+#ifdef Q_OS_WIN
+// Bind the secret to both the Windows account and the saved connection.
+static QByteArray databaseSecret(QByteArray bytes,const DatabaseSettings &db,bool seal)
+{
+    if (bytes.isEmpty()) return {};
+    QByteArray context;
+    QDataStream out(&context,QIODevice::WriteOnly);
+    out.setVersion(QDataStream::Qt_6_0);
+    out << QStringLiteral("QtMeet/PostgreSQL") << db.host << qint32(db.port) << db.name << db.user << db.verifyTls;
+    DATA_BLOB input{DWORD(bytes.size()),reinterpret_cast<BYTE *>(bytes.data())};
+    DATA_BLOB entropy{DWORD(context.size()),reinterpret_cast<BYTE *>(context.data())};
+    DATA_BLOB output{};
+    const bool ok=seal ? CryptProtectData(&input,L"QtMeet PostgreSQL",&entropy,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&output)
+                       : CryptUnprotectData(&input,nullptr,&entropy,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&output);
+    bytes.fill(0);
+    if (!ok) return {};
+    QByteArray result(reinterpret_cast<const char *>(output.pbData),output.cbData);
+    SecureZeroMemory(output.pbData,output.cbData);
+    LocalFree(output.pbData);
+    return result;
+}
+#endif
 
 bool AppConfig::load(const QString &path)
 {
@@ -77,6 +106,13 @@ bool AppConfig::load(const QString &path)
     db.user = s.value("database/user", "qtmeet").toString();
     db.verifyTls = s.value("database/verifyTls", false).toBool();
     db.password.clear();
+#ifdef Q_OS_WIN
+    if (db.postgres) {
+        auto secret=databaseSecret(s.value("database/protectedPassword").toByteArray(),db,false);
+        db.password=QString::fromUtf8(secret);
+        secret.fill(0);
+    }
+#endif
     m_server.autoAccept = s.value(QStringLiteral("autoAccept"), true).toBool();
     m_server.defaultCallBitrateKbps =
         s.value(QStringLiteral("defaultCallBitrateKbps"), 1200).toInt();
@@ -107,6 +143,13 @@ bool AppConfig::load(const QString &path)
 
 bool AppConfig::save(const QString &path) const
 {
+    QByteArray secret;
+#ifdef Q_OS_WIN
+    if (m_server.database.postgres && !m_server.database.password.isEmpty()) {
+        secret=databaseSecret(m_server.database.password.toUtf8(),m_server.database,true);
+        if (secret.isEmpty()) return false;
+    }
+#endif
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSettings s(path, QSettings::IniFormat);
 
@@ -128,6 +171,8 @@ bool AppConfig::save(const QString &path) const
                m_server.transportMode == TransportMode::Multicast ? 1 : 0);
     s.setValue(QStringLiteral("defaultChannelBitrateKbps"), m_server.defaultChannelBitrateKbps);
     const auto &db = m_server.database;
+    if (secret.isEmpty()) s.remove("database/protectedPassword");
+    else s.setValue("database/protectedPassword",secret);
     s.setValue("database/postgres", db.postgres);
     s.setValue("database/host", db.host);
     s.setValue("database/port", db.port);

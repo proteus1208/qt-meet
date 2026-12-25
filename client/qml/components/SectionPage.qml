@@ -45,7 +45,7 @@ Item {
             spacing: page.theme.gapSm
             model: page.model
             delegate: page.delegate
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ChatScrollBar {}
             Column {
                 anchors.centerIn: parent
                 spacing: page.theme.gap

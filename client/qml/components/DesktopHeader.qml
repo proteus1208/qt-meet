@@ -15,8 +15,6 @@ Rectangle {
     property alias tools: toolsRow.data
     property bool maxHovered: false
     property bool maxPressed: false
-    function showLayouts() { picker.offer() }
-    WindowLayouts { id: picker; host: bar.host; hovering: bar.maxHovered }
     readonly property Theme theme: Theme {}
     readonly property bool windows: Qt.platform.os === "windows"
     readonly property bool maximized: host.visibility === Window.Maximized

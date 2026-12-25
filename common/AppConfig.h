@@ -18,7 +18,7 @@ struct DatabaseSettings
     QString name = QStringLiteral("qtmeet");
     QString user = QStringLiteral("qtmeet");
     bool verifyTls = false;
-    QString password; // Session only. libpq can also use pgpass.conf.
+    QString password; // Protected with Windows DPAPI on save. Empty uses libpq defaults.
 };
 
 struct ServerSettings

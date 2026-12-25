@@ -67,7 +67,7 @@ bool ServerApp::start()
 
     buildComponents();
     if (!m_storage->start().result()) {
-        Q_EMIT errorOccurred(QStringLiteral("Cannot open database %1")
+        Q_EMIT errorOccurred(!m_storage->schemaStatus().isEmpty() ? m_storage->schemaStatus() : QStringLiteral("Cannot open database %1")
                                  .arg(m_settings.database.postgres ? m_settings.database.name : QDir::toNativeSeparators(databasePath())));
         stop();
         return false;
@@ -195,13 +195,40 @@ bool ServerApp::restrictAccount(quint64 user, qint64 until)
     return m_running && m_auth && m_auth->restrictAccount(user,until);
 }
 
-bool ServerApp::sendDirect(quint64 peer, const QString &text)
+bool ServerApp::sendDirect(quint64 peer, const QString &text, quint64 replyTo, const FileRecord *file)
 {
-    if (!m_running || !m_chat || !peer || text.trimmed().isEmpty() || text.size()>8192) return false;
+    if (!m_running || !m_chat || !peer || (!file && text.trimmed().isEmpty()) || text.size()>8192) return false;
     const auto target=m_storage->userById(peer).result();
     if (!target || !target->approved || !target->service.isEmpty()) return false;
     const auto room=m_storage->directConversation(adminId(),peer).result();
-    return room && m_chat->publish(adminId(),room,text.trimmed(),{}).id;
+    if (!room) return false;
+    if (file && (!file->complete || file->owner!=adminId() || !m_storage->saveFile(*file).result())) return false;
+    return m_chat->publish(adminId(),room,text.trimmed(),file ? *file : FileRecord{},replyTo).id;
+}
+
+void ServerApp::directAction(quint64 peer, quint64 message, const QString &action, const QString &emoji)
+{
+    if (!m_running || !m_chat || !peer || !message) return;
+    const bool announcement=peer==adminId() && action=="edit";
+    const auto target=m_storage->userById(peer).result();
+    if (!announcement && (!target || !target->approved || !target->service.isEmpty())) return;
+    const auto room=announcement ? m_news.second : m_storage->directConversation(adminId(),peer).result();
+    if (!room) return;
+    // Use the same membership, reaction and authorship checks as a connected client.
+    auto envelope=EnvelopeFactory::event();
+    auto *a=envelope.mutable_chat_action();
+    if (action=="react") { a->set_kind(proto::ChatAction::REACT); a->set_reaction(emoji.toStdString()); }
+    else if (action=="edit") { a->set_kind(proto::ChatAction::EDIT); a->set_replacement_text(emoji.toStdString()); }
+    else if (action=="pin") a->set_kind(proto::ChatAction::PIN);
+    else if (action=="unpin") a->set_kind(proto::ChatAction::UNPIN);
+    else if (action=="delete") a->set_kind(proto::ChatAction::DELETE_MESSAGE);
+    else if (action=="read") a->set_kind(proto::ChatAction::READ);
+    else return;
+    a->set_conversation_id(room);
+    a->set_message_id(message);
+    RequestContext actor;
+    actor.user=adminId();
+    m_chat->handle(actor,envelope);
 }
 
 bool ServerApp::postNews(const QString &text)
@@ -345,12 +372,41 @@ void ServerApp::buildComponents()
         if (user) m_sessions->sendTo(user,e);
         else m_sessions->broadcastAll(e);
     });
+    connect(storage,&StorageManager::pinRemoved,this,[this,storage](quint64 room,quint64 message) {
+        if (!m_running || storage!=m_storage.get()) return;
+        storage->members(room).then(this,[this,storage,room,message](const QList<UserId> &members) {
+            if (!m_running || storage!=m_storage.get()) return;
+            auto e=EnvelopeFactory::event();
+            auto *a=e.mutable_chat_action();
+            a->set_kind(proto::ChatAction::UNPIN);
+            a->set_conversation_id(room);
+            a->set_message_id(message);
+            m_sessions->broadcast(members,e);
+        });
+    });
     connect(storage,&StorageManager::privateNews,this,[this,storage](quint64 user,const proto::ChatEvt &message) {
         if (!m_running || storage!=m_storage.get()) return;
         auto e=EnvelopeFactory::event();
         *e.mutable_chat_evt()=message;
         m_sessions->sendTo(user,e);
     });
+    connect(storage,&StorageManager::attachmentExpired,this,[this,storage](quint64 user,quint64 room,quint64 id,const QString &text) {
+        if (!m_running || storage!=m_storage.get()) return;
+        auto e=EnvelopeFactory::event();
+        auto *a=e.mutable_chat_action();
+        a->set_kind(proto::ChatAction::ATTACHMENT_EXPIRED);
+        a->set_conversation_id(room);
+        a->set_message_id(id);
+        a->set_replacement_text(text.toStdString());
+        m_sessions->sendTo(user,e);
+    });
+    auto *maintenance=new QTimer(storage);
+    const auto sweep=[this,storage] {
+        if (m_running && storage==m_storage.get()) storage->storageReport(StorageManager::Automatic);
+    };
+    connect(maintenance,&QTimer::timeout,storage,sweep);
+    maintenance->start(15*60*1000);
+    QTimer::singleShot(10000,storage,sweep);
     auto *expiry=new QTimer(storage);
     connect(expiry,&QTimer::timeout,storage,[this,storage] {
         if (m_running) storage->account(0,{{"op","TICK"}},true);
@@ -368,8 +424,7 @@ void ServerApp::buildComponents()
     m_auth = std::make_unique<AuthService>(m_storage.get(), m_sessions.get(), m_http.get(), m_settings);
     m_users = std::make_unique<UserService>(m_storage.get(), m_sessions.get());
     m_chat = std::make_unique<ChatService>(m_storage.get(), m_sessions.get());
-    m_files = std::make_unique<FileService>(m_storage.get(), m_sessions.get(),
-                                            m_settings.dataDir + QStringLiteral("/blobs"));
+    m_files = std::make_unique<FileService>(m_storage.get(), m_sessions.get());
     m_folders = std::make_unique<FolderService>(m_sessions.get(), m_http.get());
     m_folders->setRoot(m_settings.hostedFolder);
 
@@ -389,8 +444,8 @@ void ServerApp::buildComponents()
     m_channels->setStorage(m_storage.get());
     m_channels->setDefaultBitrateKbps(m_settings.defaultChannelBitrateKbps);
 
-    connect(m_sessions.get(), &SessionRegistry::userOnline, m_users.get(), &UserService::onUserOnline);
-    connect(m_sessions.get(), &SessionRegistry::userOffline, m_users.get(), &UserService::onUserOffline);
+    connect(m_sessions.get(),&SessionRegistry::chatActivityChanged,m_users.get(),&UserService::publishPresence);
+    m_dispatcher->registerHandler(proto::Envelope::kPresenceEvt,m_users.get());
     connect(m_sessions.get(), &SessionRegistry::userOffline, m_meetings.get(),
             &MeetingService::onUserOffline);
     connect(m_sessions.get(), &SessionRegistry::userOffline, m_channels.get(),

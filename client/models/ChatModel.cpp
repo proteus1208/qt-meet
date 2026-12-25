@@ -14,6 +14,22 @@ int ChatModel::rowCount(const QModelIndex &parent) const
     return parent.isValid() ? 0 : int(m_items.size());
 }
 
+bool ChatModel::grouped(int previous) const
+{
+    if (previous<0 || previous+1>=m_items.size()) return false;
+    const auto &a=m_items.at(previous).message;
+    const auto &b=m_items.at(previous+1).message;
+    return a.from_user_id()==b.from_user_id() && !a.deleted() && !b.deleted()
+        && qAbs(a.timestamp_ms()-b.timestamp_ms())<=10*60*1000
+        && QDateTime::fromMSecsSinceEpoch(a.timestamp_ms()).date()==QDateTime::fromMSecsSinceEpoch(b.timestamp_ms()).date();
+}
+
+void ChatModel::regroup(int row)
+{
+    if (row>=0 && row<m_items.size())
+        Q_EMIT dataChanged(index(row),index(row),{StartsGroupRole,EndsGroupRole});
+}
+
 QVariant ChatModel::data(const QModelIndex &index, int role) const
 {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size())
@@ -45,6 +61,8 @@ QVariant ChatModel::data(const QModelIndex &index, int role) const
     case SeenRole: return message.seen();
     case ReplyIdRole: return qint64(message.reply_to_id());
     case ReplyPreviewRole: return QString::fromStdString(message.reply_preview());
+    case EditedRole: return message.edited();
+    case TransferRole: return QString::fromStdString(message.transfer_kind());
     case PinnedRole: return message.pinned();
     case DeletedRole: return message.deleted();
     case MessageIdRole:
@@ -57,8 +75,12 @@ QVariant ChatModel::data(const QModelIndex &index, int role) const
         return QString::fromStdString(message.text());
     case TimestampRole:
         return qint64(message.timestamp_ms());
-    case PendingRole:
-        return item.pending;
+    case PendingRole: return item.pending && item.failure.isEmpty();
+    case FailureRole: return item.failure;
+    case ClientIdRole: return QString::fromStdString(message.client_msg_id());
+    case DayRole: return QDateTime::fromMSecsSinceEpoch(message.timestamp_ms()).date().toString(Qt::ISODate);
+    case StartsGroupRole: return !grouped(index.row()-1);
+    case EndsGroupRole: return !grouped(index.row());
     case MimeRole:
         return QString::fromStdString(message.attachment().mime());
     case FileIdRole:
@@ -80,12 +102,13 @@ QHash<int, QByteArray> ChatModel::roleNames() const
         {MessageIdRole, "messageId"},
         {ReactionsRole, "reactions"}, {MyReactionRole, "myReaction"},
         {SeenRole, "seen"}, {ReplyIdRole, "replyId"}, {ReplyPreviewRole, "replyPreview"},
-        {PinnedRole, "pinned"}, {DeletedRole, "deleted"},
+        {EditedRole, "edited"}, {TransferRole,"transferKind"}, {PinnedRole, "pinned"}, {DeletedRole, "deleted"},
         {FromUserIdRole, "fromUserId"},
         {FromMeRole, "fromMe"},
         {TextRole, "text"},
         {TimestampRole, "timestamp"},
-        {PendingRole, "pending"},
+        {PendingRole, "pending"}, {ClientIdRole,"clientId"}, {FailureRole,"failure"},
+        {DayRole,"dayKey"}, {StartsGroupRole,"startsGroup"}, {EndsGroupRole,"endsGroup"},
         {MimeRole, "mime"},
         {FileIdRole, "fileId"},
         {FileNameRole, "fileName"},
@@ -99,23 +122,39 @@ void ChatModel::setContext(ConversationId conversation, UserId me)
     m_me = me;
 }
 
-void ChatModel::appendLocal(const QString &clientMsgId, const QString &text,
-                            const proto::ChatAttachment &attachment)
+void ChatModel::appendLocal(const proto::ChatSend &send, qint64 created, const QString &failure)
 {
+    for (int i=m_items.size()-1;i>=0;--i) {
+        auto &current=m_items[i];
+        if (current.message.from_user_id()!=m_me || current.message.client_msg_id()!=send.client_msg_id()) continue;
+        if (current.pending && current.failure!=failure) {
+            current.failure=failure;
+            Q_EMIT dataChanged(index(i),index(i),{PendingRole,FailureRole});
+        }
+        return;
+    }
     Item item;
-    item.pending = true;
-    item.message.set_client_msg_id(clientMsgId.toStdString());
+    item.pending=true;
+    item.failure=failure;
+    item.message.set_client_msg_id(send.client_msg_id());
     item.message.set_from_user_id(m_me);
     item.message.set_conversation_id(m_conversation);
-    item.message.set_text(text.toStdString());
-    item.message.set_timestamp_ms(QDateTime::currentMSecsSinceEpoch());
-    if (!attachment.file_id().empty() || !attachment.name().empty())
-        *item.message.mutable_attachment() = attachment;
-
-    const int row = int(m_items.size());
-    beginInsertRows({}, row, row);
+    item.message.set_text(send.text());
+    item.message.set_timestamp_ms(created);
+    if (send.has_attachment()) *item.message.mutable_attachment()=send.attachment();
+    if (send.reply_to_id()) {
+        item.message.set_reply_to_id(send.reply_to_id());
+        const int parent=rowForMessage(send.reply_to_id());
+        if (parent>=0) {
+            const auto &m=m_items.at(parent).message;
+            item.message.set_reply_preview(m.text().empty()?m.attachment().name():m.text());
+        }
+    }
+    const int row=rowCount();
+    beginInsertRows({},row,row);
     m_items.append(item);
     endInsertRows();
+    regroup(row-1);
 }
 
 void ChatModel::reject(const QString &clientMsgId)
@@ -125,6 +164,8 @@ void ChatModel::reject(const QString &clientMsgId)
         beginRemoveRows({},i,i);
         m_items.removeAt(i);
         endRemoveRows();
+        regroup(i-1);
+        regroup(i);
         return;
     }
 }
@@ -138,13 +179,32 @@ void ChatModel::appendOrConfirm(const proto::ChatEvt &message)
     if (m_conversation == 0 && message.conversation_id() != 0)
         m_conversation = message.conversation_id();
 
-    const QString clientId = QString::fromStdString(message.client_msg_id());
-    if (!clientId.isEmpty()) {
+    // Keep confirmed rows in server order, even if a retry was acknowledged
+    // after newer events. Local drafts stay together at the bottom.
+    int insertion = rowCount();
+    while (insertion > 0) {
+        const auto &previous = m_items.at(insertion - 1);
+        if (!previous.pending && previous.message.message_id() <= message.message_id()) break;
+        --insertion;
+    }
+    if (!message.client_msg_id().empty()) {
         for (int row = 0; row < m_items.size(); ++row) {
             if (m_items[row].message.from_user_id() != message.from_user_id() || m_items[row].message.client_msg_id() != message.client_msg_id())
                 continue;
+            if (!m_items[row].pending) return;
+            if (insertion < row) {
+                beginMoveRows({}, row, row, {}, insertion);
+                m_items.move(row, insertion);
+                endMoveRows();
+                regroup(row);
+                regroup(row+1);
+                row = insertion;
+            }
             m_items[row].message = message;
             m_items[row].pending = false;
+            m_items[row].failure.clear();
+            regroup(row-1);
+            regroup(row+1);
             const QModelIndex idx = index(row);
             Q_EMIT dataChanged(idx, idx);
             return;
@@ -156,10 +216,12 @@ void ChatModel::appendOrConfirm(const proto::ChatEvt &message)
             return;
     }
 
-    const int row = int(m_items.size());
-    beginInsertRows({}, row, row);
-    m_items.append({message, false});
+    beginInsertRows({}, insertion, insertion);
+    m_items.insert(insertion, Item{message, false, {}});
     endInsertRows();
+    regroup(insertion-1);
+    regroup(insertion+1);
+    if (message.pinned()) Q_EMIT pinsChanged();
 }
 
 void ChatModel::prependHistory(const QList<proto::ChatEvt> &messages, bool hasMore)
@@ -175,18 +237,25 @@ void ChatModel::prependHistory(const QList<proto::ChatEvt> &messages, bool hasMo
     fresh.reserve(messages.size());
     for (const proto::ChatEvt &message : messages) {
         bool known = false;
-        for (const Item &item : m_items) {
+        for (int row=0;row<m_items.size();++row) {
+            const auto &item=m_items.at(row);
             if ((message.message_id() != 0 && item.message.message_id() == message.message_id())
                 || (!message.client_msg_id().empty()
                     && item.message.from_user_id() == message.from_user_id()
                     && item.message.client_msg_id() == message.client_msg_id())) {
+                if (item.pending) appendOrConfirm(message);
                 known = true;
                 break;
             }
         }
         if (!known)
-            fresh.append({message, false});
+            fresh.append({message, false, {}});
     }
+    // A replay may already have confirmed a row inside this history page.
+    // Only the prefix preceding all loaded messages can be prepended in bulk.
+    while (!fresh.isEmpty() && !m_items.isEmpty() && !m_items.first().pending
+           && fresh.last().message.message_id() >= m_items.first().message.message_id())
+        appendOrConfirm(fresh.takeLast().message);
     if (fresh.isEmpty())
         return;
 
@@ -194,6 +263,7 @@ void ChatModel::prependHistory(const QList<proto::ChatEvt> &messages, bool hasMo
     for (int i = fresh.size() - 1; i >= 0; --i)
         m_items.prepend(fresh.at(i));
     endInsertRows();
+    regroup(fresh.size());
     Q_EMIT pinsChanged();
 }
 
@@ -225,16 +295,26 @@ void ChatModel::apply(const proto::ChatAction &a)
         if (a.kind() == A::READ && a.actor_id() != m_me && m.from_user_id() == m_me
             && m.message_id() && m.message_id() <= a.message_id() && !m.seen()) {
             m.set_seen(true);
+        } else if (a.kind()==A::EDIT && m.reply_to_id()==a.message_id()) {
+            m.set_reply_preview(QString::fromStdString(a.replacement_text()).left(120).toStdString());
         } else if (a.kind() == A::DELETE_MESSAGE && m.reply_to_id() == a.message_id()) {
             m.clear_reply_preview();
         } else if (m.message_id() == a.message_id() && !m.deleted()) {
-            if (a.kind() == A::DELETE_MESSAGE) {
+            if (a.kind()==A::EDIT) {
+                m.set_text(a.replacement_text());
+                m.set_edited(true);
+            } else if (a.kind() == A::ATTACHMENT_EXPIRED) {
+                m.clear_attachment();
+                m.set_text(a.replacement_text());
+            } else if (a.kind() == A::DELETE_MESSAGE) {
                 m.clear_attachment();
                 m.clear_reactions();
                 m.clear_text();
                 m.clear_reply_preview();
                 m.clear_reply_to_id();
                 m.set_deleted(true);
+                regroup(row-1);
+                regroup(row+1);
                 m.set_pinned(false);
             } else if (a.kind() == A::REACT) {
                 if (a.reaction().empty()) m.mutable_reactions()->erase(a.actor_id());
@@ -247,8 +327,19 @@ void ChatModel::apply(const proto::ChatAction &a)
         } else continue;
         Q_EMIT dataChanged(index(row), index(row));
     }
-    if (a.kind() == A::PIN || a.kind() == A::UNPIN || a.kind() == A::DELETE_MESSAGE)
+    if (a.kind()==A::EDIT || a.kind() == A::PIN || a.kind() == A::UNPIN || a.kind() == A::DELETE_MESSAGE || a.kind() == A::ATTACHMENT_EXPIRED)
         Q_EMIT pinsChanged();
+}
+
+QVariantMap ChatModel::latestEditable() const
+{
+    for (auto it=m_items.crbegin();it!=m_items.crend();++it) {
+        const auto &m=it->message;
+        if (m.from_user_id()==m_me && m.message_id() && !m.deleted() && !m.has_attachment()
+            && !m.text().empty() && m.transfer_kind().empty())
+            return {{"id",qint64(m.message_id())},{"body",QString::fromStdString(m.text())}};
+    }
+    return {};
 }
 
 int ChatModel::rowForMessage(qint64 id) const

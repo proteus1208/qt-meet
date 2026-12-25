@@ -20,6 +20,8 @@ proto::ChatEvt toEvt(const MessageRecord &message, const std::optional<FileRecor
     evt.set_space_title(message.spaceTitle.toStdString());
     evt.set_seen(message.seen);
     evt.set_pinned(message.pinned);
+    evt.set_edited(message.edited);
+    evt.set_transfer_kind(message.transferKind.toStdString());
     for (auto it = message.reactions.cbegin(); it != message.reactions.cend(); ++it)
         (*evt.mutable_reactions())[it.key()] = it.value().toStdString();
     for (auto it=message.reactionNames.cbegin(); it!=message.reactionNames.cend(); ++it)
@@ -50,12 +52,13 @@ ChatService::ChatService(StorageManager *storage, SessionRegistry *sessions)
 {
 }
 
-MessageRecord ChatService::publish(UserId author, ConversationId room, const QString &text, const FileRecord &file)
+MessageRecord ChatService::publish(UserId author, ConversationId room, const QString &text, const FileRecord &file, MessageId replyTo)
 {
     const auto account = m_storage->userById(author).result();
     if (!account || account->service.isEmpty() || (text.isEmpty() && file.fileId.isEmpty())) return {};
     MessageRecord record;
     record.fromUser = author;
+    record.replyTo = replyTo;
     record.conversationId = room;
     record.text = text;
     record.fileId = file.fileId;
@@ -76,12 +79,12 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
         const auto &r=envelope.account_request();
         auto reply=EnvelopeFactory::reply(envelope);
         auto *out=reply.mutable_account_result();
-        if (r.ByteSizeLong()>512 || !proto::AccountRequest::Action_IsValid(r.action())) {
+        if (r.ByteSizeLong()>(r.action()==proto::AccountRequest::AVATAR ? 66048 : 512) || !proto::AccountRequest::Action_IsValid(r.action())) {
             out->set_error("Invalid account command.");
         } else {
             const QVariantMap command{{"op",QString::fromStdString(proto::AccountRequest::Action_Name(r.action()))},
                 {"price",qint64(r.price())},{"quantity",r.quantity()},{"item",qint64(r.item())},{"seller",qint64(r.seller())},
-                {"recipient",qint64(r.recipient())},{"amount",qint64(r.amount())},{"enabled",r.enabled()},{"badge",QString::fromStdString(r.badge())},{"key",QString::fromStdString(r.request_id())}};
+                {"recipient",qint64(r.recipient())},{"photo",QByteArray::fromStdString(r.photo())},{"amount",qint64(r.amount())},{"enabled",r.enabled()},{"badge",QString::fromStdString(r.badge())},{"key",QString::fromStdString(r.request_id())}};
             const auto state=m_storage->account(context.user,command).result();
             if (state.isEmpty() || state.contains("error"))
                 out->set_error(state.value("error","Account unavailable.").toString().toStdString());
@@ -103,6 +106,19 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
         auto event=EnvelopeFactory::event();
         event.mutable_personal_state()->Swap(&*result);
         m_sessions->sendTo(context.user,event);
+        if (req.action()==R::BLOCK || req.action()==R::UNBLOCK) {
+            auto refresh=[this](UserId viewer,UserId peer) {
+                const auto stamp=m_storage->lastActive(viewer,{peer}).result().value(peer,-1);
+                auto env=EnvelopeFactory::event();
+                auto *p=env.mutable_presence_evt();
+                p->set_user_id(peer);
+                p->set_last_active_ms(stamp);
+                p->set_presence(stamp>=0 && m_sessions->chatActive(peer) ? proto::PRESENCE_ONLINE : proto::PRESENCE_OFFLINE);
+                m_sessions->sendTo(viewer,env);
+            };
+            refresh(context.user,req.peer());
+            refresh(req.peer(),context.user);
+        }
         if (req.both() && (req.action()==R::CLEAR || req.action()==R::DELETE_CHAT)) {
             auto other=m_storage->personal(req.peer()).result();
             if (other) {
@@ -147,6 +163,13 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
         bool ephemeral = false;
         switch (a.kind()) {
         case Action::TYPING: case Action::STOP_TYPING: ephemeral = true; break;
+        case Action::PIN_ORDER: {
+            if (a.pin_order_size()>10000) return;
+            QList<MessageId> order;
+            for (const auto pin:a.pin_order()) order.append(pin);
+            m_storage->savePinOrder(id,context.user,order);
+            return;
+        }
         case Action::READ: change = StorageManager::MarkRead; break;
         case Action::REACT: {
             static const QSet<QByteArray> allowed=[] {
@@ -160,12 +183,13 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
             change = StorageManager::React;
             break;
         }
+        case Action::EDIT: change=StorageManager::Edit; break;
         case Action::PIN: change = StorageManager::Pin; break;
         case Action::UNPIN: change = StorageManager::Unpin; break;
         case Action::DELETE_MESSAGE: change = StorageManager::Delete; break;
         default: return;
         }
-        if (!ephemeral && !m_storage->changeMessage(id, a.message_id(), context.user, change, QString::fromStdString(a.reaction())).result()) {
+        if (!ephemeral && !m_storage->changeMessage(id, a.message_id(), context.user, change, QString::fromStdString(a.kind()==Action::EDIT ? a.replacement_text() : a.reaction())).result()) {
             if (change != StorageManager::MarkRead)
                 m_sessions->sendToConn(context.conn, EnvelopeFactory::error(envelope, proto::ERR_FORBIDDEN,
                     QStringLiteral("Message unavailable or action not allowed")));
@@ -174,12 +198,19 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
         auto event = EnvelopeFactory::event();
         auto *out = event.mutable_chat_action();
         out->set_kind(a.kind());
+        if (a.kind()==Action::EDIT) out->set_replacement_text(a.replacement_text());
         if (a.kind() == Action::REACT) out->set_reaction(a.reaction());
         out->set_conversation_id(id);
         out->set_message_id(a.message_id());
         out->set_actor_id(context.user);
         out->set_actor_name(m_sessions->displayName(context.user).toStdString());
-        m_sessions->broadcast(members, event);
+        auto recipients=members;
+        if (ephemeral) {
+            const auto hidden=m_storage->presenceExclusions(context.user).result();
+            if (hidden.contains(0)) return;
+            recipients.removeIf([&](UserId peer){return hidden.contains(peer);});
+        }
+        m_sessions->broadcast(recipients, event);
         break;
     }
     case proto::Envelope::kChatSend:
@@ -276,11 +307,27 @@ void ChatService::onSend(const RequestContext &context, const proto::Envelope &e
         return;
     }
 
+    const bool replay=record.replay;
+    if (replay) {
+        // The sender may have lost the acknowledgement. Return the current
+        // visible record to that connection only, including its read state.
+        const auto rows=m_storage->history(conversation,record.id+1,1,context.user).result();
+        if (rows.isEmpty() || rows.first().id!=record.id) {
+            m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_NOT_FOUND,
+                                   QStringLiteral("Original message is no longer available.")));
+            return;
+        }
+        const auto title=record.spaceTitle;
+        record=rows.first();
+        record.spaceTitle=title;
+        if (record.deleted || record.fileId!=fileId) file.reset();
+    }
     proto::Envelope evt = EnvelopeFactory::event();
     *evt.mutable_chat_evt() = toEvt(record, file);
     evt.mutable_chat_evt()->set_from_display_name(m_sessions->displayName(context.user).toStdString());
     if (record.spaceTitle.isEmpty()) evt.mutable_chat_evt()->set_to_user_id(req.to_user_id());
 
+    if (replay) { m_sessions->sendToConn(context.conn,evt); return; }
     const QList<UserId> memberIds = m_storage->members(conversation).result();
     m_sessions->broadcast(memberIds, evt);
 }
@@ -311,6 +358,19 @@ void ChatService::onHistory(const RequestContext &context, const proto::Envelope
         return;
     }
 
+    proto::Envelope reply = EnvelopeFactory::reply(envelope);
+    auto *res = reply.mutable_chat_history_res();
+    res->set_conversation_id(conversation);
+    if (req.pins_only() || (!req.before_message_id() && !req.after_message_id())) {
+        auto pins=m_storage->pins(conversation,context.user,req.before_message_id()).result();
+        if (pins.size()>100) { pins.removeLast(); res->set_more_pins(true); }
+        for (const auto &pin:pins) *res->add_pins()=pin;
+    }
+    if (req.pins_only()) {
+        m_sessions->sendToConn(context.conn,reply);
+        return;
+    }
+
     const int limit = req.limit() == 0 ? 50 : int(qBound(1u, req.limit(), 100u));
     // Bound both directions separately. Every slice applies the same membership,
     // per-user clearing and private-recipient rules in StorageManager::history.
@@ -332,9 +392,6 @@ void ChatService::onHistory(const RequestContext &context, const proto::Envelope
         page.append(later);
     }
 
-    proto::Envelope reply = EnvelopeFactory::reply(envelope);
-    auto *res = reply.mutable_chat_history_res();
-    res->set_conversation_id(conversation);
     res->set_has_more(hasMore);
     res->set_has_newer(hasNewer);
 

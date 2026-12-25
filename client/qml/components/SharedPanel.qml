@@ -56,9 +56,9 @@ Rectangle {
             visible: panel.personal
             Layout.fillWidth: true
             spacing: 8
-            Avatar { Layout.alignment: Qt.AlignHCenter; size: panel.height>600 ? 72 : 44; seed: panel.peer; name: Chat.activePeerName }
+            Avatar { Layout.alignment: Qt.AlignHCenter; size: panel.height>600 ? 72 : 44; userId:panel.peer; seed: panel.peer; name: Chat.activePeerName }
             Label { Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter; textFormat:Text.PlainText; elide:Text.ElideRight; text:Chat.activePeerName; font.pixelSize:17; font.bold:true }
-            Label { Layout.alignment:Qt.AlignHCenter; color:panel.theme.textMuted; text:panel.theme.presenceText(Chat.activePeerPresence); font.pixelSize:12 }
+            Label { Layout.alignment:Qt.AlignHCenter; color:panel.theme.textMuted; text:panel.theme.presenceText(Chat.activePeerPresence,Chat.presenceTimes[String(Chat.activePeerId)]); font.pixelSize:12 }
             RowLayout {
                 Layout.fillWidth:true
                 ActionButton { Layout.fillWidth:true; kind:"selected"; glyph:"gift"; text:qsTr("Gift"); onClicked:panel.giftRequested() }
@@ -72,7 +72,7 @@ Rectangle {
                 Layout.fillWidth:true
                 Layout.preferredHeight:Math.min(contentHeight,panel.height*0.28)
                 clip:true; spacing:6; model:panel.gifts
-                ScrollBar.vertical:ScrollBar {}
+                ScrollBar.vertical:ChatScrollBar {}
                 delegate:Rectangle {
                     id: gift
                     required property var modelData
@@ -132,7 +132,7 @@ Rectangle {
             clip: true
             reuseItems: true
             spacing: panel.theme.gapSm
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ChatScrollBar {}
             delegate: Rectangle {
                 id: row
                 required property var modelData

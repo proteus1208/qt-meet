@@ -19,6 +19,7 @@ class DesktopShell : public QObject
     Q_OBJECT
     Q_PROPERTY(QString showHotkey READ showHotkey WRITE setShowHotkey NOTIFY showHotkeyChanged)
     Q_PROPERTY(bool darkMode READ darkMode WRITE setDarkMode NOTIFY preferencesChanged)
+    Q_PROPERTY(int chatScrollSpeed READ chatScrollSpeed WRITE setChatScrollSpeed NOTIFY preferencesChanged)
     Q_PROPERTY(bool notificationsEnabled READ notificationsEnabled WRITE setNotificationsEnabled NOTIFY preferencesChanged)
     Q_PROPERTY(bool installedClient READ installedClient CONSTANT)
     Q_PROPERTY(bool startAtLogin READ startAtLogin WRITE setStartAtLogin NOTIFY preferencesChanged)
@@ -37,16 +38,21 @@ public:
     bool notificationsEnabled() const { return m_notify; }
     void setDarkMode(bool value);
     void setNotificationsEnabled(bool value);
-    Q_INVOKABLE void notifyMessage(const QString &title, const QString &text);
+    Q_INVOKABLE qreal playerVolume() const;
+    Q_INVOKABLE void setPlayerVolume(qreal level);
+    int chatScrollSpeed() const { return m_chatScrollSpeed; }
+    void setChatScrollSpeed(int value);
+    Q_INVOKABLE void copyText(const QString &text);
+    Q_INVOKABLE QString clipboardText() const;
     bool    trayAvailable() const;
 
     /// Bind the QML ApplicationWindow / QQuickWindow so raise/hide work.
     Q_INVOKABLE QRect snapArea(QObject *windowObject) const;
-    Q_INVOKABLE void tileWindow(QObject *windowObject, const QRectF &zone);
     Q_INVOKABLE void setMaximized(QObject *windowObject, bool maximized);
     Q_INVOKABLE void installFrame(QObject *windowObject, QObject *bar);
     Q_INVOKABLE void applyWindowShadow(QObject *windowObject);
     Q_INVOKABLE void attachWindow(QObject *windowObject);
+    Q_INVOKABLE void showNotification(QObject *object);
     Q_INVOKABLE void showWindow();
     Q_INVOKABLE void hideToTray();
     Q_INVOKABLE bool quitModifier() const;
@@ -72,6 +78,7 @@ private:
 
     bool m_dark = true;
     bool m_notify = true;
+    int m_chatScrollSpeed=100;
     QString          m_title;
     QString          m_showHotkey = QStringLiteral("Ctrl+Shift+Q");
     QWindow         *m_window = nullptr;

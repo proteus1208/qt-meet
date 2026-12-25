@@ -1,4 +1,5 @@
 #include "ExplorerController.h"
+#include "../core/PdfPreview.h"
 
 #include <QFutureWatcher>
 #include <QStandardPaths>
@@ -7,6 +8,7 @@
 #include <QMediaPlayer>
 #include <QMediaTimeRange>
 #include "core/LocalStore.h"
+#include "core/PlaybackCache.h"
 
 #include "common/EnvelopeFactory.h"
 #include "common/Logger.h"
@@ -161,6 +163,29 @@ void ExplorerController::updateTree(const proto::DirListRes &listing, bool expan
     Q_EMIT treeChanged();
 }
 
+void ExplorerController::startPlayback(QObject *object,const QUrl &url)
+{
+    auto *player=qobject_cast<QMediaPlayer *>(object);
+    if (!player || url.isEmpty()) return;
+    if ((url.scheme()=="http" || url.scheme()=="https") &&
+        (url.path()=="/hosted" || url.path().startsWith("/files/"))) {
+        (new PlaybackCache(player))->start(url);
+    } else {
+        player->setSource(url);
+        player->play();
+    }
+}
+
+void ExplorerController::stopPlayback(QObject *object)
+{
+    auto *player=qobject_cast<QMediaPlayer *>(object);
+    if (!player) return;
+    for (auto *child:player->children())
+        if (auto *cache=dynamic_cast<PlaybackCache *>(child)) cache->cancel();
+    player->stop();
+    player->setSource({});
+}
+
 QVariantList ExplorerController::bufferedRanges(QObject *object) const
 {
     QVariantList result;
@@ -172,6 +197,8 @@ QVariantList ExplorerController::bufferedRanges(QObject *object) const
         const double end = qBound(start, double(range.end()) / player->duration(), 1.);
         result.append(QVariantMap{{"start",start},{"length",end-start}});
     }
+    if (result.isEmpty())
+        if (auto *cache=dynamic_cast<const PlaybackCache *>(player->sourceDevice())) return cache->ranges();
     return result;
 }
 
@@ -299,6 +326,11 @@ void ExplorerController::viewEntry(int row)
     viewImage(m_files->urlOf(row),m_files->nameOf(row));
 }
 
+QObject *ExplorerController::openPdf(QObject *viewer,const QUrl &url)
+{
+    return new PdfPreview(url,viewer);
+}
+
 void ExplorerController::openEntry(int row)
 {
     if (!m_files || row < 0 || row >= m_files->rowCount())
@@ -318,7 +350,13 @@ void ExplorerController::openEntry(int row)
     const bool playable = idx.isValid()
                           && m_files->data(idx, RemoteFsModel::IsPlayableRole).toBool();
     if (!playable) {
-        // Non-media files: download instead of attempting playback.
+        const auto mime=idx.data(RemoteFsModel::MimeRole).toString();
+        const auto name=m_files->nameOf(row);
+        if (mime.startsWith("image/") || ((mime=="application/pdf" || name.endsWith(".pdf",Qt::CaseInsensitive))
+                && idx.data(RemoteFsModel::SizeRole).toLongLong()<=32*1024*1024)) {
+            viewImage(m_files->urlOf(row),name);
+            return;
+        }
         downloadEntry(row);
         return;
     }

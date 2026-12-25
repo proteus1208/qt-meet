@@ -23,12 +23,12 @@ public:
         FromMeRole,
         TextRole,
         TimestampRole,
-        PendingRole,
+        PendingRole, ClientIdRole, FailureRole, DayRole, StartsGroupRole, EndsGroupRole,
         MimeRole,
         FileIdRole,
         FileNameRole,
         FileSizeRole,
-        SeenRole, ReplyIdRole, ReplyPreviewRole, PinnedRole, DeletedRole, ReactionsRole, MyReactionRole,
+        EditedRole, TransferRole, SeenRole, ReplyIdRole, ReplyPreviewRole, PinnedRole, DeletedRole, ReactionsRole, MyReactionRole,
     };
 
     explicit ChatModel(QObject *parent = nullptr);
@@ -38,7 +38,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setContext(ConversationId conversation, UserId me);
-    void appendLocal(const QString &clientMsgId, const QString &text, const proto::ChatAttachment &attachment);
+    void appendLocal(const proto::ChatSend &send, qint64 created, const QString &failure);
     void appendOrConfirm(const proto::ChatEvt &message);
     void prependHistory(const QList<proto::ChatEvt> &messages, bool hasMore);
     void clear();
@@ -46,6 +46,7 @@ public:
     void reject(const QString &clientMsgId);
     MessageId newestIncoming() const;
     QVariantMap latestPin() const;
+    Q_INVOKABLE QVariantMap latestEditable() const;
     Q_INVOKABLE int rowForMessage(qint64 id) const;
     Q_INVOKABLE QVariantMap selection(int first, int last, QVariantMap base, bool select) const;
     Q_INVOKABLE QString selectedText(const QVariantMap &selection) const;
@@ -63,8 +64,11 @@ private:
     {
         proto::ChatEvt message;
         bool           pending = false;
+        QString        failure;
     };
 
+    bool grouped(int previous) const;
+    void regroup(int row);
     QList<Item>    m_items;
     ConversationId m_conversation = 0;
     UserId         m_me = 0;

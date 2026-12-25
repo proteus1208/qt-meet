@@ -15,7 +15,7 @@ Rectangle {
     anchors.right: parent.right
     anchors.top: parent.top
     anchors.bottom: parent.bottom
-    anchors.bottomMargin: 95
+    anchors.bottomMargin: 74
     width: widthHint
     visible: open
     color: theme.surface

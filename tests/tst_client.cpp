@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QScopeGuard>
 #include <QSqlError>
 #include <QPainter>
 #include <QScreen>
@@ -14,6 +15,8 @@
 #include "core/DesktopShare.h"
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QWheelEvent>
+#include <QContextMenuEvent>
 #include <QWindowCapture>
 #include <QIcon>
 #include <QQuickItem>
@@ -27,6 +30,7 @@
 #include <QTemporaryDir>
 #include <QClipboard>
 #include <QPdfWriter>
+#include "../client/core/PlaybackCache.h"
 #include <QPainter>
 #include "core/LocalStore.h"
 #include <QMediaPlayer>
@@ -104,7 +108,8 @@ struct Client {
 // accessing a microphone, camera or desktop.
 struct TestPeer {
     RtcPeer peer;
-    int audio, video;
+    int audio, video, screen;
+    QList<proto::TrackInfo> tracks;
     QList<QByteArray> received;
 
     static RtcConfig localConfig() {
@@ -115,6 +120,13 @@ struct TestPeer {
 
     TestPeer(NetworkClient &net, const QString &id) : peer(localConfig(), RtcPeer::Role::Client, id) {
         QObject::connect(&net, &NetworkClient::envelopeReceived, &peer, [this](const proto::Envelope &env) {
+            if (env.has_participant_evt() && env.participant_evt().meeting_id()==peer.sessionId().toStdString()) {
+                const auto &person=env.participant_evt().participant();
+                if (person.tracks_size()) {
+                    tracks.clear();
+                    for (const auto &track:person.tracks()) tracks.append(track);
+                }
+            }
             if (env.has_rtc_signal() && env.rtc_signal().session_id() == peer.sessionId().toStdString())
                 peer.applyRemoteSignal(env.rtc_signal());
         });
@@ -130,6 +142,7 @@ struct TestPeer {
         });
         audio = peer.addTrack(RtcPeer::TrackKind::Audio, "audio", 0, RtcPeer::Direction::SendRecv);
         video = peer.addTrack(RtcPeer::TrackKind::Video, "video", 0, RtcPeer::Direction::SendRecv);
+        screen = peer.addTrack(RtcPeer::TrackKind::Video, "screen", 0, RtcPeer::Direction::SendRecv);
     }
 };
 #endif
@@ -141,6 +154,7 @@ class ClientTests : public QObject {
     int port = 0;
     QString inputUrl;
     QMap<int, QByteArray> keyframes;
+    QVideoFrame channelFrame;
 
 private Q_SLOTS:
     void initTestCase() {
@@ -149,6 +163,9 @@ private Q_SLOTS:
         HwDetector::startBenchmark();
         QVERIFY(temp.isValid());
         qputenv("QTMEET_DATA_DIR", temp.path().toUtf8());
+        QCoreApplication::setOrganizationName("QtMeetTests");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path());
 
         QTcpServer control, media;
         QVERIFY(control.listen(QHostAddress::LocalHost));
@@ -178,7 +195,8 @@ private Q_SLOTS:
                     options["qt_audio"] = R"([{"index":65793,"label":"First"},{"index":65795,"label":"Second"}])";
                 return QVariantMap{{"kind","url"},{"location",inputUrl},{"format","mpegts"},{"options",options}};
             };
-            QVariantMap row{{"name","Preview test"},{"id","program-a"},{"video",track(258)},{"audio",track(257)}};
+            QVariantMap row{{"name","Preview test"},{"id","program-a"},{"video",track(258)},{"audio",track(257)},
+                            {"recordingAllowed",true}};
             QFile store(temp.filePath("db/channels.json"));
             QVERIFY(store.open(QIODevice::WriteOnly));
             QVERIFY(store.write(QJsonDocument::fromVariant(QVariantList{row}).toJson()) > 0);
@@ -196,6 +214,21 @@ private Q_SLOTS:
         QCOMPARE(server.state(), QProcess::Running);
     }
 
+private:
+    void checkRecording(QSignalSpy &saved) {
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(),1,6000);
+        const auto file=saved.first().first().toString();
+        QVERIFY(QFileInfo(file).size()>1024);
+        if (qEnvironmentVariableIsSet("QTMEET_FFMPEG")) {
+            QProcess decode;
+            decode.start(qEnvironmentVariable("QTMEET_FFMPEG"),{"-v","error","-xerror","-i",file,
+                         "-map","0:v:0","-map","0:a:0","-f","null","-"});
+            QVERIFY(decode.waitForFinished(15000));
+            QVERIFY2(decode.exitCode()==0,decode.readAllStandardError().constData());
+        }
+    }
+
+private Q_SLOTS:
     void channelAudioSwitch() {
 #ifdef QM_HAVE_DATACHANNEL
         if (inputUrl.isEmpty()) QSKIP("Set QTMEET_TEST_CHANNELS with QTMEET_TEST_TS for UDP playback");
@@ -209,6 +242,10 @@ private Q_SLOTS:
         QTRY_VERIFY(viewer.session.loggedIn());
         viewer.call.refreshChannels();
         QTRY_COMPARE(viewer.call.channels().size(),1);
+        const auto info=viewer.call.channels().first().toMap();
+        QCOMPARE(info["videoLabel"].toString(),QString("H.264"));
+        QVERIFY(!info["audioLabel"].toString().contains(inputUrl));
+        QVERIFY(!viewer.call.startRecording(nullptr,temp.path()));
         viewer.call.joinChannel("program-a");
         QTRY_COMPARE(viewer.call.state(),CallController::State::Watching);
         viewer.call.setSpeakerEnabled(false);
@@ -226,6 +263,29 @@ private Q_SLOTS:
         });
         QTRY_VERIFY_WITH_TIMEOUT(output.videoFrame().isValid(),15000);
         QTRY_VERIFY(audio > 10);
+        QVERIFY(viewer.call.recordingAllowed());
+        QSignalSpy saved(&viewer.call,&CallController::recordingSaved);
+        QSignalSpy errors(&viewer.call,&CallController::errorOccurred);
+        QVERIFY(viewer.call.startRecording(nullptr,temp.path()));
+        QTest::qWait(3200);
+        QVERIFY2(viewer.call.recording(),errors.isEmpty() ? "Recording stopped" : qPrintable(errors.last().first().toString()));
+        channelFrame=QVideoFrame(output.videoFrame().toImage());
+        auto policy=EnvelopeFactory::event();
+        auto *changed=policy.mutable_channel_evt();
+        changed->set_change(proto::ChannelEvt::UPDATED);
+        auto *channel=changed->mutable_channel();
+        channel->set_id("program-a");
+        channel->set_name("Preview test");
+        channel->set_has_video(true);
+        channel->set_has_audio(true);
+        channel->set_running(true);
+        channel->add_audio_choices("First");
+        channel->add_audio_choices("Second");
+        channel->set_recording_allowed(false);
+        Q_EMIT viewer.network.envelopeReceived(policy);
+        QTRY_VERIFY(!viewer.call.recording() && !viewer.call.recordingAllowed());
+        checkRecording(saved);
+        QVERIFY(!viewer.call.startRecording(nullptr,temp.path()));
         for (int track : {1,0}) {
             viewer.call.selectChannelAudio(track);
             QCOMPARE(viewer.call.property("channelAudioIndex").toInt(),track);
@@ -698,6 +758,41 @@ private Q_SLOTS:
         QVERIFY(picker.area().isEmpty());
     }
 
+    void sharedAudioMix() {
+        ShareAudioMixer mixer;
+        const auto pcm=[](short level,int size) {
+            auto f=makeFrame();
+            f->format=AV_SAMPLE_FMT_S16;
+            f->sample_rate=48000;
+            f->nb_samples=size;
+            av_channel_layout_default(&f->ch_layout,1);
+            if (av_frame_get_buffer(f.get(),0)<0) return FrameRef{};
+            std::fill_n(reinterpret_cast<short *>(f->data[0]),size,level);
+            return f;
+        };
+        QVERIFY(!mixer.take());
+        mixer.append(false,pcm(5000,1920).get());
+        mixer.append(true,pcm(30000,480).get());
+        mixer.append(true,pcm(800,1440).get());
+        auto out=mixer.take();
+        QVERIFY(out);
+        QCOMPARE(out->nb_samples,960);
+        QCOMPARE(reinterpret_cast<short *>(out->data[0])[0],32767);
+        QCOMPARE(reinterpret_cast<short *>(out->data[0])[959],5800);
+        mixer.clearMicrophone();
+        out=mixer.take();
+        QVERIFY(out);
+        QCOMPARE(reinterpret_cast<short *>(out->data[0])[0],800);
+        QVERIFY(!mixer.take());
+        mixer.append(false,pcm(310,9600).get());
+        int n=0;
+        while (mixer.take()) ++n;
+        QCOMPARE(n,5);
+        CallEngine disabled(nullptr,nullptr,{});
+        disabled.setShareAudio(true);
+        QVERIFY(!disabled.shareAudio());
+    }
+
     void sharingPriorities() {
         using Mode = BandwidthProfile::ScreenMode;
         for (int kbps : {200, 400, 800, 1200, 1800, 2500, 4000}) {
@@ -751,7 +846,9 @@ private Q_SLOTS:
         engine.setSpeakerEnabled(false);
         QVERIFY(engine.startSession("area-test",true,false));
         QVideoSink sink;
-        engine.setLocalPreview(&sink);
+        QVideoSink camera;
+        engine.setLocalPreview(&camera);
+        engine.setScreenPreview(&sink);
         engine.setCamera(spec);
         QVERIFY(engine.isScreenSharing());
         QTRY_COMPARE_WITH_TIMEOUT(sink.videoFrame().size(),rect.size(),6000);
@@ -760,13 +857,14 @@ private Q_SLOTS:
         source.setColor(Qt::red);
         QTRY_VERIFY_WITH_TIMEOUT(sink.videoFrame().toImage().pixelColor(90,48).red() > 200,6000);
         QCOMPARE(sink.videoFrame().size(),rect.size());
-        auto *capture = engine.findChild<CaptureSource *>();
+        QVERIFY(!camera.videoFrame().isValid());
+        auto *capture = engine.findChild<CaptureSource *>("screenCapture");
         QVERIFY(capture);
         QCOMPARE(capture->videoSpec().options["offset_x"].toInt(),rect.x());
         QCOMPARE(capture->videoSpec().options["offset_y"].toInt(),rect.y());
         engine.setScreenSharing(false);
         QVERIFY(!engine.isScreenSharing());
-        QVERIFY(!capture->isVideoEnabled());
+        QVERIFY(!engine.findChild<CaptureSource *>("screenCapture"));
         QVERIFY(!sink.videoFrame().isValid());
         engine.stopSession();
 #else
@@ -789,14 +887,21 @@ private Q_SLOTS:
         {
             qmlRegisterType<SoftwareVideo>("QtMeet",1,0,"SoftwareVideo");
             QQmlEngine qml;
+            DesktopShare desktop;
             QQmlComponent preview(&qml,QUrl("qrc:/qml/components/WindowSharePreview.qml"));
             QVERIFY2(preview.isReady(),qPrintable(preview.errorString()));
             std::unique_ptr<QObject> local(preview.createWithInitialProperties({
-                {"targetWindow",QVariant::fromValue(selected)}}));
+                {"desktop",QVariant::fromValue(&desktop)},{"targetWindow",QVariant::fromValue(selected)}}));
             QVERIFY2(local,qPrintable(preview.errorString()));
             QTRY_VERIFY(local->property("ready").toBool());
-            QVERIFY(QMetaObject::invokeMethod(local.get(),"stopPreview"));
-            QTRY_VERIFY(!local->property("ready").toBool());
+            auto *previewSink=local->property("videoSink").value<QVideoSink *>();
+            QVERIFY(previewSink && previewSink->videoFrame().isValid());
+            QVERIFY(previewSink->videoFrame().width()<=400);
+            QVideoSink cancelled;
+            desktop.previewWindow(selected,&cancelled);
+            desktop.cancelPreviews();
+            QTest::qWait(100);
+            QVERIFY(!cancelled.videoFrame().isValid());
         }
         CallEngine engine(nullptr,nullptr,{});
         engine.setCameraEnabled(false);
@@ -808,7 +913,7 @@ private Q_SLOTS:
         auto *capture = engine.findChild<CaptureSource *>();
         QVERIFY(capture);
         QVideoSink preview;
-        engine.setLocalPreview(&preview);
+        engine.setScreenPreview(&preview);
         engine.shareWindow(selected);
         QVERIFY(engine.isScreenSharing());
         QTRY_VERIFY_WITH_TIMEOUT(preview.videoFrame().isValid(),6500);
@@ -823,7 +928,16 @@ private Q_SLOTS:
         QTRY_VERIFY(center().red() > 180 && center().green() < 50);
         engine.setScreenMode(BandwidthProfile::ScreenMode::Responsive);
         QCOMPARE(engine.bandwidthProfile().fps,24);
-        QVERIFY(capture->capturingWindow());
+        auto *presentation=engine.findChild<CaptureSource *>("screenCapture");
+        QVERIFY(presentation && presentation!=capture && presentation->capturingWindow());
+        SourceSpec synthetic;
+        synthetic.kind = SourceKind::Camera;
+        synthetic.format = "test";
+        engine.setCamera(synthetic);
+        engine.setCameraEnabled(true);
+        QVERIFY(engine.isScreenSharing() && presentation->capturingWindow());
+        engine.setCameraEnabled(false);
+        QVERIFY(engine.isScreenSharing() && !capture->isVideoEnabled());
         source.close();
         source.destroy();
         QTRY_VERIFY_WITH_TIMEOUT(!engine.isScreenSharing(),6500);
@@ -988,6 +1102,120 @@ private Q_SLOTS:
         QVERIFY(store.load(record) && !record.valid());
     }
 
+    void pendingOrder() {
+        ChatModel model;
+        model.setContext(42,5);
+        proto::ChatSend draft;
+        draft.set_client_msg_id("first");
+        model.appendLocal(draft,1000,{});
+        draft.set_client_msg_id("second");
+        model.appendLocal(draft,1001,{});
+        proto::ChatEvt first,second,third;
+        first.set_from_user_id(5);
+        first.set_client_msg_id("first");
+        first.set_message_id(101);
+        second.set_from_user_id(5);
+        second.set_client_msg_id("second");
+        second.set_message_id(102);
+        third.set_from_user_id(7);
+        third.set_message_id(103);
+        model.appendOrConfirm(second);
+        model.prependHistory({first,second,third},false);
+        QCOMPARE(model.rowCount(),3);
+        for (int i=0;i<3;++i) {
+            QCOMPARE(model.rowForMessage(101+i),i);
+            QVERIFY(!model.index(i).data(ChatModel::PendingRole).toBool());
+        }
+    }
+
+    void attachmentExpiry() {
+        Client a(port),b(port);
+        a.session.registerUser("files_s","Morgan","test");
+        b.session.registerUser("files_r","Taylor","test");
+        QTRY_VERIFY(a.session.loggedIn() && b.session.loggedIn());
+        a.chat.openConversationWith(b.session.userId(),"Taylor");
+        b.chat.openConversationWith(a.session.userId(),"Morgan");
+        QTRY_VERIFY(a.chat.activeConversationId() && b.chat.activeConversationId());
+        const auto path=temp.filePath("quota.txt");
+        const auto send=[&](QByteArray bytes) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(bytes),bytes.size());
+            file.close();
+            a.chat.sendFile(QUrl::fromLocalFile(path));
+        };
+        send("original");
+        QTRY_COMPARE(b.messages.rowCount(),1);
+        QVERIFY(!b.messages.index(0).data(ChatModel::FileIdRole).toString().isEmpty());
+        // Lower the limit in the private test DB for one upload only.
+        {
+            auto db=QSqlDatabase::addDatabase("QSQLITE","attachment-expiry");
+            db.setDatabaseName(temp.filePath("db/qtmeet.db"));
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("UPDATE plan_price SET storage_free=10"));
+            const auto restore=qScopeGuard([&]{ q.exec("UPDATE plan_price SET storage_free=3000000000"); });
+            send("updated");
+            QTRY_COMPARE(b.messages.rowCount(),2);
+            QTRY_VERIFY(b.messages.index(0).data(ChatModel::FileIdRole).toString().isEmpty());
+            QVERIFY(b.messages.index(0).data(ChatModel::TextRole).toString().contains("storage limit"));
+            QTRY_VERIFY(!b.messages.index(1).data(ChatModel::FileIdRole).toString().isEmpty());
+            QTRY_COMPARE(a.session.account()["storageUsed"].toLongLong(),7LL);
+        }
+        QSqlDatabase::removeDatabase("attachment-expiry");
+    }
+
+    void pendingDelivery() {
+        Client a(port),b(port);
+        a.session.registerUser("outbox_s","Sender","test");
+        b.session.registerUser("outbox_r","Recipient","test");
+        QTRY_VERIFY(a.session.loggedIn() && b.session.loggedIn());
+        const auto sender=a.session.userId(),peer=b.session.userId();
+        a.chat.openConversationWith(peer,"Recipient");
+        b.chat.openConversationWith(sender,"Sender");
+        QTRY_VERIFY(a.chat.activeConversationId() && b.chat.activeConversationId());
+        QueuedMessage lost;
+        lost.send.set_conversation_id(a.chat.activeConversationId());
+        lost.send.set_to_user_id(peer);
+        lost.send.set_client_msg_id("lost-ack");
+        lost.send.set_text("Only once");
+        lost.created=QDateTime::currentMSecsSinceEpoch();
+        QVERIFY(a.transfer.store()->saveOutgoing(lost));
+        a.session.logout();
+        QTRY_VERIFY(!a.session.loggedIn());
+        QTest::qWait(150);
+        a.session.login("outbox_s","test");
+        QTRY_VERIFY(a.session.loggedIn());
+        QTRY_COMPARE(b.messages.rowCount(),1);
+        QTRY_VERIFY(a.transfer.store()->outgoing().isEmpty());
+        const auto first=b.messages.index(0).data(ChatModel::MessageIdRole).toLongLong();
+        QVERIFY(first>0);
+        // Simulate a restart after the server committed but before local acknowledgement.
+        QVERIFY(a.transfer.store()->saveOutgoing(lost));
+        a.session.logout();
+        QTest::qWait(150);
+        QSignalSpy events(&b.network,&NetworkClient::envelopeReceived);
+        a.session.login("outbox_s","test");
+        QTRY_VERIFY(a.session.loggedIn());
+        QTRY_VERIFY(a.transfer.store()->outgoing().isEmpty());
+        a.chat.openConversationWith(peer,"Recipient");
+        QTRY_COMPARE(a.messages.rowCount(),1);
+        QCOMPARE(a.messages.index(0).data(ChatModel::MessageIdRole).toLongLong(),first);
+        for (const auto &event:events) QVERIFY(!event.at(0).value<proto::Envelope>().has_chat_evt());
+        a.chat.sendText("Follow up");
+        QCOMPARE(a.messages.rowCount(),2);
+        QVERIFY(a.messages.index(1).data(ChatModel::PendingRole).toBool());
+        QCOMPARE(a.transfer.store()->outgoing().size(),1);
+        QVERIFY(!a.messages.index(0).data(ChatModel::EndsGroupRole).toBool());
+        QTRY_VERIFY(!a.messages.index(1).data(ChatModel::PendingRole).toBool());
+        QTRY_COMPARE(b.messages.rowCount(),2);
+        QVERIFY(a.transfer.store()->outgoing().isEmpty());
+        QObject reader;
+        b.chat.setVisibleThread(&reader);
+        QTRY_VERIFY(a.messages.index(1).data(ChatModel::SeenRole).toBool());
+        b.chat.setVisibleThread(nullptr);
+    }
+
     void personalChats() {
         Client a(port), b(port);
         a.session.registerUser("piper","Piper West","test");
@@ -1022,14 +1250,27 @@ private Q_SLOTS:
         a.chat.personal("LIST");
         QTRY_COMPARE(reminders.count(),1);
         a.chat.personal("LIST");
+        b.session.setChatFocused(&b.chat,true);
+        QTRY_COMPARE(a.chat.activePeerPresence(),int(proto::PRESENCE_ONLINE));
         a.chat.personal("BLOCK",peer);
         QTRY_VERIFY(!a.chat.canSend());
+        QTRY_COMPARE(a.chat.presenceTimes()[QString::number(peer)].toLongLong(),-1);
+        QTRY_COMPARE(b.chat.presenceTimes()[QString::number(a.session.userId())].toLongLong(),-1);
+        QTRY_COMPARE(a.chat.activePeerPresence(),int(proto::PRESENCE_OFFLINE));
         QCOMPARE(reminders.count(),1);
         QSignalSpy errors(&b.chat,&ChatController::errorOccurred);
         b.chat.sendText("Rejected");
         QTRY_VERIFY(errors.count()>0);
+        QCOMPARE(b.messages.rowCount(),2);
+        QVERIFY(!b.messages.index(1).data(ChatModel::FailureRole).toString().isEmpty());
+        const auto rejected=b.messages.index(1).data(ChatModel::ClientIdRole).toString();
+        b.chat.retryMessage(rejected);
+        QTRY_VERIFY(errors.count()>1);
+        b.chat.discardFailed(rejected);
         QCOMPARE(b.messages.rowCount(),1);
+        QVERIFY(b.transfer.store()->outgoing().isEmpty());
         a.chat.personal("UNBLOCK",peer);
+        QTRY_COMPARE(a.chat.activePeerPresence(),int(proto::PRESENCE_ONLINE));
         QTRY_VERIFY(a.chat.canSend());
         a.chat.personal("CLEAR",peer);
         QTRY_COMPARE(a.messages.rowCount(),0);
@@ -1058,6 +1299,22 @@ private Q_SLOTS:
         const auto bytes=catalogue.readAll();
         QVERIFY(bytes.count("\n")>3700);
         QVERIFY(!bytes.contains("https://") && !bytes.contains("http://"));
+        QQmlEngine engine;
+        QQmlComponent roundTrip(&engine);
+        roundTrip.setData(R"(
+            import QtQuick
+            import "qrc:/qml/components/Emoji.js" as Emoji
+            QtObject {
+                readonly property bool reversible: Array.from(Emoji.symbols.keys()).every(
+                    s=>Emoji.expand(Emoji.portable(s),[])===s)
+                readonly property bool clean: !Emoji.entries.some(
+                    s=>s.includes("skin tone") || s.startsWith("🇯🇵") || s.startsWith("🇺🇸"))
+            }
+        )",QUrl("qrc:/emojiCheck.qml"));
+        std::unique_ptr<QObject> check(roundTrip.create());
+        QVERIFY2(check,qPrintable(roundTrip.errorString()));
+        QVERIFY(check->property("reversible").toBool());
+        QVERIFY(check->property("clean").toBool());
         EmojiProvider provider;
         QCOMPARE(provider.requestImage("0-0",nullptr,{}).size(),QSize(32,32));
         ChatModel model;
@@ -1174,7 +1431,23 @@ private Q_SLOTS:
         a.chat.spaceAction("APPROVE",group,reader);
         QTRY_VERIFY(row(b,group)["writable"].toBool());
         b.chat.openConversation(group,"Product team");
+        b.chat.setTyping(true);
+        QTRY_COMPARE(a.chat.typingByRoom().value(QString::number(group)).toString(),QString("Sage Jones"));
+        QVERIFY(c.chat.typingByRoom().isEmpty());
+        QVERIFY(a.chat.typingName().isEmpty());
+        c.chat.spaceAction("APPLY",group);
+        QTRY_COMPARE(row(a,group)["applicants"].toList().size(),1);
+        a.chat.spaceAction("APPROVE",group,c.session.userId());
+        QTRY_VERIFY(row(c,group)["writable"].toBool());
+        c.chat.openConversation(group,"Product team");
+        b.chat.setTyping(false);
+        b.chat.setTyping(true);
+        c.chat.setTyping(true);
+        QTRY_COMPARE(a.chat.typingByRoom().value(QString::number(group)).toString(),QString("2 users"));
+        c.chat.setTyping(false);
+        QTRY_COMPARE(a.chat.typingByRoom().value(QString::number(group)).toString(),QString("Sage Jones"));
         b.chat.sendText("Meeting notes");
+        QTRY_VERIFY(a.chat.typingByRoom().isEmpty());
         QTRY_COMPARE(a.chats.index(0).data(ConversationModel::LastTextRole).toString(),QString("Meeting notes"));
         a.chat.spaceAction("TRANSFER",group,reader);
         QTRY_VERIFY(row(b,group)["mine"].toBool());
@@ -1227,7 +1500,21 @@ private Q_SLOTS:
             }
             std::unique_ptr<QObject> instance(view.createWithInitialProperties(props));
             QVERIFY2(instance, qPrintable(view.errorString()));
+            if (QString(file)=="PlayerPage") {
+                const auto saved=shell.playerVolume();
+                auto *level=instance->findChild<QObject *>("playerVolume");
+                QVERIFY(level);
+                level->setProperty("value",0.37);
+                QVERIFY(QMetaObject::invokeMethod(level,"moved"));
+                QCOMPARE(shell.playerVolume(),0.37);
+                std::unique_ptr<QObject> second(view.createWithInitialProperties(props));
+                QVERIFY(second);
+                QCOMPARE(second->findChild<QObject *>("playerVolume")->property("value").toDouble(),0.37);
+                shell.setPlayerVolume(saved);
+            }
         }
+        for (const auto &effect:{"msg_incoming","call_incoming","call_outgoing"})
+            QVERIFY(QFile::exists(QString(":/sounds/%1.mp3").arg(effect)));
         engine.load(QUrl("qrc:/qml/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -1295,14 +1582,55 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(item("submit"), "click"));
         QTRY_VERIFY(a.session.loggedIn());
         QTRY_VERIFY(item("home"));
-        QTRY_COMPARE(a.users.presenceOf(b.session.userId()), proto::PRESENCE_ONLINE);
+        QTRY_VERIFY(a.users.rowCount()>0);
+        QCOMPARE(a.users.presenceOf(b.session.userId()),proto::PRESENCE_OFFLINE);
+        QObject otherChat;
+        b.session.setChatFocused(&b.chat,true);
+        QTRY_COMPARE(a.users.presenceOf(b.session.userId()),proto::PRESENCE_ONLINE);
+        b.session.setChatFocused(&otherChat,true);
+        b.session.setChatFocused(&b.chat,false);
+        QCOMPARE(a.users.presenceOf(b.session.userId()),proto::PRESENCE_ONLINE);
+        b.session.setChatFocused(&otherChat,false);
+        QTRY_COMPARE(a.users.presenceOf(b.session.userId()),proto::PRESENCE_OFFLINE);
+        QTRY_VERIFY(a.chat.presenceTimes().value(QString::number(b.session.userId())).toLongLong()>0);
+        b.session.setChatFocused(&b.chat,true);
+        QTRY_COMPARE(a.users.presenceOf(b.session.userId()),proto::PRESENCE_ONLINE);
         snapshot("compact");
         window->resize(1240, 800);
         snapshot("home");
+        if (qEnvironmentVariableIsSet("QTMEET_NOTICES_TEST")) {
+            shell.setNotificationsEnabled(true);
+            window->requestActivate();
+            QTRY_VERIFY(window->isActive());
+            auto *stack=item("notificationStack");
+            QVERIFY(stack);
+            for (int i=1;i<=4;++i)
+                Q_EMIT a.chat.incomingMessage("River Chen",QString("Project update %1").arg(i),0,b.session.userId(),"River Chen");
+            QTest::qWait(350);
+            QCOMPARE(stack->property("count").toInt(),3);
+            QCOMPARE(QGuiApplication::focusWindow(),window);
+            QSet<int> positions;
+            QQuickWindow *latest=nullptr;
+            for (auto *w:QGuiApplication::topLevelWindows()) {
+                if (!w->isVisible() || w->objectName()!="messageNotification") continue;
+                positions.insert(w->y());
+                if (w->property("body")=="Project update 4") latest=qobject_cast<QQuickWindow *>(w);
+            }
+            QCOMPARE(positions.size(),3);
+            QVERIFY(latest);
+            latest->grabWindow().save("notification.png");
+            QTest::mouseClick(latest,Qt::LeftButton,Qt::NoModifier,QPoint(100,42));
+            QTRY_COMPARE(a.chat.activePeerId(),qint64(b.session.userId()));
+            shell.setNotificationsEnabled(false);
+            QTRY_COMPARE(stack->property("count").toInt(),0);
+            QCOMPARE(warnings.count(),0);
+            return;
+        }
         QTRY_COMPARE(a.session.account()["price"].toInt(),100);
         QVERIFY(QMetaObject::invokeMethod(item("nav6"),"click"));
         QTRY_VERIFY(item("walletPage")->property("visible").toBool());
         QTRY_VERIFY(!a.session.accountBusy());
+        QTRY_VERIFY(item("storageUsage") && item("storageUsage")->property("text").toString().contains("3 GB"));
         snapshot("wallet");
         // Seed the isolated test server only. The client never gets a grant endpoint.
         const auto asset=QUuid::createUuid().toString(QUuid::WithoutBraces)+".png";
@@ -1317,7 +1645,7 @@ private Q_SLOTS:
             QVERIFY(db.open());
             QSqlQuery seed(db);
             QVERIFY(seed.exec(QString("UPDATE wallets SET credits=500 WHERE uid=%1").arg(a.session.userId())));
-            QVERIFY(seed.exec(QString("INSERT INTO collectibles(title,asset,media,supply) VALUES('Night sky','%1','image',10)").arg(asset)));
+            QVERIFY(seed.exec(QString("INSERT INTO collectibles(title,asset,media,supply,original_price) VALUES('Night sky','%1','image',10,25)").arg(asset)));
             QVERIFY(seed.exec("INSERT INTO inventory(item,seller,owned,listed,price) VALUES(1,0,10,10,25)"));
             QVERIFY(seed.exec("INSERT INTO custom_emoji(pattern,glyph,picture) VALUES('myrocket','🚀','')"));
             db.close();
@@ -1336,15 +1664,25 @@ private Q_SLOTS:
         QTRY_COMPARE(a.session.account()["credits"].toInt(),450);
         QTRY_VERIFY(!a.session.accountBusy());
         QVERIFY(QMetaObject::invokeMethod(item("walletTab-2"),"click"));
-        a.session.accountAction({{"op","LIST"},{"item",1},{"quantity",1},{"price",45}});
+        QVERIFY(QMetaObject::invokeMethod(item("listGift"),"click"));
+        QTRY_VERIFY(item("listPrice") && item("listPrice")->property("visible").toBool());
+        item("listPrice")->setProperty("text","45");
+        snapshot("gift-listing");
+        QVERIFY(QMetaObject::invokeMethod(item("saveListing"),"click"));
         QTRY_COMPARE(a.session.account()["items"].toList().first().toMap()["listed"].toInt(),1);
         QTRY_VERIFY(!a.session.accountBusy());
         snapshot("collection");
+        QVERIFY(QMetaObject::invokeMethod(item("walletTab-1"),"click"));
+        QTRY_VERIFY(item("buyGift-"+QString::number(a.session.userId())));
+        snapshot("market-resale");
         QVERIFY(QMetaObject::invokeMethod(item("walletTab-0"),"click"));
         QVERIFY(QMetaObject::invokeMethod(item("buyPremium"),"click"));
         QTRY_VERIFY(item("confirmPayment") && item("confirmPayment")->property("visible").toBool());
+        QVERIFY(item("renewPremium")->property("checked").toBool());
+        snapshot("buy-premium");
         QVERIFY(QMetaObject::invokeMethod(item("confirmPayment"),"click"));
         QTRY_COMPARE(a.session.account()["credits"].toInt(),350);
+        QCOMPARE(a.session.account()["renewal"].toInt(),100);
         QTRY_VERIFY(!a.session.accountBusy());
         a.session.accountAction({{"op","BADGE"},{"badge",QStringLiteral("🔥")}});
         QTRY_COMPARE(a.session.account()["badge"].toString(),QStringLiteral("🔥"));
@@ -1358,15 +1696,32 @@ private Q_SLOTS:
         QTRY_VERIFY(item("settingsDialog")->property("visible").toBool());
         QVERIFY(item("startAtLogin"));
         QVERIFY(!item("startAtLogin")->property("enabled").toBool());
+        auto *shortcut=qobject_cast<QQuickItem *>(item("showShortcut"));
+        QVERIFY(shortcut);
+        shortcut->forceActiveFocus();
+        QTest::keyClick(window,Qt::Key_K,Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(shortcut->property("text").toString(),"Ctrl+Shift+K");
+        QTest::keyClick(window,Qt::Key_Backspace);
+        QVERIFY(shortcut->property("text").toString().isEmpty());
         snapshot("preferences");
         QVERIFY(QMetaObject::invokeMethod(item("settingsDialog"), "close"));
+        QVERIFY(QMetaObject::invokeMethod(item("spacesPopup"),"createNew",Q_ARG(QVariant,QVariant(false))));
+        QTRY_VERIFY(item("spacesPopup")->property("visible").toBool());
+        snapshot("new-group");
+        QVERIFY(QMetaObject::invokeMethod(item("spacesPopup"),"close"));
         a.chat.openConversationWith(b.session.userId(), b.session.displayName());
         QTRY_VERIFY(a.chat.activeConversationId());
         QVERIFY(QMetaObject::invokeMethod(item("nav1"),"click"));
         QTRY_VERIFY(item("sendGift")->property("visible").toBool());
         auto *avatar=qobject_cast<QQuickItem *>(item("peerAvatar"));
         QVERIFY(avatar);
+        QTRY_VERIFY(!b.session.accountBusy());
+        b.session.accountAction({{"op","AVATAR"},{"source",QUrl::fromLocalFile(temp.filePath("db/blobs/collectibles/"+asset))}});
+        QTRY_VERIFY(avatar->property("picture").toString().startsWith("data:image/png;base64,"));
         snapshot("people");
+        QTRY_VERIFY(!b.session.accountBusy());
+        b.session.accountAction({{"op","AVATAR"}});
+        QTRY_VERIFY(avatar->property("picture").toString().isEmpty());
         QTest::mouseClick(window,Qt::LeftButton,{},avatar->mapToScene({18,18}).toPoint());
         QTRY_VERIFY(item("personProfile")->property("visible").toBool());
         snapshot("profile");
@@ -1401,12 +1756,134 @@ private Q_SLOTS:
         QTRY_COMPARE(b.chats.rowCount(), 2);
         b.chat.openConversationWith(a.session.userId(), a.session.displayName());
         QTRY_COMPARE(b.messages.rowCount(), 1);
+        b.chat.setTyping(true);
+        const auto typingRow="typing-"+QString::number(b.chat.activeConversationId());
+        QTRY_VERIFY(item(typingRow) && item(typingRow)->property("visible").toBool());
+        QCOMPARE(item(typingRow)->property("sender").toString(),QString("River Chen"));
+        snapshot("typing-list");
+        QSignalSpy sounds(&a.chat,&ChatController::messageArrived);
         b.chat.sendText("Yes! Let's go over the design notes together.");
+        QTRY_COMPARE(sounds.size(),1);
+        QTRY_VERIFY(a.chat.typingName().isEmpty());
+        auto *tone=qobject_cast<QMediaPlayer *>(item("messageSound"));
+        QVERIFY(tone);
+        QTRY_VERIFY(tone->hasAudio());
         QTRY_COMPARE(a.messages.rowCount(), 2);
         a.chat.sendText("Great. I'll share my screen.\nSee you in a minute!");
         QTRY_COMPARE(b.messages.rowCount(), 3);
+        {
+            auto *input=qobject_cast<QQuickItem *>(item("composer"));
+            QVERIFY(input);
+            input->forceActiveFocus();
+            QTRY_VERIFY(input->hasActiveFocus());
+            QTRY_VERIFY(a.messages.latestEditable()["id"].toLongLong()==b.messages.index(2).data(ChatModel::MessageIdRole).toLongLong());
+            const auto click=input->mapToScene({30,12}).toPoint();
+            QContextMenuEvent context(QContextMenuEvent::Mouse,click,window->mapToGlobal(click));
+            QCoreApplication::sendEvent(window,&context);
+            QTRY_VERIFY(item("composerContext") && item("composerContext")->property("visible").toBool());
+            snapshot("text-menu");
+            QTest::keyClick(window,Qt::Key_Escape);
+            QTRY_VERIFY(!item("composerContext")->property("visible").toBool());
+            input->forceActiveFocus();
+            const auto original=a.messages.latestEditable()["body"].toString();
+            QTest::keyClick(window,Qt::Key_Up);
+            QTRY_COMPARE(input->property("text").toString(),original);
+            input->setProperty("text",QStringLiteral("Revised from the keyboard"));
+            QTest::keyClick(window,Qt::Key_Return);
+            QTRY_COMPARE(b.messages.index(2).data(ChatModel::TextRole).toString(),"Revised from the keyboard");
+            QTRY_VERIFY(a.messages.index(2).data(ChatModel::EditedRole).toBool());
+            QCOMPARE(a.messages.rowCount(),3);
+            QTest::keyClick(window,Qt::Key_Up);
+            input->setProperty("text",original);
+            QTest::keyClick(window,Qt::Key_Return);
+            QTRY_COMPARE(b.messages.index(2).data(ChatModel::TextRole).toString(),original);
+            QTRY_VERIFY(input->property("text").toString().isEmpty());
+        }
         snapshot("thread");
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) {
+            const auto peerId=b.session.userId();
+            const auto day=QDate::currentDate();
+            auto fixture=[&](int row, bool mine, int days, QTime time, QString text, bool read=false) {
+                proto::ChatEvt evt;
+                evt.set_conversation_id(a.chat.activeConversationId());
+                evt.set_message_id(9000+row);
+                evt.set_from_user_id(mine?a.session.userId():peerId);
+                evt.set_text(text.toStdString());
+                evt.set_timestamp_ms(QDateTime(day.addDays(days),time).toMSecsSinceEpoch());
+                evt.set_seen(read);
+                a.messages.appendOrConfirm(evt);
+            };
+            a.messages.clear();
+            a.messages.setContext(a.chat.activeConversationId(),a.session.userId());
+            fixture(0,true,-2,{9,40},"hi",true);
+            fixture(1,true,-2,{9,40},"wsg, g?",true);
+            fixture(2,true,-1,{0,15},"hallo",true);
+            fixture(3,false,-1,{16,22},"?");
+            fixture(4,true,0,{4,31},"Hello");
+            fixture(5,true,0,{4,31},"How are you");
+            proto::ChatSend draft;
+            draft.set_text("First line\nThis message is still waiting for confirmation.");
+            draft.set_client_msg_id("preview-pending");
+            a.messages.appendLocal(draft,QDateTime(day,QTime(6,16)).toMSecsSinceEpoch(),{});
+            QCOMPARE(a.messages.index(0).data(ChatModel::EndsGroupRole).toBool(),false);
+            QVERIFY(a.messages.index(1).data(ChatModel::EndsGroupRole).toBool());
+            QVERIFY(a.messages.index(2).data(ChatModel::StartsGroupRole).toBool());
+            QTest::qWait(340);
+            snapshot("chat-delivery");
+            for (const auto &[idx, icon] : QList<QPair<int,QString>>{{0,"receipt"},{4,"sent"},{6,"clock"}}) {
+                auto *glyph = item(QString("delivery-%1").arg(idx));
+                QVERIFY(glyph);
+                QCOMPARE(glyph->property("name").toString(),icon);
+            }
+            auto *thread=item("mainChatThread");
+            QVERIFY(thread);
+            thread->setProperty("chosen", QVariantMap{{"9005",true}});
+            QTRY_COMPARE(thread->property("selectedCount").toInt(),1);
+            QTest::qWait(250);
+            snapshot("chat-selection");
+            thread->setProperty("chosen", QVariantMap{});
+            fixture(7,true,0,{7,7},QStringLiteral("😀"),true);
+            QTest::qWait(350);
+            // Pending local rows remain after all confirmed messages.
+            const auto symbolRow=a.messages.rowForMessage(9007);
+            const auto symbolBubble=QString("bubble-%1").arg(symbolRow);
+            snapshot("single-emoji");
+            QTRY_VERIFY(item(symbolBubble) && item(symbolBubble)->property("color").value<QColor>().alpha()==0);
+            for (int i=8;i<42;++i)
+                fixture(i,i%2==1,0,{7,i},QString("Message %1").arg(i));
+            auto *history=item("messageList");
+            QVERIFY(history);
+            QTest::qWait(350);
+            QVERIFY(QMetaObject::invokeMethod(history,"positionViewAtEnd"));
+            QTRY_COMPARE(history->property("currentSection").toString(),day.toString(Qt::ISODate));
+            snapshot("chat-sticky");
+            auto *middle=qobject_cast<QQuickItem *>(item("chatMiddle"));
+            QVERIFY(middle);
+            const auto center=middle->mapToScene({middle->width()/2,middle->height()/2}).toPoint();
+            const auto bottom=history->property("contentY").toReal();
+            QTest::mousePress(window,Qt::MiddleButton,{},center);
+            QTest::mouseMove(window,center-QPoint(0,98),30);
+            QTRY_VERIFY(history->property("contentY").toReal()<bottom-2);
+            QTest::mouseRelease(window,Qt::MiddleButton,{},center-QPoint(0,98));
+            QVERIFY(!middle->property("scrolling").toBool());
+            QTest::mouseClick(window,Qt::MiddleButton,{},center);
+            QVERIFY(middle->property("latched").toBool());
+            const auto start=history->property("contentY").toReal();
+            QTest::mouseMove(window,center+QPoint(0,92),30);
+            QTRY_VERIFY(history->property("contentY").toReal()>start);
+            QTest::mouseClick(window,Qt::MiddleButton,{},center+QPoint(0,92));
+            QVERIFY(!middle->property("scrolling").toBool());
+            auto *bar=qobject_cast<QQuickItem *>(item("chatScroll"));
+            QVERIFY(bar);
+            const auto thumb=bar->property("visualPosition").toReal()+bar->property("visualSize").toReal()/2;
+            const auto grip=bar->mapToScene({bar->width()/2,bar->height()*thumb}).toPoint();
+            QTest::mousePress(window,Qt::LeftButton,{},grip);
+            QVERIFY(bar->property("pressed").toBool());
+            QTest::mouseMove(window,grip-QPoint(0,100),50);
+            QTest::mouseRelease(window,Qt::LeftButton,{},grip-QPoint(0,100));
+            QTRY_VERIFY(history->property("contentY").toReal()<bottom-10);
+            a.chat.openConversationWith(peerId,b.session.displayName());
+            QTRY_COMPARE(a.messages.rowCount(),3);
             window->resize(540, 720);
             snapshot("snapped-chat");
             window->resize(1240,800);
@@ -1442,14 +1919,57 @@ private Q_SLOTS:
             a.chat.pinMessage(pin,true);
             QTRY_COMPARE(thread->property("flashed").toLongLong(),pin);
             snapshot("pinned");
+            const auto second=a.messages.index(1).data(ChatModel::MessageIdRole).toLongLong();
+            a.chat.pinMessage(second,true);
+            QTRY_COMPARE(a.chat.messagePins().size(),2);
+            QTRY_VERIFY(item("managePins") && item("managePins")->property("visible").toBool());
+            QVERIFY(QMetaObject::invokeMethod(item("managePins"),"click"));
+            QTRY_VERIFY(item("pinMessageGrip-1"));
+            snapshot("pin-order");
+            auto *grip=qobject_cast<QQuickItem *>(item("pinMessageGrip-0"));
+            auto *next=qobject_cast<QQuickItem *>(item("pinMessageGrip-1"));
+            QVERIFY(grip && next);
+            const auto start=grip->mapToScene({12,12}).toPoint(), end=next->mapToScene({12,12}).toPoint();
+            QTest::mousePress(window,Qt::LeftButton,{},start);
+            QVERIFY(grip->property("pressed").toBool());
+            QTest::mouseMove(window,(start+end)/2,28);
+            QTest::mouseMove(window,end,28);
+            snapshot("pin-drag");
+            QVERIFY(grip->property("moving").toBool());
+            QCOMPARE(grip->property("destination").toInt(),1);
+            QTest::mouseRelease(window,Qt::LeftButton,{},end);
+            QTRY_COMPARE(a.chat.messagePins().first().toMap()["id"].toLongLong(),pin);
+            QVERIFY(QMetaObject::invokeMethod(item("pinPopup"),"close"));
+            a.chat.pinMessage(second,false);
             a.chat.pinMessage(pin,false);
+            QTRY_VERIFY(a.chat.messagePins().isEmpty());
             QTRY_VERIFY(a.messages.latestPin().isEmpty());
+            QTRY_VERIFY(a.chats.rowCount()>=2);
+            const auto one=a.chats.index(0).data(ConversationModel::ConversationIdRole).toLongLong();
+            const auto two=a.chats.index(1).data(ConversationModel::ConversationIdRole).toLongLong();
+            a.chat.movePin(two,0);
+            a.chat.movePin(one,0);
+            QTRY_VERIFY(item("pinGrip-"+QString::number(two)));
+            QTest::qWait(140);
+            auto *chatGrip=qobject_cast<QQuickItem *>(item("pinGrip-"+QString::number(one)));
+            auto *chatTarget=qobject_cast<QQuickItem *>(item("pinGrip-"+QString::number(two)));
+            QVERIFY(chatGrip && chatTarget);
+            const auto from=chatGrip->mapToScene({12,12}).toPoint(), to=chatTarget->mapToScene({12,12}).toPoint();
+            QTest::mousePress(window,Qt::LeftButton,{},from);
+            QTest::mouseMove(window,(from+to)/2,28);
+            QTest::mouseMove(window,to,28);
+            QTest::mouseRelease(window,Qt::LeftButton,{},to);
+            QTRY_COMPARE(a.chat.pins().first(),QString::number(two));
+            a.chat.movePin(one,-1);
+            a.chat.movePin(two,-1);
         }
         {
             auto *input = qobject_cast<QQuickItem *>(item("composer"));
             auto *toggle = qobject_cast<QQuickItem *>(item("emojiToggle"));
             QVERIFY(input && toggle);
+            QTRY_VERIFY(window->isActive());
             input->forceActiveFocus();
+            QTRY_VERIFY(input->hasActiveFocus());
             input->setProperty("text", "Hi :myrock");
             input->setProperty("cursorPosition",10);
             QTRY_VERIFY(item("completions")->property("visible").toBool());
@@ -1460,9 +1980,20 @@ private Q_SLOTS:
             QTRY_VERIFY(item("completions")->property("visible").toBool());
             QTest::keyClick(window, Qt::Key_Tab);
             QTRY_COMPARE(input->property("text").toString(), QStringLiteral("Hi \U0001F680"));
+            QVERIFY(QMetaObject::invokeMethod(input,"selectAll"));
+            QTest::keyClick(window,Qt::Key_C,Qt::ControlModifier);
+            QCOMPARE(QGuiApplication::clipboard()->text(),QStringLiteral("Hi :rocket:"));
+            QTest::keyClick(window,Qt::Key_V,Qt::ControlModifier);
+            QCOMPARE(input->property("text").toString(),QStringLiteral("Hi 🚀"));
+            input->setProperty("text",":s");
+            input->setProperty("cursorPosition",2);
+            QTRY_VERIFY(item("completions")->property("visible").toBool());
+            QCOMPARE(item("completions")->property("height").toInt(),54);
+            snapshot("emoji-complete");
             input->setProperty("text", "@riv");
             input->setProperty("cursorPosition", 4);
             QTRY_VERIFY(item("completions")->property("visible").toBool());
+            QTRY_VERIFY(item("mentionAvatar") && qobject_cast<QQuickItem *>(item("mentionAvatar"))->isVisible());
             snapshot("mentions");
             QTest::keyClick(window, Qt::Key_Return);
             QTRY_COMPARE(input->property("text").toString(), QString("@river "));
@@ -1515,7 +2046,74 @@ private Q_SLOTS:
         const auto bubblePoint = firstBubble->mapToScene({firstBubble->width()-80,firstBubble->height()/2}).toPoint();
         QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
         QTRY_VERIFY(item("messageActions") && item("messageActions")->property("visible").toBool());
+        QTest::qWait(320);
         snapshot("reaction-picker");
+        auto *editAction=item("editMessage");
+        QVERIFY(editAction && editAction->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(editAction,"click"));
+        QTRY_COMPARE(item("composer")->property("text").toString(),a.messages.index(0).data(ChatModel::TextRole).toString());
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_VERIFY(item("composer")->property("text").toString().isEmpty());
+        QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
+        QTRY_VERIFY(item("messageActions")->property("visible").toBool());
+        {
+            auto clickAt = [&](const char *name, int x=-1) {
+                auto *control=qobject_cast<QQuickItem *>(item(name));
+                QVERIFY(control && control->isVisible());
+                const auto p=control->mapToScene({x<0 ? control->width()/2 : qreal(x),control->height()/2}).toPoint();
+                QVERIFY(window->contentItem()->contains(p));
+                QTest::mouseClick(window,Qt::LeftButton,{},p);
+            };
+            auto wheel = [&](const char *name) {
+                auto *control=qobject_cast<QQuickItem *>(item(name));
+                QVERIFY(control && control->isVisible());
+                const auto p=control->mapToScene({control->width()/2,control->height()/2}).toPoint();
+                QWheelEvent event(p,window->mapToGlobal(p),{},{0,-120},Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+                QCoreApplication::sendEvent(window,&event);
+            };
+            wheel("quickReactions");
+            QTRY_VERIFY(item("quickReactions")->property("contentX").toReal()>10);
+            clickAt("expandReactions");
+            QTRY_VERIFY(item("reactionGrid") && item("reactionGrid")->property("count").toInt()>1000);
+            QTest::qWait(250);
+            snapshot("reaction-expanded");
+            wheel("reactionShortcuts");
+            QTRY_VERIFY(item("reactionShortcuts")->property("contentX").toReal()>10);
+            clickAt("reactionTab-3");
+            QTRY_VERIFY(item("reactionGrid")->property("count").toInt()<1000);
+            clickAt("reactionSearch",15);
+            QTRY_VERIFY(item("reactionSearch")->property("activeFocus").toBool());
+            wheel("reactionSearch");
+            QTRY_VERIFY(item("reactionGrid")->property("contentY").toReal()>10);
+            item("reactionSearch")->setProperty("text","no-such-emoji-123");
+            QTRY_COMPARE(item("reactionGrid")->property("count").toInt(),0);
+            clickAt("clearReactionSearch");
+            for (const char ch : QByteArray("dolphin")) QTest::keyClick(window,ch);
+            QTRY_COMPARE(item("reactionGrid")->property("count").toInt(),1);
+            snapshot("reaction-search");
+            QTest::keyClick(window,Qt::Key_Return);
+            QTRY_COMPARE(a.messages.index(0).data(ChatModel::MyReactionRole).toString(),QStringLiteral("🐬"));
+            QTRY_COMPARE(b.messages.index(0).data(ChatModel::ReactionsRole).toList().size(),1);
+            QTRY_VERIFY(!item("messageActions")->property("visible").toBool());
+            QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
+            QTRY_VERIFY(item("messageActions")->property("visible").toBool());
+            clickAt("expandReactions");
+            QTRY_VERIFY(item("reaction-🐬"));
+            QTest::qWait(220);
+            clickAt("reaction-🐬");
+            QTRY_VERIFY(b.messages.index(0).data(ChatModel::ReactionsRole).toList().isEmpty());
+            QTRY_VERIFY(!item("messageActions")->property("visible").toBool());
+            QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
+            QTest::qWait(250);
+            clickAt("selectMessage");
+            QTRY_COMPARE(item("mainChatThread")->property("selectedCount").toInt(),1);
+            QTRY_VERIFY(!item("messageActions")->property("visible").toBool());
+            QTest::keyClick(window,Qt::Key_Escape);
+            QTRY_COMPARE(item("mainChatThread")->property("selectedCount").toInt(),0);
+            QTest::qWait(250);
+            QTest::mouseClick(window,Qt::RightButton,{},bubblePoint);
+            QTest::qWait(300);
+        }
         auto reactionButton = [window]() -> QQuickItem * {
             QList<QQuickItem *> pending{window->contentItem()};
             while (!pending.isEmpty()) {
@@ -1588,7 +2186,21 @@ private Q_SLOTS:
         QTRY_VERIFY(a.messages.index(0).data(ChatModel::ReactionsRole).toList().isEmpty());
         shell.setDarkMode(true);
         QTRY_COMPARE(window->color(), dark);
+        shell.setNotificationsEnabled(true);
+        auto *stack=item("notificationStack");
+        QVERIFY(stack);
+        for (int n=0;n<5;n++) Q_EMIT a.chat.incomingMessage("Notification",QString::number(n));
+        QTRY_COMPARE(stack->property("count").toInt(),3);
+        QTest::qWait(260);
+        int visibleNotices=0;
+        for (auto *w : QGuiApplication::topLevelWindows()) {
+            if (w->objectName()!="messageNotification" || !w->isVisible()) continue;
+            ++visibleNotices;
+            QVERIFY(w->property("body").toString().toInt()>=2);
+        }
+        QCOMPARE(visibleNotices,3);
         shell.setNotificationsEnabled(false);
+        QTRY_COMPARE(stack->property("count").toInt(),0);
         QVERIFY(!shell.notificationsEnabled());
         shell.setNotificationsEnabled(true);
         auto navigate = [&](int index) {
@@ -1717,6 +2329,8 @@ private Q_SLOTS:
             QPdfWriter pdf(temp.filePath("library/plan.pdf"));
             QPainter p(&pdf);
             p.drawImage(QRect(0, 0, pdf.width(), pdf.height()/3), photo);
+            QVERIFY(pdf.newPage());
+            p.drawText(QPoint(300,300),"Second page");
         }
         a.explorer.goUp();
         QTRY_COMPARE(a.explorer.currentPath(), "/");
@@ -1729,14 +2343,38 @@ private Q_SLOTS:
             QVERIFY(cover.isLocalFile());
             QVERIFY(!QImage(cover.toLocalFile()).isNull());
             snapshot(a.files.nameOf(i).endsWith(".pdf") ? "pdf" : "photo");
-            if (a.files.nameOf(i).endsWith(".pdf")) continue;
-            a.explorer.viewEntry(i);
+            a.explorer.openEntry(i);
             QTRY_VERIFY(floating("ImageView"));
             auto *viewer = floating("ImageView");
             QVERIFY(viewer != mainWindow);
+            if (a.files.nameOf(i).endsWith(".pdf")) {
+                auto *next=viewer->findChild<QQuickItem *>("nextPdfPage");
+                QVERIFY(next);
+                QTRY_VERIFY(next->isEnabled());
+                QVERIFY(QMetaObject::invokeMethod(next,"click"));
+                QTRY_VERIFY(!next->isEnabled());
+                viewer->close();
+                QTRY_VERIFY(!floating("ImageView"));
+                continue;
+            }
             QTest::qWait(300);
             if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) viewer->grabWindow().save("image-window.png");
-            viewer->close();
+            auto *vp=viewer->findChild<QQuickItem *>("imageViewport");
+            QVERIFY(vp);
+            const QPoint cursor(212,178);
+            for(int i=1;i<=2;++i) {
+                const auto p=vp->mapToScene(cursor).toPoint();
+                QWheelEvent event(p,viewer->mapToGlobal(p),{},{0,120},Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+                QCoreApplication::sendEvent(viewer,&event);
+                const double ratio=i==1 ? 1.2 : 1.44;
+                QVERIFY(qAbs(vp->property("contentX").toDouble()-cursor.x()*(ratio-1))<1.5);
+                QVERIFY(qAbs(vp->property("contentY").toDouble()-cursor.y()*(ratio-1))<1.5);
+            }
+            QVERIFY(QMetaObject::invokeMethod(viewer->findChild<QObject *>("imageFullscreen"),"click"));
+            QTRY_COMPARE(viewer->visibility(),QWindow::FullScreen);
+            auto *close=viewer->findChild<QQuickItem *>("closeImage");
+            QTRY_VERIFY(close && close->isVisible());
+            QVERIFY(QMetaObject::invokeMethod(close,"click"));
             QTRY_VERIFY(!floating("ImageView"));
         }
         const auto clip = qEnvironmentVariable("QTMEET_TEST_VIDEO");
@@ -1747,14 +2385,14 @@ private Q_SLOTS:
             int row = 0;
             while (row < 4 && a.files.nameOf(row) != "clip.mp4") ++row;
             QVERIFY(row < 4);
-            a.explorer.selectEntry(row);
-            auto *preview = qobject_cast<QMediaPlayer *>(item("previewPlayer"));
-            QVERIFY(preview);
-            QTRY_VERIFY_WITH_TIMEOUT(preview->hasVideo(), 7000);
-            QTRY_VERIFY(preview->position() > 400);
-            QVERIFY(preview->videoSink()->videoFrame().isValid());
-            snapshot("video-preview");
-            a.explorer.openEntry(row);
+            QTRY_VERIFY(item("fileTile-"+QString::number(row)));
+            auto *tile=qobject_cast<QQuickItem *>(item("fileTile-"+QString::number(row)));
+            const auto center=tile->mapToScene(tile->boundingRect().center()).toPoint();
+            QTest::mouseClick(window,Qt::LeftButton,{},center);
+            QCOMPARE(item("folderTiles")->property("currentIndex").toInt(),row);
+            QVERIFY(!item("previewPlayer") && !floating("PlayerPage"));
+            snapshot("folder-video");
+            QTest::mouseDClick(window,Qt::LeftButton,{},center);
             QTRY_VERIFY(floating("PlayerPage"));
         window = floating("PlayerPage");
         QVERIFY(window != mainWindow);
@@ -1764,6 +2402,10 @@ private Q_SLOTS:
             QTRY_VERIFY(movie->hasVideo());
             QTRY_VERIFY(movie->position() > 600);
             QVERIFY(movie->videoSink()->videoFrame().isValid());
+            QTRY_VERIFY(!a.explorer.bufferedRanges(movie).isEmpty());
+            auto *cache=dynamic_cast<const qm::PlaybackCache *>(movie->sourceDevice());
+            QVERIFY(cache);
+            if (qEnvironmentVariableIsSet("QTMEET_TEST_PATTERN")) QTRY_VERIFY(cache->indexed());
             snapshot("movie");
             if (qEnvironmentVariableIsSet("QTMEET_TEST_PATTERN")) {
                 const auto rendered = window->grabWindow();
@@ -1789,6 +2431,10 @@ private Q_SLOTS:
         QTRY_COMPARE(b.call.state(), CallController::State::Incoming);
         QVERIFY(!a.call.cameraEnabled());
         QVERIFY(!callId.isEmpty());
+        QTRY_VERIFY(floating("CallView"));
+        auto *dialing=floating("CallView")->findChild<QMediaPlayer *>("callTone");
+        QVERIFY(dialing);
+        QTRY_VERIFY(dialing->source().fileName()=="call_outgoing.mp3" && dialing->hasAudio());
 #ifdef QM_HAVE_DATACHANNEL
         TestPeer alice(a.network, callId), bob(b.network, callId);
 #endif
@@ -1797,7 +2443,28 @@ private Q_SLOTS:
         QTRY_VERIFY(floating("CallView"));
         window = floating("CallView");
         QVERIFY(item("CallView"));
+        QTRY_VERIFY(dialing->source().isEmpty());
         snapshot("call");
+        const QSize regularSize=window->size();
+        window->resize(520,470);
+        QTest::qWait(120);
+        snapshot("call-small");
+        for (auto name : {"micToggle","cameraSources","volumeSlider","recordSession","toggleChat","shareScreen","endSession"}) {
+            auto *control=qobject_cast<QQuickItem *>(item(name));
+            QVERIFY2(control && control->isVisible() && control->width()>=20,name);
+            const auto pos=control->mapToScene({0,0});
+            QVERIFY2(pos.x()>=0 && pos.x()+control->width()<=window->width(),name);
+        }
+        window->resize(regularSize);
+        QTest::qWait(120);
+        QVERIFY(item("volumeSlider") && item("volumeSlider")->property("visible").toBool());
+        for (const auto name : {"micSources","cameraSources"}) {
+            QVERIFY(item(name));
+            QVERIFY(QMetaObject::invokeMethod(item(name),"click"));
+            QTRY_VERIFY(item("sourceMenu") && item("sourceMenu")->property("visible").toBool());
+            if (QString(name)=="micSources") snapshot("mic-select");
+            QVERIFY(QMetaObject::invokeMethod(item("sourceMenu"),"close"));
+        }
         auto *remote = item("remoteVideo");
         QVERIFY(remote);
         const bool wasOn=remote->property("audioOn").toBool();
@@ -1812,6 +2479,18 @@ private Q_SLOTS:
         QTRY_VERIFY(remote->property("speaking").toBool());
         QTest::qWait(180);
         snapshot("call-speaking");
+        {
+            auto *stage=qobject_cast<QQuickItem *>(item("callStage"));
+            QVERIFY(stage);
+            QSignalSpy saved(&a.call,&CallController::recordingSaved);
+            QVERIFY(a.call.startRecording(stage,temp.path()));
+            QTRY_VERIFY(!b.call.recordingPeers().isEmpty());
+            QTest::qWait(1200);
+            snapshot("call-recording");
+            a.call.stopRecording();
+            QTRY_VERIFY(b.call.recordingPeers().isEmpty());
+            checkRecording(saved);
+        }
         voice.set_audio_on(false);
         a.participants.upsert(voice);
         QTRY_VERIFY(!remote->property("speaking").toBool());
@@ -1843,10 +2522,39 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(item("shareScreen"),"click"));
         QTRY_VERIFY(item("shareDesktop") && item("shareDesktop")->property("visible").toBool());
         QVERIFY(!item("confirmSharing")->property("enabled").toBool());
+        if (QGuiApplication::platformName()=="offscreen") {
+            // Populate a full grid with local UI fixtures without opening desktop windows.
+            auto *picker=item("sharePicker");
+            QVERIFY(picker);
+            const QStringList titles{"Project brief","Design review","Team chat","People","Settings","Gift shop"};
+            const QStringList images{"pdf","player","thread-light","people","preferences","market"};
+            picker->setProperty("windows",titles);
+            QTRY_VERIFY(item("appThumb-5") && item("shareApp-1"));
+            a.call.desktopShare()->cancelPreviews();
+            for (int i=0;i<titles.size();++i) {
+                auto *thumbnail=item("appThumb-"+QString::number(i));
+                QVERIFY(thumbnail);
+                auto *target=thumbnail->property("videoSink").value<QVideoSink *>();
+                QVERIFY(target);
+                auto img=qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS") ? QImage(images.at(i)+".png") : QImage{};
+                if (img.isNull()) img=mainWindow->grabWindow();
+                target->setVideoFrame(QVideoFrame(img.scaled(400,240,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+            }
+            QVERIFY(QMetaObject::invokeMethod(item("shareApp-1"),"click"));
+            QTRY_VERIFY(item("confirmSharing")->property("enabled").toBool());
+            QTest::qWait(320);
+            snapshot("window-tiles");
+            picker->setProperty("choice",-1);
+            picker->setProperty("windows",QStringList{});
+        }
         QVERIFY(QMetaObject::invokeMethod(item("shareDisplay"),"click"));
         QTRY_VERIFY(item("shareMonitor-0"));
         QVERIFY(QMetaObject::invokeMethod(item("shareMonitor-0"),"click"));
         QVERIFY(item("confirmSharing")->property("enabled").toBool());
+        QTRY_VERIFY(item("displayThumb-0"));
+        if (QGuiApplication::platformName()=="offscreen")
+            QTRY_VERIFY(item("displayThumb-0")->property("ready").toBool());
+        QTest::qWait(340);
         snapshot("display-picker");
         QVERIFY(QMetaObject::invokeMethod(item("shareArea"),"click"));
         QVERIFY(!item("confirmSharing")->property("enabled").toBool());
@@ -1870,9 +2578,28 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(item("shareWindow"),"click"));
         QVERIFY(!item("confirmSharing")->property("enabled").toBool());
         QVERIFY(QMetaObject::invokeMethod(item("shareDesktop"),"click"));
+        QTRY_VERIFY(item("desktopThumb"));
+        if (QGuiApplication::platformName()=="offscreen")
+            QTRY_VERIFY(item("desktopThumb")->property("ready").toBool());
+        QVERIFY(item("shareMode-1") && item("prioritySlider"));
+        auto *priority=qobject_cast<QQuickItem *>(item("prioritySlider"));
+        QVERIFY(priority);
+        QTest::mouseClick(window,Qt::LeftButton,{},priority->mapToScene(QPointF(priority->width()-12,15)).toPoint());
+        QTRY_COMPARE(priority->property("value").toInt(),2);
         QVERIFY(QMetaObject::invokeMethod(item("shareMode-1"),"click"));
+        QCOMPARE(item("prioritySlider")->property("value").toInt(),0);
+        QVERIFY(item("shareSound"));
+        QVERIFY(QMetaObject::invokeMethod(item("shareSound"),"click"));
+        QVERIFY(!a.call.shareAudio());
         QVERIFY(item("confirmSharing")->property("enabled").toBool());
+        QTest::qWait(330);
         snapshot("share-picker");
+        const auto fullSize=window->size();
+        window->resize(520,470);
+        QTest::qWait(100);
+        snapshot("share-small");
+        window->resize(fullSize);
+        QTest::qWait(120);
         QVERIFY(QMetaObject::invokeMethod(item("cancelSharing"),"click"));
         QCOMPARE(a.call.shareMode(),0);
         QVERIFY(!a.call.screenSharing());
@@ -1896,6 +2623,34 @@ private Q_SLOTS:
         QTRY_VERIFY(item("remoteVideo")->property("videoOn").toBool());
         b.call.setCameraEnabled(false);
         QTRY_VERIFY(!item("remoteVideo")->property("videoOn").toBool());
+        const auto present=[&](const QString &room,bool on) {
+            auto env=EnvelopeFactory::request();
+            auto *state=env.mutable_media_state();
+            state->set_session_id(room.toStdString());
+            state->set_screen_on(on);
+            state->set_video_on(on);
+            b.network.post(env);
+        };
+        const auto screenName="presentation-"+QString::number(b.session.userId());
+        const QVideoFrame desktopFrame(mainWindow->grabWindow().convertToFormat(QImage::Format_RGBA8888));
+        QVERIFY(desktopFrame.isValid());
+        const auto showDesktop=[&] {
+            auto *sink=item(screenName)->property("videoSink").value<QVideoSink *>();
+            QVERIFY(sink);
+            sink->setVideoFrame(desktopFrame);
+            QTRY_VERIFY(qAbs(item(screenName)->property("contentAspect").toReal() -
+                             double(desktopFrame.width())/desktopFrame.height()) < 0.01);
+        };
+        present(callId,true);
+        QTRY_VERIFY(item(screenName) && item(screenName)->property("visible").toBool());
+        showDesktop();
+        QTRY_VERIFY(item("remoteVideo")->property("videoOn").toBool());
+        QVERIFY(!item("remoteVideo")->property("screenShare").toBool());
+        QTest::qWait(370);
+        QVERIFY(item(screenName)->property("width").toReal()>item("remoteVideo")->property("width").toReal());
+        snapshot("call-presentation");
+        present(callId,false);
+        QTRY_VERIFY(!item(screenName) || !item(screenName)->property("visible").toBool());
         QVERIFY(QMetaObject::invokeMethod(item("toggleChat"), "click"));
         snapshot("call-chat");
 #ifdef QM_HAVE_DATACHANNEL
@@ -1958,13 +2713,25 @@ private Q_SLOTS:
         QVERIFY(tx.outgoingQuality().lossPermille >= 100);
         if (!keyframes.isEmpty()) {
             // Send actual H.264 through SRTP, the SFU and the client's decoder.
-            QVideoSink display;
+            QVideoSink display,screen;
+            a.call.setMicEnabled(false);
+            auto update=EnvelopeFactory::request();
+            update.mutable_media_state()->set_session_id(callId.toStdString());
+            update.mutable_media_state()->set_screen_on(true);
+            a.network.post(update);
+            QTest::qWait(120);
+            QTRY_COMPARE(bob.tracks.size(),3);
+            rx.setRemoteTracks(a.session.userId(),bob.tracks);
             rx.attachRemoteSink(a.session.userId(), &display);
+            rx.attachScreenSink(a.session.userId(), &screen);
             connect(&bob.peer, &RtcPeer::rtpReceived, inputPeer, &RtcPeer::rtpReceived);
             for (const int h : {tx.bandwidthProfile().height, 720}) {
                 QVERIFY(alice.peer.sendFrame(alice.video, keyframes.value(h), 100000 + 90 * h));
                 QTRY_COMPARE_WITH_TIMEOUT(display.videoFrame().height(), h, 3500);
             }
+            QVERIFY(alice.peer.sendFrame(alice.screen,keyframes.value(480),6000));
+            QTRY_COMPARE_WITH_TIMEOUT(screen.videoFrame().height(),480,3500);
+            QCOMPARE(display.videoFrame().height(),720);
         }
         // Keep a clean stream running for long enough to climb back through
         // the resolution boundary. Do not use a slider or reset the session.
@@ -2018,6 +2785,9 @@ private Q_SLOTS:
             auto *primary = window;
             window = incoming;
             QTRY_VERIFY(item("answerCall"));
+            auto *ring=qobject_cast<QMediaPlayer *>(item("callTone"));
+            QVERIFY(ring);
+            QTRY_VERIFY(ring->source().fileName()=="call_incoming.mp3" && ring->hasAudio());
             snapshot("incoming");
             QVERIFY(QMetaObject::invokeMethod(item("answerCall"),"click"));
             window = primary;
@@ -2074,6 +2844,35 @@ private Q_SLOTS:
         QVERIFY(meetingChat && meetingChat != &a.chat);
         auto &meetingMessages = *static_cast<ChatModel *>(meetingChat->messages());
         snapshot("meeting");
+        voice.set_screen_on(true);
+        a.participants.upsert(voice);
+        QTRY_VERIFY(item(screenName) && item(screenName)->property("visible").toBool());
+        showDesktop();
+        QTest::qWait(360);
+        snapshot("meeting-presentation");
+        const auto localScreen="presentation-"+QString::number(a.session.userId());
+        a.participants.setLocalPresentation(true);
+        QTRY_VERIFY(item(localScreen) && item(screenName));
+        QCOMPARE(a.participants.presenters().size(),2);
+        a.participants.setLocalPresentation(false);
+        QTRY_VERIFY(!item(localScreen) && item(screenName));
+        voice.set_screen_on(false);
+        a.participants.upsert(voice);
+        QTRY_VERIFY(!item(screenName) || !item(screenName)->property("visible").toBool());
+        {
+            auto *stage=qobject_cast<QQuickItem *>(item("meetingStage"));
+            QVERIFY(stage);
+            QSignalSpy saved(&a.call,&CallController::recordingSaved);
+            QSignalSpy errors(&a.call,&CallController::errorOccurred);
+            QVERIFY(a.call.startRecording(stage,temp.path()));
+            QTRY_VERIFY(!b.call.recordingPeers().isEmpty());
+            QTest::qWait(1450);
+            snapshot("meeting-recording");
+            QVERIFY2(a.call.recording(),errors.isEmpty() ? "Recording stopped" : qPrintable(errors.last().first().toString()));
+            a.call.stopRecording();
+            QTRY_VERIFY(b.call.recordingPeers().isEmpty());
+            checkRecording(saved);
+        }
         compactWindow();
         const auto remoteTile = "meetingTile-" + QString::number(b.session.userId());
         doubleClick(remoteTile);
@@ -2207,6 +3006,17 @@ private Q_SLOTS:
             QTRY_VERIFY(inlinePlayer->position() > 0 && inlinePlayer->position() < nearEnd);
             QVERIFY(QMetaObject::invokeMethod(item("inlinePause"),"click"));
             QTRY_COMPARE(inlinePlayer->playbackState(),QMediaPlayer::PausedState);
+            auto *surface=qobject_cast<QQuickItem *>(item("openChatVideo"));
+            QVERIFY(surface && surface->isVisible() && surface->width()>0);
+            QSignalSpy openedVideo(&a.explorer,&ExplorerController::playRequested);
+            QTest::mouseClick(window,Qt::LeftButton,{},surface->mapToScene(surface->boundingRect().center()).toPoint());
+            QTRY_COMPARE(openedVideo.size(),1);
+            QTRY_VERIFY(floating("PlayerPage"));
+            auto *screen=floating("PlayerPage");
+            QTRY_VERIFY(screen->findChild<QMediaPlayer *>("mediaPlayer"));
+            QTRY_VERIFY(screen->findChild<QMediaPlayer *>("mediaPlayer")->hasVideo());
+            screen->close();
+            QTRY_VERIFY(!floating("PlayerPage"));
             Client other(port);
             other.session.registerUser("test3", "Other", "test");
             QTRY_VERIFY(other.session.loggedIn());
@@ -2282,8 +3092,50 @@ private Q_SLOTS:
         QTRY_VERIFY(!a.chat.canRead());
         navigate(5);
         snapshot("transfers");
+        QProcess tileStream;
+        if (!inputUrl.isEmpty()) {
+            tileStream.start(qEnvironmentVariable("QTMEET_FFMPEG","ffmpeg"),
+                {"-loglevel","error","-re","-stream_loop","-1","-i",qEnvironmentVariable("QTMEET_TEST_TS"),
+                 "-map","0","-c","copy","-f","mpegts",inputUrl});
+            QVERIFY(tileStream.waitForStarted());
+        }
         navigate(4);
+        QVERIFY(item("channelTiles"));
+        if (!inputUrl.isEmpty()) {
+            QTRY_VERIFY_WITH_TIMEOUT(item("poster-program-a") && !item("poster-program-a")->property("poster").toString().isEmpty(),10000);
+        }
         snapshot("channels");
+        if (!inputUrl.isEmpty()) {
+            tileStream.kill();
+            tileStream.waitForFinished();
+            auto *main=window;
+            a.call.joinChannel("program-a");
+            QTRY_VERIFY(floating("ChannelWatchView"));
+            window=floating("ChannelWatchView");
+            QVERIFY(a.call.recordingAllowed());
+            QTRY_VERIFY(item("recordSession") && item("recordSession")->property("enabled").toBool());
+            QTRY_VERIFY(item("channelAudio") && item("channelAudio")->property("visible").toBool());
+            if (channelFrame.isValid()) {
+                // Reuse the actual decoded fixture from channelAudioSwitch.
+                auto *picture=item("channelPicture");
+                QVERIFY(picture);
+                auto *sink=picture->property("videoSink").value<QVideoSink *>();
+                QVERIFY(sink);
+                sink->setVideoFrame(channelFrame);
+            }
+            snapshot("channel-viewer");
+            auto update=EnvelopeFactory::event();
+            auto *channel=update.mutable_channel_evt();
+            channel->set_change(proto::ChannelEvt::UPDATED);
+            channel->mutable_channel()->set_running(true);
+            channel->mutable_channel()->set_id("program-a");
+            channel->mutable_channel()->set_has_video(true);
+            Q_EMIT a.network.envelopeReceived(update);
+            QTRY_VERIFY(!a.call.recordingAllowed());
+            QVERIFY(!a.call.startRecording(nullptr,temp.path()));
+            a.call.leaveChannel();
+            window=main;
+        }
         const auto river = b.session.userId();
         b.session.logout();
         QTRY_COMPARE(a.users.presenceOf(river), proto::PRESENCE_OFFLINE);

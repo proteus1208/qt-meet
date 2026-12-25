@@ -9,7 +9,7 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 - **Preferences** includes light and dark themes and message notifications. Notifications work while the signed-in client is running, including in the system tray.
 - **Channel groups** let admins analyze a network endpoint, check program pairings, edit the channel order and preview one selection at a time. Viewers choose between the available audio tracks in the channel window. See the [channel editor guide](docs/Streaming.md#edit-a-channel-group).
 - **Server administration** includes a 60-second host network graph, account approval and password resets. New accounts are automatically accepted by default.
-- **Calls** support voice, video and screen sharing. Open the signal bars during a call to see receiver feedback, set a video bitrate limit or switch to a fixed target.
+- **Calls and meetings** show the camera and shared screen on separate cards that move as participants or presentations change. Open the signal bars during a call to see receiver feedback, set a video bitrate limit or switch to a fixed target.
 - **Meetings** use a short join code. Capacity depends on the available links and the client and server hardware.
 - **Files** lets clients browse a shared directory tree, preview images, PDFs and videos, stream media and save downloads.
 - **Media** uses FFmpeg with file, camera, microphone and RTSP sources. QtMeet benchmarks H.264 encoding and decoding separately and adjusts video resolution and frame rate for processing load and network congestion.
@@ -19,14 +19,18 @@ A Qt 6 / QML client-server application for closed, offline networks (multiple ro
 | Layer | Choice |
 |---|---|
 | UI | QML (Qt Quick) with a C++ core |
-| Framework | Qt 6.8 LTS: quick, qml, multimedia, network, sql, concurrent |
+| Framework | Qt 6.11.1 in the Windows release, with Quick, QML, Multimedia, Network, SQL and Concurrent |
 | Build | qmake (`.pro` / `.pri`) |
 | Control protocol | Google protobuf over TLS (`QSslSocket`), length-prefixed frames |
 | Real-time media | libdatachannel (WebRTC), server-side SFU, no STUN/TURN needed |
 | Codecs / media | FFmpeg (LGPL build), Opus, H.264 |
-| Audio processing | webrtc-audio-processing (echo cancellation, noise suppression, gain) |
+| Audio processing | Audio processing hooks are inactive in this build. Use a headset to reduce echo. |
 | File streaming | Own HTTP server (`QTcpServer`) with HTTP Range requests |
 | Storage | Server SQLite or PostgreSQL on a dedicated thread, per-account client SQLite media index and disk previews |
+
+## Storage and network limits
+
+Standard accounts receive 3 GB of attachment storage and 10 GB of network usage every 30 days. Premium accounts receive 15 GB of storage and unlimited network usage. The server removes older attachments as new uploads need space. Use **Storage → Folders** to allocate attachment space across server disks. Read the [storage and retention guide](docs/Storage.md) before upgrading.
 
 ## Server setup
 
@@ -34,9 +38,9 @@ In **Server → Settings**, enable **Multicast video on this LAN** for networks 
 
 See [Network inputs and LAN capacity](docs/Streaming.md) for adding a provider feed, configuring delivery across subnets, checking packet loss and estimating concurrent meetings.
 
-SQLite is the default. For PostgreSQL, provision an existing database and a role that can create the qtmeet schema. In **Server → Settings → Database settings**, stop the service before saving or initializing. Select PostgreSQL, enter the connection details and use **Test** to check connectivity. **Initialize** creates or upgrades the tables in that database. **Save** selects the backend for the next start. Switching backends leaves existing users, messages and attachment records in the original database. There is no automatic data migration. Keep the server data directory with its blobs and channels.json when moving a deployment.
+SQLite is the default. For PostgreSQL, provision an existing database and a role that can create the qtmeet schema. In **Server → Settings → Database settings**, stop the service before saving or initializing. Select PostgreSQL, enter the connection details and use **Test** to check connectivity. **Set up or migrate** creates or upgrades the tables in that database. **Save** selects the backend for the next start. Switching backends leaves existing users, messages and attachment records in the original database. Server startup automatically applies schema migrations within the selected database. See the [backup and upgrade guide](docs/Publishing.md#upgrade-or-reinstall-1018) and [Windows compatibility review](docs/WindowsCompatibility.md). Keep the server data directory with its blobs and channels.json when moving a deployment.
 
-A typed database password lives in the server process for this session. For restarts use libpq's password file at `%APPDATA%\postgresql\pgpass.conf` under the server account. The verification switch enables libpq verify-full. The default prefer mode allows an unencrypted fallback. The Windows runtime needs the matching Qt SQL driver, libpq and its dependencies.
+On Windows, Save protects the PostgreSQL password with DPAPI for the current Windows account and exact connection settings. Leave the field blank to reuse it, or select Forget saved password to remove it. Test and Set up or migrate do not save credentials. Other platforms keep typed passwords only for the current process. For an alternative, use libpq's password file at `%APPDATA%\postgresql\pgpass.conf` under the server account. The verification switch enables libpq verify-full. The default prefer mode allows an unencrypted fallback. The Windows runtime needs the matching Qt SQL driver, libpq and its dependencies.
 
 ## Signing in
 
@@ -54,7 +58,10 @@ For a local Windows x64 development build with PostgreSQL 17 installed, run the 
 
 ## Administration and automations
 
-- Use **Users → Post news** to publish a message to **Admin news**. The server automatically subscribes all approved human accounts. Subscribers cannot post, leave or take ownership of this system channel. The administrator can change its picture in **Groups & channels**.
+- Open **Messages → Admin news** at the top of the conversation list. Write directly in the channel or use **+** or **Post news** to compose and publish an announcement. The server automatically subscribes all approved human accounts. Subscribers cannot post, leave or take ownership of this system channel. The administrator can change its picture in **Groups & channels**.
+- Open **Settings → Pricing & usage** or **Pricing & gifts → Shop → Edit Premium price** to set the 30-day Premium price, early reset price and free data allowance.
+- Choose **Network usage** from the server sidebar, **Users** or **Settings**. Switch on each service that should count toward the allowance and choose **Save rules**. Text, pictures, chat videos, other chat files and voice messages, folder videos, other folder downloads, live channels, calls and meetings have independent switches. Direct admin chat, sign-in and presence are always free. Use **Settings → Storage limits** for file retention and storage quotas.
+- **Audit** opens each conversation at its first matching message and keeps deleted records marked. Choose **Load newer messages** to continue reading. The chat directory lists recently updated conversations first.
 - **Users** and **Automations** show the last 60 seconds of requests per account. The human count excludes media transport, media feedback, chat actions such as typing, and individual file chunks. This measures request volume, not time spent working. Choose **Access** to block, restrict for six hours or restore. Restrictions persist across restarts. Blocking disconnects active clients and revokes media tokens.
 - **Automations** issues and rotates bot keys. The [developer guide](docs/BotAPI.md) includes the approval flow and PowerShell examples for messages, history and binary file transfers.
 
@@ -71,15 +78,19 @@ In **Chats → Groups & channels**, choose **Create** or search by name or owner
 - In a group, all members can post. In a channel, the owner can grant or revoke writing permission under **Members**. Other subscribers can read, copy and download. Read receipts still work.
 - Use the people icon in a conversation to manage membership or leave. Use **Add picture** or **Change picture** as the owner. An 80 × 80 crop is visible in the directory, chat header and conversation list. The small speaker or group glyph identifies the type independently of its picture. Owners can transfer the chat directly or choose **Step down**. With a pending departure, transferring to another approved human member also removes the previous owner. Otherwise the previous owner remains a regular member.
 - In the server app, open **Users → Groups & channels** while the service is running. Admins can inspect owners, members and applications, rename, remove members, transfer ownership, archive or restore. Only the owner approves join requests and grants writing access. Archiving hides a conversation and blocks further access until restored. Admins can also permanently delete ordinary groups and channels after confirmation. This removes their membership, history and attachment references. Files still referenced elsewhere, local copies and backups remain. A locked file can remain on disk if cleanup fails.
-- These chat channels are separate from live media channels. Send a video with the attachment button. Tap its thumbnail to play, pause, seek or mute it inline, or expand it into the full player. Only the selected video plays in a thread. The client prepares cached still frames one video at a time.
+- These chat channels are separate from live media channels. Send a video with the attachment button. Visible clips start muted. Click a video to open its own player. The controls under the video let you pause, seek or unmute it inline.
 
-Type a colon and part of an emoji name or @ and part of a username. Choose with the arrow keys and Enter or Tab, or dismiss with Escape. Mentions insert text. Right-click a message to reply, copy or pin it. The pin bar jumps to the latest pinned message in loaded history. Authors can delete their own messages. One check indicates server confirmation. Two indicate that at least one other participant viewed the conversation through that message.
+Type a colon and part of an emoji name or @ and part of a username. Choose with the arrow keys and Enter or Tab, or dismiss with Escape. Mentions insert text. Right-click a message to reply, copy or pin it. The pin bar opens the first message in your pin order, even outside the loaded history. Use the three lines on the bar to drag messages into order. Drag the pin beside a chat to reorder pinned chats. Standard accounts can pin three chats and three messages per conversation. Premium removes both limits. Ordering stays on this device. Authors can delete their own messages. One check indicates server confirmation. Two indicate that at least one other participant viewed the conversation through that message.
 
-Right-click to pick a reaction or double-click to react with a heart. Pick the same reaction to remove it. Drag vertically across messages to select a range, then start a drag on a selected message to deselect a range. Ctrl-click toggles one message. Ctrl+C copies the selection in conversation order. Escape clears it. The history stays in place while you read older messages.
+Right-click to pick a reaction or double-click to react with a heart. Pick the same reaction to remove it. Drag vertically across messages to select a range, then start a drag on a selected message to deselect a range. Ctrl-click toggles one message. Ctrl+C copies the selection in conversation order. Escape clears it. Use the draggable scrollbar or Page Up and Page Down to read older messages. Adjust **Settings → Chat scroll speed** from 25% to 250%. Choose **Latest** to return to new messages.
 
 Click the smiley or press **Ctrl+.** in a direct chat, call or meeting. Browse a category or search by keyword. Select an emoji or press Enter to insert the first search result at the cursor. Press Escape to dismiss the picker. Recent choices are kept in memory while the chat panel is loaded.
 
-Press **Ctrl+V** in the composer to preview a copied image. Press Enter to send it or use the remove button to discard it. The Shared panel indexes received messages and loaded history. Use **Load earlier items** for older pages. Select a file in **Files** for a preview, then use Play or Download. Click the player to pause or resume, double-click for full screen, and press Escape to return. The timeline shows buffered ranges when supplied by the media backend. Some backends report only buffer fullness or playback status.
+Press **Ctrl+V** in the composer to preview a copied image. Press Enter to send it or use the remove button to discard it. The Shared panel indexes received messages and loaded history. Use **Load earlier items** for older pages. In **Files**, click a tile to select it. Double-click or press Enter to open the folder, media player, image or PDF viewer. PDFs up to 32 MiB support page navigation. Larger PDFs and unsupported formats download. Use the tile’s download button to save any file.
+
+Click the player to pause or resume, double-click for full screen, and press Escape to return. The pale track shows cached ranges. The purple track shows playback progress. Each server media player keeps up to 16 MiB of recently read blocks. When the playback backend supplies no time ranges, the player uses the cached MP4/MOV sample table if available and estimates positions from resident byte ranges for other seekable server files.
+
+**Live channels** shows small stills for visible tiles. The server shares JPEG previews for 12 seconds, limits image conversions to two at a time and probes at most one idle file or network feed at once. Idle cameras and screen captures stay off. Preview traffic follows the channel allowance setting.
 
 - Each client account has a directory under the application’s local data folder, keyed by server address, port and user ID. Set `QTMEET_DATA_DIR` to override the base folder. The SQLite index stores attachment metadata and shared links. Derived PNG previews are cached separately with a 256 MiB budget. Image and first-page PDF previews accept sources up to 32 MiB.
 - Pasted images use a temporary outgoing folder. Uploads are staged under the server blob directory in `.partial`. The server verifies size and SHA-256 before publishing the file and its database record. Cancelling a transfer or disconnecting releases its partial file.

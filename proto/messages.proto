@@ -45,6 +45,7 @@ message UserInfo {
   string   username     = 2;
   string   display_name = 3;
   Presence presence     = 4;
+  int64 last_active_ms = 5; // -1 when visibility is restricted.
 }
 
 message Error {
@@ -98,6 +99,7 @@ message UserSearchRes {
 message PresenceEvt {
   uint64   user_id  = 1;
   Presence presence = 2;
+  int64 last_active_ms = 3; // Server time only. Clients report focus via presence.
 }
 
 // ---------------------------------------------------------------- chat
@@ -136,6 +138,8 @@ message ChatEvt {
   map<uint64, string> reactions = 15;
   bool seen = 14; // opened by at least one other member
   map<uint64, string> reaction_names = 17;
+  bool edited = 18;
+  string transfer_kind = 19;
   string space_title = 16; // nonempty for persistent groups and chat channels
 }
 
@@ -156,13 +160,15 @@ message PersonalState {
 }
 
 message ChatAction {
-  enum Kind { UNKNOWN = 0; TYPING = 1; STOP_TYPING = 2; READ = 3; PIN = 4; UNPIN = 5; DELETE_MESSAGE = 6; REACT = 7; }
+  enum Kind { UNKNOWN = 0; TYPING = 1; STOP_TYPING = 2; READ = 3; PIN = 4; UNPIN = 5; DELETE_MESSAGE = 6; REACT = 7; ATTACHMENT_EXPIRED = 8; EDIT = 9; PIN_ORDER = 10; }
   Kind kind = 1;
   uint64 conversation_id = 2;
   uint64 message_id = 3;
   uint64 actor_id = 4;
   string actor_name = 5;
   string reaction = 6;
+  repeated uint64 pin_order = 8;
+  string replacement_text = 7; // Edited text or a server-generated expiry notice.
 }
 
 // These are chat conversations, independent of IPTV channels and meetings.
@@ -172,6 +178,7 @@ message SpaceRequest {
     GRANT = 6; REVOKE = 7; REMOVE = 8; LEAVE = 9; RENAME = 10;
     TRANSFER = 11; ARCHIVE = 12; RESTORE = 13;
     DELETE_SPACE = 14; STEP_DOWN = 15; STAY = 16; PHOTO = 17;
+    PROFILE = 18; INVITE = 19; ACCEPT_INVITE = 20; DECLINE_INVITE = 21;
   }
   Action action = 1;
   uint64 id = 2;
@@ -179,6 +186,9 @@ message SpaceRequest {
   bool channel = 4;
   uint64 target = 5;
   bytes photo = 6;
+  string handle = 7;
+  bool private_space = 8;
+  string invite_username = 9;
 }
 
 message SpacePerson {
@@ -209,6 +219,9 @@ message ChatSpace {
   bool news = 16;
   bool departing = 17;
   string picture = 18;
+  string handle = 19;
+  bool private_space = 20;
+  bool invited = 21;
 }
 
 message SpaceList {
@@ -248,6 +261,13 @@ message ChatHistoryReq {
   uint32 limit             = 4;
   uint64 around_message_id = 5;
   uint64 after_message_id  = 6;
+  bool   pins_only         = 7;
+}
+
+message PinPreview {
+  uint64 id = 1;
+  uint64 pinned_by = 2;
+  string preview = 3;
 }
 
 message ChatHistoryRes {
@@ -255,6 +275,8 @@ message ChatHistoryRes {
   repeated ChatEvt messages        = 2;
   bool             has_more        = 3;
   bool             has_newer       = 4;
+  repeated PinPreview pins         = 5;
+  bool             more_pins       = 6;
 }
 
 // ---------------------------------------------------------------- file share (upload over TCP, download over HTTP)
@@ -370,6 +392,8 @@ message MediaState {
   bool   audio_on       = 2;
   bool   video_on       = 3;
   uint32 bandwidth_kbps = 4;  // preferred video bitrate (0 = server default)
+  bool recording = 5;
+  bool screen_on = 6;  // independent of the camera (mid screen)
 }
 
 // ---------------------------------------------------------------- meetings
@@ -386,6 +410,8 @@ message Participant {
   bool               audio_on = 2;
   bool               video_on = 3;
   repeated TrackInfo tracks   = 4;
+  bool recording = 5;
+  bool screen_on = 6;  // independent of the camera (mid screen)
 }
 
 message MeetingCreate {
@@ -461,12 +487,16 @@ message ChannelInfo {
   uint32 bitrate_kbps  = 9;  // current / configured channel bitrate
   uint32 position      = 10; // one-based display order
   repeated string audio_choices = 11;
+  bool recording_allowed = 12;
 }
 
-message ChannelListReq {}
+message ChannelListReq {
+  string preview_id = 1; // Optional single still, never a source URL or a subscription.
+}
 
 message ChannelListRes {
   repeated ChannelInfo channels = 1;
+  bytes preview_jpeg = 2;
 }
 
 message ChannelJoin {
@@ -481,6 +511,9 @@ message ChannelJoined {
   uint64               publisher_id = 4;  // synthetic SFU publisher
   repeated TrackInfo   tracks       = 5;
   repeated string      audio_choices = 6;
+  bool recording_allowed = 7;
+  bool has_video = 8;
+  bool has_audio = 9;
 }
 
 message ChannelLeave {
@@ -508,7 +541,7 @@ message ChannelEvt {
 // Commands originate from the authenticated session. There are no client-side
 // grant, issue, credit or quota administration commands.
 message AccountRequest {
-  enum Action { STATUS = 0; BUY_PREMIUM = 1; RENEWAL = 2; BADGE = 3; BUY = 4; LIST = 5; GIFT = 6; RESET_USAGE = 7; SEND_CREDITS = 8; GIFT_PROFILE = 9; }
+  enum Action { STATUS = 0; BUY_PREMIUM = 1; RENEWAL = 2; BADGE = 3; BUY = 4; LIST = 5; GIFT = 6; RESET_USAGE = 7; SEND_CREDITS = 8; GIFT_PROFILE = 9; AVATAR = 10; END_PREMIUM = 11; }
   Action action = 1;
   int64 item = 2;
   int64 seller = 3;  // 0 = primary issue
@@ -519,6 +552,7 @@ message AccountRequest {
   string request_id = 8;
   uint64 recipient = 9; // Gift, profile or credit transfer target
   int64 amount = 10; // Whole credits to transfer
+  bytes photo = 11;
 }
 message AccountResult { bytes state_json = 1; string error = 2; }
 message AccountChanged {}

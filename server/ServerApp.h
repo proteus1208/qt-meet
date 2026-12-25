@@ -17,6 +17,7 @@ class ChatService;
 class ConnectionManager;
 class Dispatcher;
 class FileService;
+struct FileRecord;
 class FolderService;
 class HttpMediaServer;
 class MeetingService;
@@ -47,7 +48,8 @@ public:
     void setAutoAccept(bool enabled);
     bool restrictAccount(quint64 user, qint64 until);
     quint64 adminId() const { return m_news.first; }
-    bool sendDirect(quint64 peer, const QString &text);
+    bool sendDirect(quint64 peer, const QString &text, quint64 replyTo=0, const FileRecord *file=nullptr);
+    void directAction(quint64 peer, quint64 message, const QString &action, const QString &emoji);
     bool postNews(const QString &message);
     bool resetPassword(quint64 user, const QString &password);
     void          setMulticastVideo(bool enabled, int ttl);

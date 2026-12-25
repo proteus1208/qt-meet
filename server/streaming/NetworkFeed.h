@@ -26,6 +26,8 @@ private:
     explicit NetworkFeed(const SourceSpec &spec);
     void run() override;
     void readStreams();
+    QList<int> m_videoKeys,m_audioKeys;
+    bool m_advanced=false;
     void deliver(int index, bool video, const FrameRef &frame);
     SourceSpec m_spec;
     MediaSource m_source;

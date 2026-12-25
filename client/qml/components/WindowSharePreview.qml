@@ -2,34 +2,32 @@ import QtQuick
 import QtQuick.Controls
 import QtMultimedia
 
-// This preview has no connection to the session's encoder or network.
+// One small frame per visible tile. No permanent screen or camera session.
 VideoSurface {
     id: preview
-    required property capturableWindow targetWindow
-    readonly property bool ready: sourceRect.width > 0 && capture.active && !capture.error
-    property bool initialized: false
-    function stopPreview() { capture.stop() }
-    function updatePreview() {
-        capture.stop()
-        if (preview.clearOutput) preview.clearOutput()
-        capture.window = targetWindow
-        if (targetWindow.isValid) capture.start()
+    required property var desktop
+    property capturableWindow targetWindow
+    property int displayIndex: -2
+    readonly property bool ready: sourceRect.width > 0
+    property bool requested: false
+    function request() {
+        if (!desktop || requested) return
+        requested = true
+        if (displayIndex === -2) desktop.previewWindow(targetWindow, videoSink)
+        else desktop.previewDisplay(displayIndex, videoSink)
     }
-    CaptureSession {
-        videoOutput: preview
-        windowCapture: WindowCapture { id: capture }
-    }
-    onTargetWindowChanged: if (initialized) updatePreview()
-    Component.onCompleted: { initialized = true; updatePreview() }
-    Component.onDestruction: capture.stop()
-    Label {
+    Component.onCompleted: request()
+    Column {
         anchors.centerIn: parent
-        width: parent.width - 10
-        font.pixelSize: 12
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.Wrap
         visible: !preview.ready
-        text: capture.error || !preview.targetWindow.isValid ? qsTr("Preview unavailable") : qsTr("Loading preview…")
-        color: "white"
+        spacing: 5
+        Glyph { anchors.horizontalCenter: parent.horizontalCenter; size: 22; color: "#a5b0c4"; name: preview.displayIndex === -2 ? "panel" : "screen" }
+        Label {
+            visible: parent.parent.height > 60
+            color: "#b5bed1"
+            font.pixelSize: 12
+            text: timeout.running ? qsTr("Loading…") : qsTr("Preview unavailable")
+        }
     }
+    Timer { id: timeout; running: !preview.ready; interval: 3000 }
 }

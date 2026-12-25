@@ -17,10 +17,18 @@ Use trusted provider URLs. Embedded usernames and passwords are rejected. Addres
 
 ## Edit a channel group
 
-1. Choose **Channels → Add endpoint** and click **Analyze**. Each endpoint is identified by its address and input format. The editor uses the provider's program map to group video and audio. Multiple videos without a program map produce separate drafts with audio unassigned. For a single video without a map, check the suggested audio alternatives before saving.
-2. Select a channel, rename it, choose a video track and check any number of audio tracks. Choose **Set default** to make one the first choice. A viewer hears one track at a time. Two viewers can listen to different languages. Audio-only and video-only channels also work.
-3. Use **Add**, **↑**, **↓** and **Remove** to build the lineup. **Edit group** opens all channels at that endpoint. Analyzing an existing group keeps manual choices. **Add missing programs** imports additional programs. **Save group** writes the lineup together. Cancel discards the draft. Remove a group's last channel from the main list.
+1. Choose **Live streams → Add endpoint** and click **Analyze**. Each endpoint is identified by its address and input format. The editor uses the provider's program map to group video and audio. Multiple videos without a program map produce separate drafts. A single audio track is shared. With several possible audio tracks, assign them manually. For a single video without a map, check the suggested audio alternatives before saving.
+2. Select a channel, rename it, choose a video track and check any number of audio tracks. Choose **Set first** to make one the first choice. A viewer hears one track at a time. Two viewers can listen to different languages. Audio-only and video-only channels also work.
+3. Use **+**, the arrows and the trash button to build the lineup. **Edit group** opens all channels at that endpoint. Analyzing an existing group keeps manual choices. **Add missing programs** imports additional programs. **Save group** writes the lineup together. Cancel discards the draft. Remove a group's last channel from the main list.
 4. Use **Preview** to watch just the selected channel. Choose an audio track in the preview panel and click **Listen** to unmute. Changing channels starts muted. The meter shows audio activity even when muted. Preview stops after 90 seconds or when the editor closes.
+
+Reanalyzing a changed source keeps assignments that still match a track. Missing tracks are removed from the draft. Review the affected channels before saving. Close the editor to discard changes.
+
+### Loop a local playlist
+
+Choose **Live streams → Loop video** on the server. Select one or more videos. Open **Playlist** to add, remove or reorder files, or enable **Shuffle each cycle**. The first video defines the tracks. Match each video and audio track by its order within its type across the playlist. Review the detected streams, rename the draft and choose **Save group**. Keep all files accessible to the server. If you change the first file, verify the track assignments again.
+
+The server reads one file at a time at playback speed and repeats the playlist. With shuffle enabled the first cycle begins with the reference file. Each later cycle randomizes the entire order. Connected viewers share the same playback position, including when a viewer joins partway through. With **On demand** the reader can stop when the last viewer leaves. **Always on** keeps playback running. Clients receive the channel stream through QtMeet Server.
 
 The preview shares the live reader. It scales video to 480 × 270 at up to 10 displayed frames per second, with only one conversion in progress. Source decoding still costs CPU or GPU time at the original resolution. Alternate audio is encoded once per requested track and sent only to viewers who selected it. Matching inputs share a reader and decode each selected track once. MPEG-TS selections follow the PID through reconnects. Reanalyze if the provider changes PIDs. Other formats use demuxer track indices.
 
@@ -31,6 +39,19 @@ The preview shares the live reader. It scales video to 480 × 270 at up to 10 di
 ### What “ISO” might mean
 
 The packaged server uses FFmpeg 9.0.2 for network analysis. The Qt Multimedia player can log a different FFmpeg version. A normal MP4 over HTTP passed probing with Auto detect and MP4 / ISO BMFF. “ISO size” alone does not identify the provider's format. Fragmented MP4 may need an initialization segment with `ftyp` and `moov` before media fragments, as described by [W3C's ISO BMFF byte stream specification](https://www.w3.org/TR/mse-byte-stream-format-isobmff/#init-segments). An isolated media fragment, encrypted broadcast or proprietary framing can still fail. Request the playlist, SDP or a short original sample including startup data if analysis fails.
+
+## What the viewer receives
+
+The endpoint belongs to QtMeet Server. After login, a viewer joins by channel ID. The server subscribes that viewer to its own publisher, delivering H.264 video and the selected Opus audio track through the SFU. The client uses the server connection even if it could reach the provider itself. With LAN multicast enabled, eligible viewers can receive a group produced by QtMeet Server. This setting does not hand the original provider group to viewers.
+
+Keep provider addresses out of the public channel name and audio track names. Clients receive the channel name, generic media labels and track names. Server administrators can still see and edit the actual input configuration.
+
+## Record a session
+
+- In **Server → Channels**, use **Allow recording** on the required channel. This defaults to off, including for channels created in older versions. The switch is saved in the server’s channel configuration. Turning it off stops the built-in recorder for connected viewers. Already saved copies remain on their computers. The setting cannot prevent independent screen capture.
+- In **Live channels**, start watching, then select **Record**. The client writes the received stream directly to a local Matroska file. It starts at the next video keyframe and follows your selected audio track. Muting playback does not silence the file. Moving the pointer reveals the controls. Double-click the picture or use F11 to change fullscreen mode.
+- In a **call or meeting**, select the red recording icon to capture the visible stage, including shared video, and session audio. Incoming audio is captured even with muted speakers. Your input is included only while your microphone or shared-audio input is enabled. Chat panels, menus and unrelated windows are excluded. The stage is captured at up to 1280 × 720 and 15 frames per second. Keep the window visible. Inform participants before recording. Updated clients show who is recording.
+- Select **Stop** or the red **REC** indicator to finish. Leaving also ends recording. Look in **Videos → QtMeet** for the local MKV file. Each window owns a separate recorder. The recording does not upload a second stream to the server.
 
 ## Route across switches and subnets
 
@@ -51,8 +72,8 @@ The following base calculations assume WebRTC delivery.
 
 Clients must reach TCP 7400 for signaling and uploads, TCP 7401 for playback and downloads, and the configured server UDP media range, by default 40000–40100. Check return traffic too. Bind the server to a reachable LAN address on a multi-interface host. Test from each subnet, including during a large file transfer. Check link rates and drops on the server NIC and every shared uplink.
 
-* Each participant sends a single stream to the server. Meetings forward RTP without decoding each participant on the server. One meeting with N cameras produces N incoming streams and N × (N − 1) outgoing copies. Each endpoint decodes N − 1 streams.
-* Each two-way call adds two client streams in each direction at the server. Each live channel viewer adds one outgoing stream. Each unique provider feed adds its original bitrate on ingress. File transfers and HTTP playback also consume bandwidth.
+* The server forwards RTP without decoding every publisher. For N people, C active cameras and S shared screens, it receives C + S video streams and forwards (C + S) × (N − 1) video copies over unicast. Each endpoint decodes all remote cameras and screens. Count voice separately.
+* A two-way video call with both cameras on adds two camera streams in each direction at the server, plus one stream per shared screen. Each live channel viewer adds one outgoing stream. Each unique provider feed adds its original bitrate on ingress. File transfers and HTTP playback also consume bandwidth.
 * Count traffic for endpoints behind each access uplink. For example, four participants in a 16-camera room on one branch receive 4 × 15 streams and send four streams over that branch. Include remote branches even if several participants share the same switch.
 
 ### Multicast bandwidth example
@@ -86,6 +107,18 @@ A detected gap in H.264 RTP can trigger an RTCP retransmission request on the We
 
 ## Screen and window sharing
 
+With 1.0.18 on the server and clients, a shared screen has its own negotiated H.264 track and card. The camera stays available. Presentations take the large area and people move beside or below it. Double-click a card to focus it. Stopping a share restores the previous layout. Several participants can present together.
+
+The two encoders share one video target. With the camera on during a presentation, its target is up to 25% of the current video budget, capped at 550 kbps. The remaining budget goes to the screen. With the camera off, the screen gets the full target. Allow for packet overhead and bitrate peaks. Running both encoders and decoding multiple remote tracks adds CPU or GPU work.
+
+Select **Share** in a call or meeting. Choose a window or display tile, review **All displays**, or drag an **Area**. The picker reads one preview at a time and keeps small stills for visible tiles. Click the refresh arrow to update them. Starting a share or closing the picker stops preview requests. A window that cannot be previewed may be minimized or protected.
+
+Use the slider for **Quality** (text), **Balanced** (default), or **Responsive** (motion). The arrow beside the active share opens these settings during a session. You can also switch computer sound beside the session timer when space permits. Use **Apply** to change priority or computer sound.
+
+**Share computer sound** starts off for each new share. On Windows build 20348 and later it captures sound from other applications across outputs, including notifications, even when you share just one window. QtMeet and its child processes are excluded using [Windows application loopback](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/). On earlier Windows builds the switch captures the default output, including any call played through it. Choose a separate speaker for the call to avoid echo. If capturing other apps fails, sharing continues without that sound.
+
+Your mic stays independent. Muting it leaves shared sound on. Use the arrows by the mic and camera to choose devices. The three dots show the active input level. While muted, click **Test mic** in the microphone menu to check the level locally. Closing the menu stops the test. The speaker slider controls local listening volume. If you selected computer audio as the microphone input, choose a regular mic first to use the separate sound switch. Stopping the share stops the switch’s audio capture. Audio selected manually as a mic follows the mic controls.
+
 The sharer can change priority in the picker before starting or using the arrow next to **Stop sharing**. The effective video bitrate still follows the configured limit, congestion feedback and device capacity when automatic quality is enabled. Each call has its own priority. Choosing a specific window uses the native Qt window capture target. It never falls back to desktop capture if the window disappears.
 
 | Sharing priority | 1.2 Mbps | 2.0 Mbps | 2.5 Mbps | 4.0 Mbps |
@@ -100,7 +133,7 @@ These are encoder targets. Actual frame rates depend on content changes and the 
 
 With the Windows Qt 6.11.1 MinGW build, local tests exercised a two-program MPEG-TS over UDP, one media pair over RTP with a local SDP, and an MP4 over HTTP. The multi-program test checked that all four tracks reached the matching selected outputs after a second open. The HTTP test probed a normal MP4 and the SDP test probed live streams. RTSP, RTMP, raw TCP, HTTPS, HLS and the actual provider's source still require end-to-end testing.
 
-The loopback SFU test negotiated 8, 16 and 24 clients and checked that every client received both media types from every other client. The 24-client run covered 552 directed audio/video pairs. This test uses synthetic payloads and stops once every path is observed. It does not decode 23 cameras per machine or sustain the target rate. Test a real room across the slowest subnet before setting a production limit.
+The 1.0.18 loopback SFU test verified audio, camera and presentation delivery across all 56 directed paths in an eight-person meeting. Earlier two-track runs covered up to 24 clients. This test uses synthetic payloads and stops once every path is observed. It does not decode 23 cameras per machine or sustain the target rate. Test a real room across the slowest subnet before setting a production limit.
 
 To repeat the synthetic tests, use a build with libdatachannel, set `QTMEET_FFMPEG` to the path to ffmpeg.exe and `QTMEET_TEST_VIDEO` to a short video-first MP4. Run in a scratch directory with FFmpeg on PATH. Use an absolute path to the test executable if it is in a different directory.
 

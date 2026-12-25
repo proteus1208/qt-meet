@@ -5,7 +5,7 @@ QtObject {
     readonly property bool admin: Qt.application.name === "QtMeetServer" || Qt.application.name.startsWith("Admin")
     readonly property bool dark: Shell.darkMode
     readonly property color rail: dark ? "#141623" : "#f7f7fe"
-    readonly property color chatBg: dark ? "#14192b" : "#f1efff"
+    readonly property color chatBg: dark ? "#0e1621" : "#e7eef5"
     readonly property color bg: dark ? (admin ? "#051024" : "#10121d") : "#f1f3fa"
     readonly property color surface: dark ? (admin ? "#0d1e35" : "#181b2a") : "#ffffff"
     readonly property color surfaceAlt: dark ? (admin ? "#142c47" : "#202436") : "#e9edf6"
@@ -22,14 +22,14 @@ QtObject {
     readonly property color danger: dark ? "#ff939f" : "#b02540"
     readonly property color dangerSoft: dark ? "#482533" : "#fce4eb"
     readonly property color stop: "#96364c"
-    readonly property color bubbleIn: dark ? surfaceAlt : "#ffffff"
-    readonly property color bubbleOut: dark ? "#5746b9" : "#e4deff"
+    readonly property color bubbleIn: dark ? "#182533" : "#ffffff"
+    readonly property color bubbleOut: dark ? "#2b5278" : "#dcecff"
     readonly property int gapXs: 4
     readonly property int gapSm: 8
     readonly property int gap: 12
     readonly property int gapLg: 16
     readonly property int inset: 24
-    readonly property int bubbleRadius: 13
+    readonly property int bubbleRadius: 16
     readonly property int radius: 16
     readonly property int radiusSm: 10
 
@@ -43,7 +43,19 @@ QtObject {
         }
         return n.toFixed(i ? 1 : 0) + " " + units[i]
     }
-    function presenceText(status) {
-        return [qsTr("Offline"), qsTr("Online"), qsTr("Busy"), qsTr("In a call")][status] || qsTr("Offline")
+    function presenceText(status,stamp) {
+        if (stamp < 0) return qsTr("A long time ago")
+        if (status === 1) return qsTr("Online")
+        if (!stamp) return qsTr("Offline")
+        const minutes = Math.floor((Date.now() - stamp)/60000)
+        const days = Math.floor(minutes/1440)
+        let when = qsTr("just now")
+        if (days >= 365) when = days < 730 ? qsTr("1 year ago") : qsTr("%1 years ago").arg(Math.floor(days/365))
+        else if (days >= 30) when = days < 60 ? qsTr("1 month ago") : qsTr("%1 months ago").arg(Math.floor(days/30))
+        else if (days >= 7) when = days < 14 ? qsTr("1 week ago") : qsTr("%1 weeks ago").arg(Math.floor(days/7))
+        else if (days >= 1) when = days === 1 ? qsTr("1 day ago") : qsTr("%1 days ago").arg(days)
+        else if (minutes >= 60) when = minutes < 120 ? qsTr("1 hour ago") : qsTr("%1 hours ago").arg(Math.floor(minutes/60))
+        else if (minutes >= 1) when = qsTr("%1 min ago").arg(minutes)
+        return qsTr("Offline · %1").arg(when)
     }
 }

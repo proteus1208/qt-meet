@@ -56,7 +56,7 @@ RowLayout {
             Label { text: qsTr("Send credits"); font.pixelSize: 21; font.bold: true }
             RowLayout {
                 spacing: 12
-                Avatar { name: credits.person; seed: credits.recipient; size: 44 }
+                Avatar { name: credits.person; userId:credits.recipient; seed: credits.recipient; size: 44 }
                 ColumnLayout {
                     spacing: 3
                     Label { text: credits.person; textFormat: Text.PlainText; elide: Text.ElideRight; Layout.fillWidth:true; font.weight: Font.DemiBold }
@@ -92,6 +92,7 @@ RowLayout {
                     objectName: "confirmCredits"
                     Layout.fillWidth: true
                     kind: "primary"
+                    glyph:"coin"
                     text: credits.sending ? qsTr("Sending…") : amount.acceptableInput ? qsTr("Send %1").arg(amount.text) : qsTr("Send")
                     enabled: !credits.sending && !Session.accountBusy && amount.acceptableInput && Number(amount.text)<=Math.min(1000000000,Session.account.credits || 0)
                     onClicked: {
@@ -136,6 +137,7 @@ RowLayout {
     }
     property var target: ({peer: 0, chat: 0, title: "", kind: ""})
     readonly property var saved: Chat.contacts[String(target.peer)]
+    readonly property bool adminTarget: !!target.peer && target.peer===Session.account.adminId
     readonly property bool blocked: Chat.blocked.indexOf(String(target.peer)) !== -1
     readonly property int rank: Chat.pins.indexOf(String(target.chat))
     function confirmHistory(removing) {
@@ -180,7 +182,7 @@ RowLayout {
             onTriggered: directory.showDirectory(root.target.chat)
         }
         AppMenuItem { glyph: "user";
-            visible: !!root.target.peer
+            visible: !!root.target.peer && !root.adminTarget
             height: visible ? implicitHeight : 0
             text: root.saved ? qsTr("Edit contact…") : qsTr("Add contact…")
             onTriggered: {
@@ -192,25 +194,25 @@ RowLayout {
             }
         }
         AppMenuItem { glyph: "block";
-            visible: !!root.target.peer
+            visible: !!root.target.peer && !root.adminTarget
             height: visible ? implicitHeight : 0
             text: root.blocked ? qsTr("Unblock user") : qsTr("Block user")
             onTriggered: Chat.personal(root.blocked ? "UNBLOCK" : "BLOCK",root.target.peer)
         }
         AppMenuItem { glyph: "refresh";
-            visible: !!root.target.peer && !!root.target.chat
+            visible: !!root.target.peer && !!root.target.chat && !root.adminTarget
             height: visible ? implicitHeight : 0
             text: qsTr("Clear history…")
             onTriggered: root.confirmHistory(false)
         }
         AppMenuItem { glyph: "trash"; destructive: true;
-            visible: !!root.target.peer && !!root.target.chat
+            visible: !!root.target.peer && !!root.target.chat && !root.adminTarget
             height: visible ? implicitHeight : 0
             text: qsTr("Delete chat…")
             onTriggered: root.confirmHistory(true)
         }
     }
-    Dialog {
+    AppDialog {
         id: editor
         objectName: "contactEditor"
         parent: Overlay.overlay
@@ -230,6 +232,7 @@ RowLayout {
                 Layout.preferredHeight: 110
                 TextArea {
                     id: notes
+                    ContextMenu.menu: EditMenu { editor:notes }
                     wrapMode: TextEdit.Wrap
                     placeholderText: qsTr("Notes")
                     selectByMouse: true
@@ -262,7 +265,7 @@ RowLayout {
             }
         }
     }
-    Dialog {
+    AppDialog {
         id: historyDialog
         objectName: "clearChatDialog"
         property bool removing: false
@@ -287,18 +290,11 @@ RowLayout {
                 color: root.theme.textMuted
                 text: qsTr("Server administrators can still read the messages in Audit.")
             }
-            CheckBox {
+            AppCheckBox {
                 id: both
                 objectName: "bothSides"
                 Layout.fillWidth: true
                 text: qsTr("Also %1 for %2").arg(historyDialog.removing ? qsTr("delete") : qsTr("clear")).arg(root.target.title)
-                contentItem: Label {
-                    leftPadding: both.indicator.width + 10
-                    text: both.text
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    verticalAlignment: Text.AlignVCenter
-                }
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
@@ -366,7 +362,7 @@ RowLayout {
                     hint: qsTr("Browse groups and channels")
                     onClicked: directory.showDirectory(0)
                     Rectangle {
-                        readonly property int requests: Chat.spaces.reduce((n,s) => n+s.applicants.length,0)
+                        readonly property int requests: Chat.spaces.reduce((n,s) => n+s.applicants.length+(s.invited ? 1 : 0),0)
                         visible: requests > 0
                         width: 9; height: 9; radius: 5; color: root.theme.accent
                         anchors.right: parent.right
@@ -450,6 +446,8 @@ RowLayout {
                 required property var model
                 property bool directory: false
                 objectName: directory ? "person-" + peer : "recent-" + model.conversationId
+                readonly property string typing: directory ? "" : Chat.typingByRoom[String(model.conversationId)] || ""
+                readonly property var queued: Chat.outbox[peer ? "p"+peer : "c"+model.conversationId]
                 readonly property string spaceKind: directory ? "" : model.spaceKind
                 readonly property string picture: directory ? "" : model.picture
                 readonly property var peer: directory ? model.userId : model.peerUserId
@@ -484,7 +482,7 @@ RowLayout {
                     Avatar {
                         visible: !contact.picture
                         name: contact.title
-                        seed: contact.peer || contact.model.conversationId || 0
+                        userId:contact.peer; seed: contact.peer || contact.model.conversationId || 0
                         presence: contact.directory ? contact.model.presence : -1
                     }
                     ColumnLayout {
@@ -498,32 +496,59 @@ RowLayout {
                                 size: 16
                                 color: root.theme.accent
                             }
-                            Label {
-                                Layout.fillWidth: true
-                                font.pixelSize: 15
-                                text: contact.title
-                                textFormat: Text.PlainText
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
+                            Item {
+                                Layout.fillWidth:true
+                                implicitHeight:Math.max(contactName.implicitHeight,contactBadge.implicitHeight)
+                                Label {
+                                    id:contactName
+                                    anchors.verticalCenter:parent.verticalCenter
+                                    width:Math.min(implicitWidth,Math.max(0,parent.width-(contactBadge.visible ? contactBadge.width+5 : 0)))
+                                    font.pixelSize:15; font.weight:Font.DemiBold
+                                    text:contact.title; textFormat:Text.PlainText
+                                    elide:Text.ElideRight
+                                }
+                                AccountBadge {
+                                    id:contactBadge; userId:contact.peer
+                                    anchors.left:contactName.right; anchors.leftMargin:5
+                                    anchors.verticalCenter:parent.verticalCenter
+                                    width:Math.min(implicitWidth,parent.width*0.6); clip:true
+                                }
                             }
-                            AccountBadge { userId: contact.peer }
-                            Glyph {
-                                visible: !contact.directory && Chat.pins.indexOf(String(contact.model.conversationId)) >= 0
-                                name: "pin"; size: 14; color: root.theme.accent
+                            PinGrip {
+                                view: recents; title: contact.title
+                                objectName: "pinGrip-"+(contact.directory ? 0 : contact.model.conversationId)
+                                pinIndex: contact.directory ? -1 : Chat.pins.indexOf(String(contact.model.conversationId))
+                                visible: pinIndex>=0
+                                count: Chat.pins.length; stride:contact.height+recents.spacing
+                                onDropped:(from,to)=>Chat.movePin(contact.model.conversationId,to)
                             }
                             Label {
                                 visible: !contact.directory
-                                text: contact.directory || !contact.model.lastTimestamp ? "" : Qt.formatTime(new Date(Number(contact.model.lastTimestamp)), "hh:mm")
+                                text: contact.directory || !(contact.queued?.stamp || contact.model.lastTimestamp) ? "" : Qt.formatTime(new Date(Number(contact.queued?.stamp || contact.model.lastTimestamp)), "h:mm AP")
                                 color: root.theme.textDim
                                 font.pixelSize: 11
                             }
                         }
                         RowLayout {
                             Layout.fillWidth: true
+                            Glyph {
+                                visible: !!contact.queued && !contact.typing
+                                size: 14
+                                name: contact.queued?.failed ? "warning" : "clock"
+                                color: contact.queued?.failed ? root.theme.danger : root.theme.textMuted
+                            }
+                            TypingDots {
+                                objectName: "typing-" + (contact.directory ? 0 : contact.model.conversationId)
+                                Layout.fillWidth: true
+                                visible: !!contact.typing
+                                sender: contact.typing
+                            }
                             Label {
                                 Layout.fillWidth: true
-                                text: Chat.blocked.indexOf(String(contact.peer)) >= 0 ? qsTr("Blocked") : Chat.contacts[String(contact.peer)] ? (Chat.contacts[String(contact.peer)]?.address || qsTr("Saved contact")) : contact.directory ? "@" + contact.model.username + "  ·  " + root.theme.presenceText(contact.model.presence)
-                                                        : contact.model.lastText.replace(/\s+/g, " ")
+                                visible: !contact.typing
+                                text: contact.queued ? (contact.queued.failed ? qsTr("Not sent · ") : "")+contact.queued.body
+                                    : contact.directory ? root.theme.presenceText(contact.model.presence,Chat.presenceTimes[String(contact.peer)])
+                                    : contact.model.lastText.replace(/\s+/g, " ")
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 font.pixelSize: 13
@@ -555,7 +580,8 @@ RowLayout {
                 }
             }
             ListView {
-                id: recents
+                MiddleScroll { view:recents }
+                id:recents
                 visible: !root.searching && !root.people && count > 0
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -563,10 +589,11 @@ RowLayout {
                 clip: true
                 spacing: root.theme.gapXs
                 delegate: Contact {}
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ChatScrollBar {}
             }
             ListView {
-                id: directoryList
+                MiddleScroll { view:directoryList }
+                id:directoryList
                 visible: root.people || (!root.searching && !root.people && recents.count === 0)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -574,7 +601,7 @@ RowLayout {
                 clip: true
                 spacing: root.theme.gapXs
                 delegate: Contact { directory: true }
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ChatScrollBar {}
                 Label {
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: 24
@@ -651,7 +678,7 @@ RowLayout {
                 }
                 Avatar {
                     objectName:"peerAvatar"
-                    visible: !Chat.activeSpace.picture; name: Chat.activePeerName; seed: Chat.activePeerId || Chat.activeSpace.id || 0; size: root.narrow ? 36 : 46
+                    visible: !Chat.activeSpace.picture; name: Chat.activePeerName; userId:Chat.activePeerId; seed: Chat.activePeerId || Chat.activeSpace.id || 0; size: root.narrow ? 36 : 46
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: if (Chat.activePeerId) profile.open(); else if (Chat.activeSpace.id) directory.showDirectory(Chat.activeSpace.id) }
                 }
@@ -684,14 +711,14 @@ RowLayout {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         visible: !Chat.typingName
-                        text: (Chat.activePeerId ? root.theme.presenceText(Chat.activePeerPresence)
+                        text: (Chat.activePeerId ? root.theme.presenceText(Chat.activePeerPresence,Chat.presenceTimes[String(Chat.activePeerId)])
                             : Chat.activeSpace.count === 1 ? (Chat.activeSpace.channel ? qsTr("Channel  ·  1 subscriber") : qsTr("Group  ·  1 member"))
                             : Chat.activeSpace.id ? (Chat.activeSpace.channel ? qsTr("Channel  ·  %1 subscribers") : qsTr("Group  ·  %1 members")).arg(Chat.activeSpace.count)
                             : qsTr("Meeting chat")) + (Chat.activeSpace.id ? "  ·  #" + Chat.activeSpace.id : "")
                         color: Chat.activePeerId && Chat.activePeerPresence === 1 ? root.theme.success : root.theme.textMuted
                         font.pixelSize: 13
                     }
-                    TypingDots { visible: !!Chat.typingName; sender: Chat.activePeerId ? "" : Chat.typingName }
+                    TypingDots { visible: !!Chat.typingName; sender: Chat.typingName }
                 }
                 ActionButton {
                     visible: !!Chat.activePeerId && Chat.activePeerId !== Session.account.adminId && !root.narrow && root.people && !root.showShared

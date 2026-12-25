@@ -2,9 +2,27 @@
 
 The Qt 6.11.1 kit and the packaged native libraries require 64-bit Windows. The [supported Qt Windows targets](https://doc.qt.io/qt-6.11/windows.html) start at Windows 10 version 1809 on x64. Windows 7 and 32-bit Windows cannot run this installer or binaries.
 
-For 1.0.12, back up the database and attachment directory together. Update the server before the clients. The server migrates SQLite and PostgreSQL to schema version 12 on startup.
+See the [Windows compatibility review](WindowsCompatibility.md) for the binary dependencies, hardware constraints and options for older PCs.
 
-Existing accounts keep permission to create both groups and channels. In **Users**, open **Permissions** to change the account’s role name and creation rights. The role name is a label. Renaming it does not change access for other users. **Groups & channels** includes ownership, membership and Admin news. **Messages** opens a private conversation between Admin and an approved user.
+## Upgrade or reinstall 1.0.18
+
+1. Stop the server, exit both apps including their tray icons and take a restorable backup. Preserve the active `server.ini`, the entire configured data directory, any external TLS key and certificate, and files referenced by live channels. The normal profile is `%APPDATA%\QtMeet\QtMeetServer` with a `data` subfolder. Check for a custom `--config` path and `dataDir`. For PostgreSQL, take a database backup separately with the database administrator's usual tools. Keep the backup outside the installation and data folders.
+2. Install the server first. A verified earlier combined installation upgrades in place. Keep every previously installed component selected. Setup blocks duplicate copies, downgrades and changing the directory during an upgrade. If you already uninstalled the app, reinstall under the original Windows account and check its settings before starting the service. An older standalone installation must be removed separately after backup.
+3. Confirm the original database and data directory. If the data itself was deleted, restore the matching database, attachments and configuration first. An empty database creates a blank installation. Changing SQLite to PostgreSQL selects another database and does not transfer existing records.
+4. Start the service to apply pending migrations before it opens network listeners. To do this separately while stopped, use **Settings → Database settings → Set up or migrate** and check the reported version. Save any intended connection changes. Schema 14 adds a gift-sender index. A system upgrading from before version 13 also clears the legacy role label `Member` on ordinary accounts, including explicitly assigned labels with that exact text.
+5. Verify that a known account, older messages, a file and channel settings are available. Update the clients before using separate presentation cards. Make a test call with both cameras active, share a window, turn the camera off and back on, then stop sharing. The screen should stay visible throughout the camera changes.
+
+### Database safety and future changes
+
+For an existing, older SQLite file, the server first writes a consistent database snapshot including committed WAL data to `backups/qtmeet.db.v<version>-<UTC>-<id>.sqlite` beside the database. Allow space for this copy and protect the backup folder like the database. The snapshot excludes attachments and settings. PostgreSQL requires your own backup. Migration runs under a SQLite write lock or a PostgreSQL transaction advisory lock. A failed SQL step rolls back the pending batch and prevents startup. Fix the logged cause, close and reopen the connection, and retry. A newer database or an unversioned nonempty database is rejected.
+
+For the next schema change, append a numbered, named step to `migrations(bool pg)` in [StorageManager.cpp](../server/storage/StorageManager.cpp). Keep the earlier statements and version numbers unchanged. Use transactional SQL on both engines and include any dialect-specific work in that step. The runner reads SQLite `PRAGMA user_version` or PostgreSQL `qtmeet.schema_version` and records each newly applied step in `schema_migrations`. Databases from older releases retain their version baseline without invented historical timestamps. Exercise fresh creation, an older version with real rows, a forced failure, retry, a second startup and refusal of a newer version. See `AdminTests::upgradeSafety` in [the server tests](../tests/tst_admin.cpp).
+
+### Verification for this release
+
+The packaged 1.0.17 server created a temporary schema 13 SQLite profile. Starting the 1.0.18 server against that profile twice produced one backup, applied step 14 once, preserved the test message, role, blob, settings and certificate identity, and passed SQLite integrity and foreign key checks. A separate test forced a late SQL failure and checked rollback. A disposable PostgreSQL 17 cluster passed fresh creation and an upgrade from a simulated schema 13 with an existing user. The setup compiler and binary checks ran locally. Test the installation wizard and uninstall sequence on a disposable Windows machine before a fleet rollout.
+
+In **Users**, open **Permissions** to change the account’s role name and creation rights. The role name is a label. Renaming it does not change access for other users. **Groups & channels** includes ownership, membership and Admin news. **Messages** opens a private conversation between Admin and an approved user.
 
 To roll back, restore the backup along with the older binaries. Use matching clients for group pictures, read-only permissions, unread counts and owner handover requests. On first start the upgraded server creates **Admin news** and subscribes approved users. See the [bot API guide](BotAPI.md) before provisioning integration keys. The API shares the media HTTP port but accepts only loopback clients.
 
@@ -14,7 +32,7 @@ Install the Qt 6.11.1 MinGW 64-bit **SDK** with Qt Quick, Quick Controls, Multim
 
 - In both apps, drag the blank part of the title bar. Double-click it to maximize and restore. On Windows 11 with Snap enabled, hover over the maximize button and drag the title bar to the top of the screen to check the [system Snap layouts](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu). Check the window frame in light and dark mode.
 - Under **Users → Permissions**, turn off one creation right for a test user. Open **Groups & channels** on the client and check which types appear in **Create**. Turning both off hides **Create**. Joining existing conversations still follows the owner approval process.
-- Right-click an approved user and choose **Send message**. Reply from that account and check **Messages** on the server. A second test account should see neither message. For a public announcement, click **Post news** at the top right of any server page, enter the message and click **Publish**. This reaches all approved accounts through **Admin news**.
+- Right-click an approved user and choose **Send message**. Reply from that account and check **Messages** on the server. A second test account should see neither message. For a public announcement, open **Messages**, select the **+** on the pinned **Admin news** row or **Post news** at the top right, enter the message and click **Publish**. This reaches all approved accounts through **Admin news**.
 - Click the main window’s close button to hide it when the system tray is available. Hold **Ctrl** or **Shift** over the button to see a power icon and click to quit completely. Secondary media and call windows close independently.
 - In **Meetings**, select the camera and microphone before entering a code or creating a room. Turn each device on to check the local picture and input meter. The preview stops when you leave this page or connect. If another call is active, the next meeting starts muted with video off.
 
@@ -26,14 +44,16 @@ The contact sidebar shows owned editions, copy counts and the sender and date fo
 
 ## Credits, Premium and gifts
 
-Back up the whole data directory, including **blobs/collectibles**, with the database. Upgrade the server first. Accounts start with zero credits and a shared 5 GB allowance. The schema 12 upgrade preserves existing 30-day usage periods. No external payment service, currency conversion, blockchain or public wallet is involved. Gift ownership is a count of copies recorded on this server. An edition has a fixed supply and a shared media file.
+Back up the whole data directory, including **blobs/collectibles**, with the database. Schema 18 adds last activity times, pin ordering, a reminder marker for each paid Premium period, and the original gift price. For existing gifts, migration uses the server’s current listing price as the best available historical value. Schema 17 adds edits, profile photos, group IDs and invitations, and Free and Premium plan settings. It sets a previously unlimited default attachment folder to 100 GB. See [Storage](Storage.md) to adjust this after migration. Schema 16 also stores attachment folder limits and the user who pinned each message. Back up any additional **QtMeet-blobs** folders listed under **Storage** and restore them at the same paths. Older pins stay visible and do not count toward an individual’s limit because their original actor was not recorded. Upgrade the server first. The 1.0.18 release starts accounts with zero credits and a shared 5 GB allowance. The [schema 15 storage update](Storage.md) increases the network default to 10 GB and introduces separate attachment quotas. The schema 12 upgrade preserves existing 30-day usage periods. No external payment service, currency conversion, blockchain or public wallet is involved. Gift ownership is a count of copies recorded on this server. An edition has a fixed supply and a shared media file.
 
 1. In **Server → Users → Account**, add whole credits after checking the username. Set or clear a public tag, grant extra Premium days, revoke Premium or restore the network allowance. Changes send a private message through Admin news. The server's Audit console can also read these messages.
-2. In **Settings → Network allowance**, set the default GB per 30 days, the early reset price (50 credits by default) and any free services. Clear the GB field for unlimited data or enter zero to disable metered services. Set the Premium price in **Plans & gifts → Plans & limits**. Start the service before editing these settings.
-3. In **Plans & gifts → NFT gifts → Add gift**, choose a PNG, JPEG, GIF, MP4, WebM or MOV. Enter the title, supply and price per copy. Select a published edition to update the server's own listing. A listing of zero pauses sales. All signed-in users can preview the artwork.
-4. In **Plans & gifts → Custom emoji**, set a pattern and paste a supported emoji or choose an image. Pictures become small static PNGs. A repeated pattern replaces its prior definition. In the composer, type **:pattern** or search the picker. Image emoji use the current server definition. Removing that definition leaves its text token in old messages.
-5. In the client's **Wallet**, review balances, the latest 30 credit entries and usage. Buy from **NFT market**, then use **Collection** to set a price and the number of owned copies to list. A sale pays the listed price to the seller, with no fee. Credits for primary issues and Premium leave circulation. Purchases check price, funds and availability together.
-6. Premium costs 100 credits for 30 days by default. A purchase is one-time. The user can enable or cancel renewal and choose a name emoji under **My plan**. A higher price than authorized or insufficient funds ends renewal. An administrator grant or revocation also disables renewal. Premium bypasses monthly caps while active. Its use still appears in monthly totals.
+2. In **Settings → Pricing & usage**, set the default GB per 30 days and the early reset price (50 credits by default). Clear the GB field for unlimited data or enter zero to disable metered services. Set the 30-day Premium price in the same dialog. You can also open it through **Pricing & gifts → Shop → Edit Premium price** or **Edit reset price and limits**. Start the service before editing these settings. In **Network usage**, choose which chat, folder, channel, call and meeting categories should count and select **Save rules**.
+3. In **Pricing & gifts → NFT gifts → Add gift**, choose a PNG, JPEG, GIF, MP4, WebM or MOV. Enter the title, supply and price per copy. Select a published edition to update the server's own listing. A listing of zero pauses sales. All signed-in users can preview the artwork.
+4. In **Pricing & gifts → Custom emoji**, set a pattern and paste a supported emoji or choose an image. Pictures become small static PNGs. A repeated pattern replaces its prior definition. In the composer, type **:pattern** or search the picker. Image emoji use the current server definition. Removing that definition leaves its text token in old messages.
+5. In the client's **Wallet**, review balances, the latest 30 credit entries and usage. Buy from **Marketplace**, then use **Collection → Sell on marketplace** to set a price and the number of owned copies to list. Use **Edit listing** to adjust the offer or select **Unlist** to withdraw it. A crossed-out price is the edition’s original price. The current offer determines what the buyer pays. A sale pays the listed price to the seller, with no fee. Credits for primary issues and Premium leave circulation. Purchases check price, funds and availability together.
+6. Premium costs 100 credits for 30 days by default. In **Wallet → My plan**, select **Get Premium** or **Prepay more days**. Each additional period adds 30 days to the current expiry. New purchases show an auto-renewal checkbox, selected by default. Prepayment preserves your previous choice. **Turn off renewal** keeps prepaid days. **End Premium now** ends the plan immediately without a refund.
+7. The server checks membership at startup and every 30 seconds. During the final 24 hours, Admin sends one direct message per paid-through date. When the period ends, renewal requires sufficient credits and a price within the amount the user authorized. An administrator grant or revocation disables renewal. Network usage continues to accrue according to the configured rules.
+8. Notification effects are packaged in the client. Review the upstream GPLv3 license and attribution in **client/sounds** before distributing a build.
 
 ### How usage is counted
 
@@ -56,6 +76,28 @@ Search **Users**, then use **Select all** to select the matching accounts or che
 
 Drag a divider to resize the main menu, people or chat list, folder tree and Shared panel. Double-click a divider to reset its width. Use **+** to start a conversation or create a group or channel with permission. The people icon opens the directory. Visible chat videos loop muted, and leaving the viewport releases the player. Open an image in its own window from chat or Files. The video player marks buffered time ranges when the backend reports them. A separate indicator shows buffer fill when only that value is available.
 
+## Client and server checks for 1.0.17
+
+1. Open **Live streams → Add endpoint** and analyze the source. Verify the video and audio selections on each channel. For a local video choose **Loop video** instead. See the [streaming guide](Streaming.md) for source lifetime and preview controls.
+2. Open **Users → Permissions**. A blank role hides the role tag. Enter a label or insert an emoji. Right-click the tag beside a name in the client to copy it. Emoji text is portable, so copying 🚀 produces `:rocket:` and pasting that into a QtMeet composer restores the symbol. The picker and search run offline.
+3. Open **Messages** on the server, choose an approved user and exchange a message. Right-click a bubble to reply, react, pin or copy. Use the paperclip to send a file and the download button to save a received file. When switching databases, stop the server and back up its blob folder too.
+4. On the client, enable notifications, switch away from the conversation and send four messages from another account. Check that the three most recent alerts are visible, then click one to open that chat. Turning notifications off clears the stack.
+5. Open an image and zoom twice with the pointer away from the center. Check that the point stays in place. In fullscreen the top-right close button closes the viewer.
+
+## Screen sharing in 1.0.16
+
+The updated Windows client adds tile previews, a three-position priority slider, and separate computer audio in calls and meetings. No extra drivers or settings are required. See [Screen and window sharing](Streaming.md#screen-and-window-sharing) for audio scope and version differences.
+
+## Recording in 1.0.15
+
+Update the server and clients together for per-channel recording permissions and visible recording notices. Enable **Allow recording** in **Server → Channels** for each broadcast you want viewers to record. Review the [recording and network guide](Streaming.md#record-a-session) for file location, captured content and limitations.
+
+## Message delivery
+
+The clock means the client is waiting for the server. One check means the server saved the message. Two checks mean another member opened the conversation. In a group, the first reader is enough to turn the indicator into two checks. Timestamps and day separators use the local time zone.
+
+The client keeps pending text, reply IDs and completed attachment references in the account’s local SQLite database until the server confirms receipt. Protect that data directory like your chat history. An interrupted send resumes after the same account signs back in to the same server. The original message ID prevents duplicate delivery and repeat usage charges. If the server rejects a message, the client keeps it marked **Not sent**. Choose **Retry** after resolving the problem or use the trash icon to remove it locally. An unfinished file upload still uses the separate transfer controls.
+
 ## Chat search and audit history
 
 - Use **Chats** to search by name, message text, attachment name or channel ID. For example, type `#42` and choose **Channels**. Selecting an unjoined channel opens its membership page. Its messages remain private until approval.
@@ -64,12 +106,16 @@ Drag a divider to resize the main menu, people or chat list, folder tree and Sha
 
 **Retention notice.** Inform users and restrict access to the local server console, database and backups before deploying this version. Administrators can read direct, group, channel and meeting messages. Clearing chat history changes its visibility for the selected users. Starting with schema 8, deleting messages or entire channels and groups preserves the original text, attachment names, author ID and timestamps in the server database. There is no automatic expiry. Audit does not keep a separate copy of file contents. Text and rooms erased before this upgrade cannot be recovered. Only the server console can query the audit archive.
 
-## Publish 1.0.12 on the development PC
+### Message reactions
+
+Right-click a message to see six quick reactions. Scroll over the strip for more, or use the chevron to expand the picker in place. Scroll horizontally through the category and face shortcuts with the wheel. Click the magnifier or type to search, then press Enter to send the first result. Selecting your current reaction again removes it. Recent choices stay in the current chat window until you sign out. All symbols and search terms come from the bundled offline catalog.
+
+## Publish 1.0.18 on the development PC
 
 From the folder containing `QtMeet.pro`, run the following in PowerShell. This uses the Qt kit at `D:\Background\Qt` and builds both applications before packaging them. Change the version for the next release.
 
 ```powershell
-.\packaging\Publish.ps1 -Version 1.0.12 -Jobs 6
+.\packaging\Publish.ps1 -Version 1.0.18 -Jobs 6
 Get-Content .\build\publish\SHA256SUMS.txt
 ```
 
@@ -80,25 +126,25 @@ For a quick check without installing, launch `build/release/stage/Server/QtMeetS
 Open PowerShell in the project root. Use the paths to your own Qt kit and compiler.
 
 ```powershell
-.\packaging\Publish.ps1 -QtRoot C:\Qt\6.11.1\mingw_64 -MinGW C:\Qt\Tools\mingw1310_64 -Version 1.0.12 -Jobs 6
+.\packaging\Publish.ps1 -QtRoot C:\Qt\6.11.1\mingw_64 -MinGW C:\Qt\Tools\mingw1310_64 -Version 1.0.18 -Jobs 6
 ```
 
 With the original D drive kit, running `.\packaging\Publish.ps1` uses the local defaults. Use a short project path without spaces. Use a fresh build directory if changing Qt kits. The script runs qmake and MinGW in production mode, checks the PostgreSQL payload hash, deploys the Qt and native runtimes separately for each application, compiles the installers and prints SHA-256 hashes.
 
 | Output | Purpose |
 | --- | --- |
-| `build/publish/QtMeet-Setup-1.0.12.exe` | Offline installation of Client, Server or both, including optional PostgreSQL |
+| `build/publish/QtMeet-Setup-1.0.18.exe` | Offline installation of Client, Server or both, including optional PostgreSQL |
 | `build/release/stage/Client` and `Server` | Self-contained application folders for pre-installation tests |
 
 Use `-StageOnly` to skip the installer compiler or `-SkipBuild` to redeploy an existing production build. Each run archives previous deployment folders under `build/release/previous-*`. Those folders can be removed after verification. Keep test databases, development certificates and sign-in data outside staging. The setup files are unsigned. Before external distribution, review the included dependency notices, sign the executables and installers with your organization's code-signing certificate, and test installation on a clean Windows machine.
 
 ## Setup behavior
 
-The single offline wizard requires administrator privileges. Select **Client only**, **Server only** or **Client and server**, a location and optional desktop shortcuts. Setup installs the apps in separate subfolders. It checks for the combined package and for previous standalone copies of the selected apps. Close running copies and use Windows Installed apps to uninstall the existing product before reinstalling. Back up the server data and database first.
+The single offline wizard requires administrator privileges. Select **Client only**, **Server only** or **Client and server**, a location and optional desktop shortcuts. Setup installs the apps in separate subfolders. It checks for the combined package and for previous standalone copies of the selected apps. Follow the [upgrade steps](#upgrade-or-reinstall-1018) for an existing installation.
 
 - The client enables **Start with Windows** in Settings for the current account.
 - The server uses SQLite by default. PostgreSQL is optional and initially unchecked. Setup checks the PostgreSQL registry keys, installed services and listeners on TCP 5432. Detection or an inconclusive check disables the optional install. Setup checks again before starting the included PostgreSQL wizard. The database wizard has its own location and password prompts.
-- For PostgreSQL, create a database and login role, stop the QtMeet service and use **Settings → Database settings → Test → Initialize → Save**. See [database configuration](../README.md) for password and migration details. Removing QtMeet leaves PostgreSQL installed.
+- For PostgreSQL, create a database and login role, stop the QtMeet service and use **Settings → Database settings → Test → Set up or migrate → Save**. See [database configuration](../README.md) for password and migration details. Removing QtMeet leaves PostgreSQL installed.
 - An installed server without configured certificate paths creates a local self-signed identity under its data directory on first launch. Preserve that directory across restarts. For managed deployment configure a trusted certificate for the server's LAN name and address. Each installed server needs its own private key.
 
 ## Server recovery and activity
@@ -127,7 +173,7 @@ Keep `packaging/`, `config/`, `docs/`, `.gitattributes` and the complete `vendor
 ```powershell
 git status --short
 git ls-files --others --ignored --exclude-standard vendor/win64
-git check-ignore build/publish/QtMeet-Setup-1.0.12.exe data/channels.json accounts/example/index.sqlite
+git check-ignore build/publish/QtMeet-Setup-1.0.18.exe data/channels.json accounts/example/index.sqlite
 ```
 
 The vendor check should print nothing. The last command should print all three paths. Retrieve the installers and checksum manifest from `build/publish/` separately from the source checkout.

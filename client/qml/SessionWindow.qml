@@ -52,7 +52,7 @@ ApplicationWindow {
     width: kind === "CallView" ? 880 : 1050
     height: 700
     minimumWidth: mini ? 340 : multimedia ? 470 : 520
-    minimumHeight: mini ? 238 : multimedia ? 315 : 550
+    minimumHeight: mini ? 238 : multimedia || kind==="ChannelWatchView" ? 315 : 470
     title: multimedia ? mediaName : (sessionCall ? (sessionCall.peerName || sessionCall.meetingTitle || sessionCall.channelName) : "") || qsTr("QtMeet")
     color: multimedia ? "#101117" : theme.bg
     font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
@@ -114,8 +114,8 @@ ApplicationWindow {
         host: win
         visible: !win.full
         session: true
-        multimedia: win.multimedia
-        symbol: win.kind === "ImageView" ? "image" : win.multimedia ? "play" : "video"
+        multimedia: true
+        symbol: win.kind === "ImageView" ? "image" : win.multimedia ? "play" : win.kind==="ChannelWatchView" ? "live" : win.kind==="CallView" ? "phone" : "people"
         tools: [
             ActionButton {
                 objectName: "miniMode"
@@ -177,15 +177,5 @@ ApplicationWindow {
             hint: qsTr("Leave"); glyph: "phone"; kind: "danger"; cornerRadius: 21
             onClicked: win.kind === "MeetingView" ? win.sessionCall.leaveMeeting() : win.sessionCall.hangup()
         }
-    }
-    ActionButton {
-        visible: win.full && win.kind !== "PlayerPage"
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: win.theme.gapSm
-        opacity: hovered ? 1 : 0.6
-        hint: qsTr("Exit fullscreen")
-        glyph: "expand"
-        onClicked: win.toggleFull()
     }
 }

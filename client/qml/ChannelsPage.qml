@@ -3,53 +3,88 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtMeet
 import "components"
+import "theme"
 
-SectionPage {
+Item {
     id: page
-    title: qsTr("Live channels")
-    subtitle: qsTr("Server broadcasts")
-    symbol: "live"
-    emptyTitle: qsTr("No channels available")
-    emptyBody: qsTr("Camera and screen broadcasts will appear here when the server publishes them.")
-    model: Call.channels
-    actions: ActionButton { text: qsTr("Refresh"); glyph: "refresh"; onClicked: Call.refreshChannels() }
-    delegate: Rectangle {
-        id: row
-        required property var modelData
-        width: ListView.view.width
-        height: 94
-        color: page.theme.surface
-        radius: 12
+    readonly property Theme theme: Theme {}
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 23
+        spacing: 16
         RowLayout {
-            anchors.fill: parent
-            anchors.margins: 20
-            spacing: page.theme.gapLg
-            Glyph { name: "live"; size: 28; color: row.modelData.running ? page.theme.success : page.theme.textDim }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Label {
-                    Layout.fillWidth: true
-                    text: row.modelData.name
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    font.pixelSize: 17
-                    font.weight: Font.DemiBold
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("%1 viewers   ·   %2 kbps   ·   %3   %4").arg(row.modelData.viewers)
-                        .arg(row.modelData.bitrateKbps).arg(row.modelData.videoLabel).arg(row.modelData.audioLabel)
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    color: page.theme.textMuted
-                }
+            Layout.fillWidth: true
+            Label { text: qsTr("Live channels"); font.pixelSize: 24; font.bold: true; Layout.fillWidth: true }
+            ActionButton { text: qsTr("Refresh"); glyph: "refresh"; onClicked: Call.refreshChannels() }
+        }
+        GridView {
+            id: streams
+            objectName: "channelTiles"
+            Layout.fillWidth: true; Layout.fillHeight: true
+            clip: true; cacheBuffer: 0
+            cellWidth: Math.floor((width-6)/Math.max(1,Math.floor((width-6)/278)))
+            cellHeight: Math.min(220,Math.round((cellWidth-32)*9/16))+108
+            model: Call.channels
+            ScrollBar.vertical: ChatScrollBar {}
+            Label {
+                visible: !streams.count; anchors.centerIn: parent
+                color: page.theme.textMuted; text: qsTr("No channels available")
             }
-            ActionButton {
-                kind: "primary"
-                glyph: "play"
-                text: row.modelData.running ? qsTr("Watch") : qsTr("Offline")
-                enabled: !Call.joining && row.modelData.running
-                onClicked: Call.joinChannel(row.modelData.id)
+            delegate: Item {
+                id: tile
+                required property var modelData
+                required property int index
+                width: streams.cellWidth; height: streams.cellHeight
+                function watch() { if (!Call.joining && modelData.running) Call.joinChannel(modelData.id) }
+                Rectangle {
+                    anchors.fill: parent; anchors.margins: 6
+                    color: hot.hovered ? page.theme.surfaceHover : page.theme.surface
+                    radius: 15; border.color: hot.hovered ? page.theme.accent : page.theme.border
+                    HoverHandler { id: hot; enabled: tile.modelData.running; cursorShape: Qt.PointingHandCursor }
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 10
+                        spacing: 9
+                        ChannelStill {
+                            id: still
+                            TapHandler { onTapped: tile.watch() }
+                            objectName: "poster-"+channelId
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            order: tile.index; channelId: tile.modelData.id
+                            live: tile.modelData.running; video: tile.modelData.hasVideo
+                            inView: tile.y+tile.height>streams.contentY && tile.y<streams.contentY+streams.height
+                            onRequested: Call.requestChannelPreview(channelId)
+                            Connections {
+                                target: Call
+                                function onChannelPreviewReady(id,url) { still.accept(id,url) }
+                            }
+                        }
+                        RowLayout {
+                            Layout.leftMargin: 3; Layout.rightMargin: 3
+                            ColumnLayout {
+                                spacing: 3
+                                Label {
+                                    text: tile.modelData.name; font.pixelSize: 16; font.weight: Font.DemiBold
+                                    Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight
+                                }
+                                Label {
+                                    Layout.fillWidth: true; elide: Text.ElideRight
+                                    text: qsTr("%1 viewers").arg(tile.modelData.viewers)+"   ·   "+(tile.modelData.hasVideo ? qsTr("%1 kbps").arg(tile.modelData.bitrateKbps) : qsTr("Audio only"))
+                                    color: page.theme.textMuted; font.pixelSize: 12
+                                }
+                                Label {
+                                    font.pixelSize: 12; color: page.theme.textMuted
+                                    text: tile.modelData.recordingAllowed ? qsTr("Recording allowed") : qsTr("Viewing only")
+                                }
+                            }
+                            ActionButton {
+                                kind: "primary"; glyph: "play"; cornerRadius: 21
+                                enabled: !Call.joining && tile.modelData.running
+                                hint: qsTr("Watch %1").arg(tile.modelData.name)
+                                onClicked: tile.watch()
+                            }
+                        }
+                    }
+                }
             }
         }
     }
