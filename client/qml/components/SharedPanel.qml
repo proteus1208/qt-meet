@@ -148,6 +148,8 @@ Rectangle {
                 radius: 12
                 ChatPhoto {
                     id: thumb
+                    mediaChat:Chat
+                    onOpenRequested:Explorer.viewImage(Chat.attachmentUrl(fileId),fileName)
                     fileName:row.modelData.name || ""
                     visible: panel.category === "image"
                     fileId: visible ? row.modelData.value : ""

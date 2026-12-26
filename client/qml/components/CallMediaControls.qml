@@ -130,6 +130,56 @@ Rectangle {
         Device { visible: !root.watchMode; mic: true }
         Device { visible: !root.watchMode; mic: false }
         Item { visible: !root.watchMode; Layout.fillWidth: true }
+        RowLayout {
+            visible:root.watchMode
+            Layout.preferredWidth:0; Layout.fillWidth:true
+            spacing:root.width<540 ? 2 : 7
+            ControlButton {
+                glyph: root.Window.window?.full ? "collapse" : "expand"
+                hint: qsTr("Fullscreen (F11)")
+                onClicked: root.Window.window.toggleFull()
+            }
+            ControlButton {
+                objectName: root.watchMode?"showQuality":"watchQuality"
+                glyph: "signal"; ink: qualityPanel.tone
+                hint: qsTr("Connection quality · %1").arg(qualityPanel.stateLabel)
+                onClicked: qualityPanel.open()
+            }
+            ChoiceBox {
+                id: tracks
+                objectName: "channelAudio"
+                visible: root.watchMode && tracks.count>1
+                Layout.preferredWidth: Math.min(220,Math.max(68,root.width*.5-155))
+                Layout.minimumWidth: 64
+                model: root.watchMode ? root.sessionCall.channelAudioChoices : []
+                currentIndex: root.sessionCall.channelAudioIndex
+                Accessible.name: qsTr("Audio track")
+                displayText: root.roomy ? qsTr("Audio · %1").arg(currentText) : currentText
+                onActivated: index => root.sessionCall.selectChannelAudio(index)
+            }
+            Item { Layout.fillWidth:true }
+        }
+        ControlButton {
+            id: record
+            objectName: "recordSession"
+            enabled: root.sessionCall.recordingAllowed && !root.sessionCall.savingRecording
+            glyph: root.sessionCall.recording ? "stop" : "record"
+            ink: root.sessionCall.recording ? "white" : enabled ? "#ff637a" : "white"
+            end: root.sessionCall.recording
+            text: root.roomy && root.watchMode && enabled ? (end ? qsTr("Stop") : qsTr("Record")) : ""
+            hint: !root.sessionCall.recordingAllowed ? qsTr("Recording is disabled by the channel administrator") :
+                  end ? qsTr("Stop recording") : root.watchMode ? qsTr("Save the live stream to Videos / QtMeet") :
+                  qsTr("Record the stage and session audio, including muted playback. Participants will see a recording indicator.")
+            onClicked: {
+                if (end) root.sessionCall.stopRecording()
+                else root.sessionCall.startRecording(root.stage)
+            }
+        }
+        RowLayout {
+            visible:true
+            Layout.fillWidth:root.watchMode; Layout.preferredWidth:root.watchMode ? 0 : implicitWidth
+            spacing:2
+            Item { Layout.fillWidth:true; visible:root.watchMode }
         ControlButton {
             id: soundIcon
             glyph: root.sessionCall.speakerEnabled && root.sessionCall.speakerVolume>0 ? "speaker" : "muted"
@@ -172,6 +222,7 @@ Rectangle {
                 Behavior on scale { NumberAnimation { duration: 90 } }
             }
         }
+        }
         Item { visible: !root.watchMode; Layout.fillWidth: true }
         ControlButton {
             objectName: "shareScreen"
@@ -200,45 +251,23 @@ Rectangle {
             hint: qsTr("Sharing settings · %1").arg(sharePicker.modes[root.sessionCall.shareMode])
             onClicked: sharePicker.open()
         }
-        Item { visible: root.watchMode; Layout.fillWidth: true }
-        ChoiceBox {
-            id: tracks
-            objectName: "channelAudio"
-            visible: root.watchMode && tracks.count>1
-            Layout.preferredWidth: Math.min(220,root.width*0.25)
-            Layout.minimumWidth: 90
-            model: root.watchMode ? root.sessionCall.channelAudioChoices : []
-            currentIndex: root.sessionCall.channelAudioIndex
-            Accessible.name: qsTr("Audio track")
-            displayText: root.roomy ? qsTr("Audio · %1").arg(currentText) : currentText
-            onActivated: index => root.sessionCall.selectChannelAudio(index)
-        }
-        ControlButton {
-            id: record
-            objectName: "recordSession"
-            enabled: root.sessionCall.recordingAllowed && !root.sessionCall.savingRecording
-            glyph: root.sessionCall.recording ? "stop" : "record"
-            ink: root.sessionCall.recording ? "white" : enabled ? "#ff637a" : "white"
-            end: root.sessionCall.recording
-            text: root.roomy && root.watchMode && enabled ? (end ? qsTr("Stop") : qsTr("Record")) : ""
-            hint: !root.sessionCall.recordingAllowed ? qsTr("Recording is disabled by the channel administrator") :
-                  end ? qsTr("Stop recording") : root.watchMode ? qsTr("Save the live stream to Videos / QtMeet") :
-                  qsTr("Record the stage and session audio, including muted playback. Participants will see a recording indicator.")
-            onClicked: {
-                if (end) root.sessionCall.stopRecording()
-                else root.sessionCall.startRecording(root.stage)
-            }
-        }
         Item { visible: !root.watchMode; Layout.fillWidth: true }
         ControlButton {
-            objectName: "showQuality"
+            visible: !root.watchMode
+            glyph: "settings"; hint: qsTr("Media settings")
+            onClicked: devices.open()
+        }
+        ControlButton {
+            visible:!root.watchMode; objectName: root.watchMode?"callQuality":"showQuality"
             glyph: "signal"; ink: qualityPanel.tone
             hint: qsTr("Connection quality · %1").arg(qualityPanel.stateLabel)
             onClicked: qualityPanel.open()
         }
         ControlButton {
-            glyph: "settings"; hint: qsTr("Media settings")
-            onClicked: devices.open()
+            visible:!root.watchMode
+            glyph: root.Window.window?.full ? "collapse" : "expand"
+            hint: qsTr("Fullscreen (F11)")
+            onClicked: root.Window.window.toggleFull()
         }
         ControlButton {
             objectName: "toggleChat"
@@ -258,11 +287,6 @@ Rectangle {
                     text: root.conversation?.activeUnread>99 ? "99+" : (root.conversation?.activeUnread || 0)
                 }
             }
-        }
-        ControlButton {
-            glyph: root.Window.window?.full ? "collapse" : "expand"
-            hint: qsTr("Fullscreen (F11)")
-            onClicked: root.Window.window.toggleFull()
         }
         Item { visible: !root.watchMode; Layout.fillWidth: true }
         ControlButton {
@@ -486,14 +510,7 @@ Rectangle {
                     onMoved: root.sessionCall.micVolume = value
                     Accessible.name: qsTr("Microphone volume")
                 }
-                Label { text: qsTr("Speaker") }
-                ChoiceBox {
-                    Layout.fillWidth: true
-                    Accessible.name: qsTr("Speaker")
-                    model: root.sessionCall.speakerDevices
-                    currentIndex: root.sessionCall.speakerIndex
-                    onActivated: index => root.sessionCall.speakerIndex = index
-                }
+                Label { text: qsTr("Speaker · System default") }
                 ValueSlider {
                     Layout.fillWidth: true
                     value: root.sessionCall.speakerVolume

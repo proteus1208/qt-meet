@@ -37,6 +37,7 @@ Item {
             ListView {
                 MiddleScroll { view:folderTreeView }
                 id:folderTreeView; objectName: "folderTree"
+                Layout.rightMargin:-13
                 Layout.fillHeight: true
                 Layout.fillWidth: true
                 clip: true
@@ -75,7 +76,7 @@ Item {
                     required property var model
                     readonly property var modelData: model
                     objectName: 'branch-'+model.path
-                    width: ListView.view.width
+                    width: ListView.view.width-13
                     height: 43
                     topPadding:0; bottomPadding:0
                     leftPadding: Math.min(52, 4 + modelData.depth * 15)

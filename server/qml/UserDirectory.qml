@@ -11,7 +11,7 @@ ColumnLayout {
     readonly property Theme theme: Theme {}
     readonly property bool wide: width>=1010
     readonly property bool showRole: width>=816
-    readonly property int actionWidth: wide ? 328 : 218
+    readonly property int actionWidth: 210
     readonly property int roleWidth: Math.max(118,Math.round(width*0.17))
     readonly property int statusWidth: Math.max(112,Math.round(width*0.14))
     readonly property int rateWidth: Math.max(84,Math.round(width*0.10))
@@ -27,7 +27,7 @@ ColumnLayout {
         if (filter===1 && !user.online || filter===2 && user.online || filter===3 && user.approved ||
             filter===4 && !user.restricted) return false
         if (!term) return true
-        return [user.name,user.username,user.roleName].some(value=>String(value||"").toLowerCase().includes(term))
+        return [user.name,user.username,user.roleName,user.organization,user.isAdmin?"Admin":""].some(value=>String(value||"").toLowerCase().includes(term))
     }
     RowLayout {
         Layout.fillWidth: true; spacing: 12
@@ -150,9 +150,6 @@ ColumnLayout {
                     property var subject: ({})
                     objectName: "userMenu-"+row.person.id
                     function openAt(anchor,x,y) { subject=row.person; popup(anchor,x,y) }
-                    AppMenuItem { glyph:"chat"; text:qsTr("Send message"); enabled:!!menu.subject.approved; onTriggered:page.messageRequested(menu.subject.id) }
-                    AppMenuItem { glyph:"user"; text:qsTr("Manage account"); onTriggered:page.accountRequested(menu.subject) }
-                    AppMenuItem { glyph:"lock"; text:qsTr("Edit permissions"); onTriggered:page.permissionsRequested(menu.subject) }
                     AppMenuItem { glyph:"refresh"; text:qsTr("Reset password"); onTriggered:page.passwordRequested(menu.subject) }
                     MenuSeparator {}
                     AppMenuItem { glyph:"check"; text:qsTr("Restore access"); enabled:!!menu.subject.restricted; onTriggered:Admin.moderate(menu.subject.id,0) }
@@ -170,12 +167,12 @@ ColumnLayout {
                             checked: row.selected; enabled: !bulk.busy
                             onClicked: bulk.toggle(row.person.id)
                         }
-                        Avatar { name: row.display; seed: Number(row.person.id || 0); size: 39 }
+                        UserAvatar { person:row.person; size:39 }
                         ColumnLayout {
                             Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 3
                             Label {
                                 Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight
-                                font.weight: Font.DemiBold; font.pixelSize: 14; text: row.display
+                                font.weight: Font.DemiBold; font.pixelSize: 14; text: row.display+(row.person.premium?"  ⭐":"")+(row.person.isAdmin ? qsTr("  ·  Admin") : "")
                             }
                             Label {
                                 Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight
@@ -223,14 +220,14 @@ ColumnLayout {
                         }
                         ActionButton {
                             objectName: "manageUser-"+row.person.id
-                            implicitHeight: 34; text: row.person.approved || page.wide ? qsTr("Account") : ""
-                            glyph: text ? "" : "user"; kind: "selected"; hint: qsTr("Manage account")
+                            implicitHeight: 34; text: ""
+                            glyph: "user"; kind: "quiet"; hint: qsTr("Manage account")
                             onClicked: page.accountRequested(row.person)
                         }
                         ActionButton {
                             objectName: "permissions-"+row.person.id
-                            implicitHeight: 34; text: page.wide ? qsTr("Permissions") : ""
-                            glyph: page.wide ? "" : "lock"; hint: qsTr("Edit permissions")
+                            implicitHeight: 34; kind:"quiet"
+                            glyph:"key"; hint: qsTr("Edit permissions")
                             onClicked: page.permissionsRequested(row.person)
                         }
                         ActionButton {

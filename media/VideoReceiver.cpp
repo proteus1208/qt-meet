@@ -65,10 +65,17 @@ void VideoReceiver::submit(const QByteArray &bytes, quint32 timestamp, bool keyF
         m_waitForKey = m_requestKey = m_overflow = true;
         return;
     }
-    if (m_waitForKey && !keyFrame)
-        return;
-    if (keyFrame)
+    // A new subscriber may receive a delta frame, or even the tail of a
+    // key frame, before the SPS/PPS. Keep requesting a refresh until the
+    // decoder has a complete starting point, including after a GPU switch.
+    QByteArray unit = bytes;
+    if (m_waitForKey || keyFrame) {
+        if (!m_headers.prepare(unit) || !keyFrame) {
+            m_waitForKey = m_requestKey = true;
+            return;
+        }
         m_waitForKey = m_requestKey = false;
+    }
 
     if (!m_worker) {
         m_worker = new Worker;
@@ -85,7 +92,7 @@ void VideoReceiver::submit(const QByteArray &bytes, quint32 timestamp, bool keyF
         m_fps = (m_fps * 3 + int(90000 / ticks) + 2) / 4;
     m_timestamp = timestamp;
     ++m_pending;
-    QMetaObject::invokeMethod(m_worker, [this, bytes] {
+    QMetaObject::invokeMethod(m_worker, [this, bytes = std::move(unit)] {
         QVideoFrame frame;
         QElapsedTimer timer;
         timer.start();

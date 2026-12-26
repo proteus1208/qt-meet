@@ -23,13 +23,18 @@ PanelSurface {
     z: 4
     function update() {
         const prefix = editor.text.slice(0, editor.cursorPosition)
-        const match = /(?:^|\s)([:@][^\s:@]{0,36})$/.exec(prefix)
-        const next = match && !editor.inputMethodComposing && editor.activeFocus ? match[1] : ""
+        // A shortcode may touch the preceding word. Keep clock times, URL
+        // schemes and the closing colon of a completed code out of suggestions.
+        const match = /(:[a-z0-9_+-]{1,72})$/i.exec(prefix)
+                   || /(?:^|[^\w.])(@[a-z0-9_-]{0,64})$/i.exec(prefix)
+                   || /(?:^|\s)(:)$/.exec(prefix)
+        const next = match && !/\d:\d+$/.test(prefix) && !editor.inputMethodComposing
+                   && editor.activeFocus && editor.selectionStart===editor.selectionEnd ? match[1] : ""
         if (!allowPeople && next.startsWith("@")) { token=""; return }
+        begin = prefix.length - next.length
         if (token === next) return
         ready = false
         token = next
-        begin = prefix.length - token.length
         options.currentIndex = 0
         debounce.stop()
         if (people) debounce.restart()
@@ -44,6 +49,7 @@ PanelSurface {
         editor.remove(start, end)
         editor.insert(start, value)
         editor.cursorPosition = start + value.length
+        token = ""
         editor.forceActiveFocus()
     }
     function key(event) {

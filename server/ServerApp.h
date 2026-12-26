@@ -23,6 +23,7 @@ class HttpMediaServer;
 class MeetingService;
 class SessionRegistry;
 class Sfu;
+class AudioArchive;
 class StorageManager;
 class UserService;
 
@@ -37,6 +38,8 @@ public:
     ~ServerApp() override;
 
     bool start();
+    void startAsync();
+    bool starting() const { return m_starting; }
     void stop();
     bool isRunning() const;
     void flushActivity();
@@ -75,15 +78,22 @@ public:
         m_settings.rtcPortMin=low;
         m_settings.rtcPortMax=high;
     }
-    void setDatabase(const DatabaseSettings &db) { if (!m_running) m_settings.database = db; }
+    void setDatabase(const DatabaseSettings &db) { if (!m_running && !m_starting) m_settings.database = db; }
 
 Q_SIGNALS:
     void runningChanged();
+    void startingChanged();
     void hostedFolderChanged();
     void transportModeChanged();
     void errorOccurred(const QString &message);
 
 private:
+    bool beginStart(QSslConfiguration &ssl);
+    bool bindServices(const QSslConfiguration &ssl);
+    bool finishStart(bool cleared);
+    void ready();
+    void failStart(const QString &error);
+    bool m_starting=false;
     void              buildComponents();
     void              registerHandlers();
     QSslConfiguration loadSsl() const;
@@ -99,6 +109,7 @@ private:
     std::unique_ptr<Dispatcher>        m_dispatcher;
     std::unique_ptr<ConnectionManager> m_connections;
     std::unique_ptr<HttpMediaServer>   m_http;
+    std::unique_ptr<AudioArchive> m_archive;
     std::unique_ptr<Sfu>               m_sfu;
 
     std::unique_ptr<AuthService>       m_auth;

@@ -161,10 +161,15 @@ bool MediaSource::open(const SourceSpec &spec)
     if (err < 0) {
         m_error = errorString(err);
         avformat_free_context(fmt);
-        qCWarning(lcMedia) << "MediaSource open failed:" << m_error << spec.format;
+        if (err != AVERROR_EXIT || !m_interrupt.load())
+            qCWarning(lcMedia) << "MediaSource open failed:" << m_error << spec.format;
         return false;
     }
 
+    // GDI captures run at the requested rate. Probing the rate from desktop
+    // frames adds startup latency and can exhaust the probe budget in one frame.
+    if (spec.kind == SourceKind::Screen && iformat && !qstrcmp(iformat->name, "gdigrab"))
+        fmt->fps_probe_size = 0;
     err = avformat_find_stream_info(fmt, nullptr);
     if (err < 0) {
         m_error = errorString(err);

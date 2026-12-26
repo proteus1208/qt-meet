@@ -52,6 +52,7 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void openPath(const QString &path);
     Q_INVOKABLE QObject *openPdf(QObject *viewer, const QUrl &url);
+    Q_INVOKABLE QVariantList folderMedia(const QUrl &current, bool images) const;
     Q_INVOKABLE void openEntry(int row);           // folder: navigate, file: set mediaUrl
     Q_INVOKABLE void downloadEntry(int row);       // save hosted file to Downloads
     Q_INVOKABLE void goUp();

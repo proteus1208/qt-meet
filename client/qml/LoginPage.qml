@@ -39,11 +39,16 @@ Item {
             error = target === port ? qsTr("Enter a port from 1 to 65535.") : qsTr("Enter a server, username and password.")
             return
         }
+        if (registerMode && !birth.valid) {
+            birth.forceActiveFocus()
+            error=qsTr("Choose a valid birthday.")
+            return
+        }
         error = ""
         Session.serverHost = host.text.trim()
         Session.serverPort = Number(port.text)
         if (registerMode)
-            Session.registerUser(user.text.trim(), display.text.trim(), password.text)
+            Session.registerUser(user.text.trim(), display.text.trim(), password.text, birth.text, org.text)
         else
             Session.signIn(user.text.trim(), password.text, remember.checked, automatic.checked, useSaved)
     }
@@ -117,7 +122,7 @@ Item {
         width: Math.min(380, page.width - art.width - 88)
         x: Math.round(art.width + (page.width - art.width - width) / 2)
         anchors.verticalCenter: parent.verticalCenter
-        spacing: page.height < 700 ? 6 : 9
+        spacing: page.height < 640 && page.registerMode ? 4 : page.height < 700 ? 6 : 9
         Label {
             text: page.registerMode ? qsTr("Create account") : qsTr("Welcome back")
             font.pixelSize: 34
@@ -126,6 +131,7 @@ Item {
             color: page.theme.text
         }
         Label {
+            visible: !page.registerMode || page.height>=640
             Layout.bottomMargin: page.height < 700 ? 3 : 13
             text: page.registerMode ? qsTr("Register on your QtMeet server.") : qsTr("Sign in to your QtMeet server.")
             font.pixelSize: 15
@@ -184,6 +190,13 @@ Item {
             placeholderText: qsTr("How others see you")
             enabled: !Session.busy
             onAccepted: password.forceActiveFocus()
+        }
+        Caption { visible: page.registerMode; text: qsTr("Birthday and organization (optional)") }
+        RowLayout {
+            visible: page.registerMode
+            Layout.fillWidth: true
+            BirthdayPicker { id:birth; Layout.preferredWidth:155 }
+            Field { id: org; Layout.fillWidth: true; maximumLength: 100; placeholderText: qsTr("Organization"); onAccepted: password.forceActiveFocus() }
         }
         Caption { text: qsTr("Password") }
         Field {

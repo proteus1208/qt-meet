@@ -11,6 +11,7 @@
 class QTimer;
 
 namespace qm {
+struct UserRecord;
 
 class ServerApp;
 
@@ -26,10 +27,12 @@ class AdminController : public QObject
     Q_PROPERTY(bool networkAvailable READ networkAvailable NOTIFY networkChanged)
     Q_PROPERTY(QString hostedFolder READ hostedFolder NOTIFY hostedFolderChanged)
     Q_PROPERTY(bool autoAccept READ autoAccept WRITE setAutoAccept NOTIFY autoAcceptChanged)
+    Q_PROPERTY(bool starting READ starting NOTIFY startingChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QVariantList onlineUsers READ onlineUsers NOTIFY statsChanged)
     Q_PROPERTY(int connectionCount READ connectionCount NOTIFY statsChanged)
     Q_PROPERTY(QString listenInfo READ listenInfo NOTIFY runningChanged)
+    Q_PROPERTY(QVariantList streamingServers READ streamingServers NOTIFY channelsChanged)
     Q_PROPERTY(QVariantList channels READ channels NOTIFY channelsChanged)
     Q_PROPERTY(QStringList videoSourceLabels READ videoSourceLabels NOTIFY sourcesChanged)
     Q_PROPERTY(QStringList audioSourceLabels READ audioSourceLabels NOTIFY sourcesChanged)
@@ -55,10 +58,15 @@ public:
     Q_INVOKABLE void previewCapture(int video, int audio, QVideoSink *sink);
     QString      hostedFolder() const;
     bool         running() const;
+    bool starting() const;
+    Q_INVOKABLE void portrait(qint64 user,qint64 revision);
     QVariantList onlineUsers() const;
     int          connectionCount() const;
     QString      listenInfo() const;
     QVariantList channels() const;
+    QVariantList streamingServers() const;
+    Q_INVOKABLE QString pairStreamingServer(const QString &name);
+    Q_INVOKABLE bool revokeStreamingServer(const QString &id);
     QStringList  videoSourceLabels() const;
     QStringList  audioSourceLabels() const;
     bool multicastVideo() const;
@@ -83,11 +91,13 @@ public:
     Q_INVOKABLE bool resetPassword(quint64 user, const QString &password);
     Q_INVOKABLE QVariantMap folderDisk(const QUrl &folder) const;
     Q_INVOKABLE void setAttachmentFolder(const QUrl &folder,qint64 quota,bool create);
+    Q_INVOKABLE void refreshVolumes();
     Q_INVOKABLE void inspectStorage(bool clean = false);
     Q_INVOKABLE QUrl noticeUrl(const QString &asset) const;
     Q_INVOKABLE void manageAccount(qint64 uid, const QVariantMap &request);
-    Q_INVOKABLE void searchAudit(qint64 chat, const QString &query, bool removedOnly, qint64 after = 0);
-    Q_INVOKABLE void requestActivity(int days);
+    Q_INVOKABLE void searchAudit(qint64 chat, const QString &query, bool removedOnly, qint64 after = 0,int category=0,qint64 fromMs=0,qint64 untilMs=0,bool hideDeleted=false);
+    Q_INVOKABLE void requestActivity(int days,bool force=false);
+    Q_INVOKABLE void requestAudioAudit();
     Q_INVOKABLE QVariantList ports() const;
     Q_INVOKABLE QString configurePorts(int tcp, int http, int low, int high);
     Q_INVOKABLE QVariantMap databaseSettings() const;
@@ -112,6 +122,7 @@ public:
     Q_INVOKABLE bool removeChannel(const QString &channelId);
     Q_INVOKABLE bool startChannel(const QString &channelId);
     Q_INVOKABLE bool stopChannel(const QString &channelId);
+    Q_INVOKABLE QString setStreamHandle(const QString &id,const QString &handle);
     Q_INVOKABLE bool allowChannelRecording(const QString &channelId, bool allowed);
     Q_INVOKABLE bool setChannelBitrate(const QString &channelId, int bitrateKbps);
     /// Match saved source location to combo index (0 = None).
@@ -122,7 +133,7 @@ public:
     Q_INVOKABLE QString issueBotKey(const QString &name, qint64 rotate = 0);
     Q_INVOKABLE bool moderate(qint64 id, int hours);
     Q_INVOKABLE void bulkUsers(const QVariantList &ids, const QString &action, const QStringList &confirmed);
-    Q_INVOKABLE bool savePermissions(quint64 id,const QString &role,bool groups,bool channels);
+    Q_INVOKABLE bool savePermissions(quint64 id,const QString &role,bool groups,bool channels, bool admin = false);
     Q_INVOKABLE bool sendDirect(quint64 peer,const QString &text,quint64 replyTo=0);
     Q_INVOKABLE void sendAttachment(quint64 peer, const QUrl &source, quint64 replyTo=0);
     Q_INVOKABLE void saveAttachment(quint64 peer, quint64 message, const QUrl &target);
@@ -150,10 +161,14 @@ Q_SIGNALS:
     void databaseResult(bool success, const QString &message);
     void autoAcceptChanged();
     void hostedFolderChanged();
+    void volumesReady(const QVariantList &folders);
     void storageReady(const QVariantMap &report);
     void accountReady(qint64 uid, const QVariantMap &payload);
+    void audioAuditReady(const QVariantList &rows);
     void activityReady(int days,const QVariantMap &report);
     void auditReady(const QVariantMap &payload);
+    void startingChanged();
+    void portraitReady(qint64 user,qint64 revision,const QVariantMap &data);
     void runningChanged();
     void statsChanged();
     void channelsChanged();
@@ -170,7 +185,9 @@ private:
     QVariantList m_bots;
     quint64 m_spaceSession = 0;
     quint64 m_threadRequest = 0;
+    bool m_loadingStats=false;
     void refreshStats();
+    void applyStats(const QList<UserRecord> &found);
     void bindChannelSignals();
     void bindSessionSignals();
     quint64 m_auditRequest=0;

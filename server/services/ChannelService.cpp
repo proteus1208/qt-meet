@@ -1,4 +1,6 @@
+#include <QRegularExpression>
 #include "ChannelService.h"
+#include <QTimer>
 #include "storage/StorageManager.h"
 #include <QFutureWatcher>
 
@@ -21,6 +23,11 @@
 namespace qm {
 
 namespace {
+QString streamHandle(const QString &id)
+{
+    return "live-"+QString(id).remove('-').remove('{').remove('}').toLower();
+}
+
 
 // Only human track names cross the wire. A device label can itself be
 // a file path, URL (including credentials), or SDP description.
@@ -81,6 +88,7 @@ ChannelService::ChannelService(SessionRegistry *sessions, Sfu *sfu, const QStrin
     , m_sfu(sfu)
     , m_storePath(storePath)
 {
+    loadStations();
     loadStore();
 }
 
@@ -89,9 +97,35 @@ void ChannelService::startConfigured()
     QMutexLocker guard(&m_mutex);
     for (Channel *channel : m_channels) {
         QString error;
-        if (channel->wantRunning && !startLocked(*channel, &error))
+        if (channel->station.isEmpty() && channel->wantRunning && !startLocked(*channel, &error))
             qCWarning(lcApp) << "Cannot start channel" << channel->name << error;
     }
+}
+
+void ChannelService::startConfiguredAsync(std::function<void()> ready)
+{
+    // Publishers and their timers must be constructed on the service thread.
+    // Open at most one capture device per turn, rechecking the saved intent
+    // because the operator may have changed a channel during startup.
+    QMutexLocker guard(&m_mutex);
+    const auto ids=m_channels.keys();
+    guard.unlock();
+    auto *timer=new QTimer(this);
+    connect(timer,&QTimer::timeout,this,[this,timer,ids,index=0,ready=std::move(ready)]() mutable {
+        while (index<ids.size()) {
+            QMutexLocker lock(&m_mutex);
+            auto *channel=m_channels.value(ids.at(index++));
+            if (!channel || !channel->station.isEmpty() || !channel->wantRunning) continue;
+            QString error;
+            if (!startLocked(*channel,&error))
+                qCWarning(lcApp) << "Cannot start channel" << channel->name << error;
+            return;
+        }
+        timer->stop();
+        timer->deleteLater();
+        ready();
+    });
+    timer->start(10);
 }
 
 ChannelService::~ChannelService()
@@ -147,10 +181,16 @@ QVariantList ChannelService::listForAdmin() const
     for (const Channel *channel : m_order) {
         QVariantMap row;
         row.insert(QStringLiteral("id"), channel->id);
+        row["handle"]=channel->handle;
         row.insert(QStringLiteral("name"), channel->name);
         row["hasVideo"]=!channel->video.location.isEmpty();
-        row.insert(QStringLiteral("running"),
-                   channel->publisher && channel->publisher->isRunning());
+        row["running"]=channel->live || (channel->publisher && channel->publisher->isRunning());
+        row["stationId"]=channel->station;
+        row["stationName"]=m_stations.value(channel->station).name;
+        if (!channel->station.isEmpty()) {
+            row["status"]=channel->live ? tr("Live") : channel->receiving ? tr("Starting") : tr("Offline");
+            row["receiving"]=channel->receiving;
+        }
         row.insert(QStringLiteral("videoLabel"),
                    channel->video.location.isEmpty()
                        ? QStringLiteral("—")
@@ -249,6 +289,7 @@ bool ChannelService::saveGroup(const QString &anchor, const SourceSpec &input,
         c->id = old ? id : Ids::uuid();
         c->publisherId = makePublisherId(c->id);
         c->wantRunning = old ? old->wantRunning : true;
+        c->handle = old ? old->handle : streamHandle(c->id);
         c->recordingAllowed = old && old->recordingAllowed;
         c->name = row["name"].toString().trimmed();
         c->adminBitrateKbps = clampBitrateKbps(row["bitrateKbps"].toInt());
@@ -361,6 +402,7 @@ QString ChannelService::addChannel(const QString &name, const SourceSpec &video,
 
     auto *channel = new Channel;
     channel->id = Ids::uuid();
+    channel->handle=streamHandle(channel->id);
     channel->name = trimmed;
     channel->video = video;
     channel->audio = audio;
@@ -409,6 +451,10 @@ bool ChannelService::updateChannel(const QString &channelId, const QString &name
         if (!channel) {
             if (error)
                 *error = QStringLiteral("Unknown channel");
+            return false;
+        }
+        if (!channel->station.isEmpty()) {
+            if (error) *error=tr("Edit device inputs on the streaming server.");
             return false;
         }
         const bool wasRunning = channel->publisher && channel->publisher->isRunning();
@@ -460,6 +506,10 @@ bool ChannelService::removeChannel(const QString &channelId, QString *error)
             m_order.insert(position,channel);
             m_channels.insert(channelId,channel);
             return false;
+        }
+        if (!channel->station.isEmpty()) {
+            stationControl(*channel,proto::StationStatus::REMOVED);
+            m_sourceIds.remove(channel->station+"/"+channel->source);
         }
         const QSet<UserId> viewers = channel->viewers;
         stopLocked(*channel);
@@ -529,6 +579,33 @@ bool ChannelService::stopChannel(const QString &channelId, QString *error)
     return true;
 }
 
+bool ChannelService::setHandle(const QString &id,const QString &handle,QString *error)
+{
+    const auto name=QStringLiteral("live-")+handle.toLower();
+    static const QRegularExpression valid("\\A[A-Za-z0-9_]{1,40}\\z");
+    QMutexLocker locker(&m_mutex);
+    auto *channel=m_channels.value(id);
+    if (!channel || !valid.match(handle).hasMatch()) {
+        *error=tr("Use 1–40 letters, numbers or underscores.");
+        return false;
+    }
+    if (channel->handle==name) return true;
+    for (const auto *other:std::as_const(m_channels)) {
+        if (other->handle==name || (other!=channel && streamHandle(other->id)==name)) {
+            *error=tr("This live channel ID is already in use.");
+            return false;
+        }
+    }
+    const auto previous=channel->handle;
+    channel->handle=name;
+    if (!saveStore(error)) { channel->handle=previous; return false; }
+    if (channel->receiving) stationControl(*channel,proto::StationStatus::CONTROL);
+    broadcastEvent(proto::ChannelEvt::UPDATED,*channel);
+    locker.unlock();
+    Q_EMIT channelsChanged();
+    return true;
+}
+
 bool ChannelService::setRecordingAllowed(const QString &id, bool allowed, QString *error)
 {
     QMutexLocker locker(&m_mutex);
@@ -588,6 +665,7 @@ QByteArray ChannelService::preview(const QString &id)
 {
     QMutexLocker locker(&m_mutex);
     auto *entry=m_channels.value(id);
+    if (entry && entry->live) return entry->poster;
     if (!entry || !entry->publisher || !entry->publisher->isRunning() || entry->video.location.isEmpty()) return {};
     return entry->publisher->preview();
 }
@@ -609,6 +687,7 @@ void ChannelService::onList(const RequestContext &context, const proto::Envelope
         return;
     }
     QMutexLocker locker(&m_mutex);
+    *out->mutable_directory()=directoryLocked();
     for (const Channel *channel : m_order)
         *out->add_channels() = toInfo(*channel);
     m_sessions->sendToConn(context.conn, reply);
@@ -654,7 +733,7 @@ void ChannelService::onJoin(const RequestContext &context, const proto::Envelope
     {
         QMutexLocker locker(&m_mutex);
         Channel *channel = m_channels.value(channelId);
-        if (!channel || !channel->publisher || !channel->publisher->isRunning()) {
+        if (!channel || (!channel->live && (!channel->publisher || !channel->publisher->isRunning()))) {
             m_sessions->sendToConn(context.conn,
                                    EnvelopeFactory::error(envelope, proto::ERR_NOT_FOUND,
                                                           QStringLiteral("Channel offline")));
@@ -687,6 +766,7 @@ void ChannelService::onJoin(const RequestContext &context, const proto::Envelope
             for (const proto::TrackInfo &track : m_sfu->tracksOf(channelId, channel->publisherId))
                 *joined->add_tracks() = track;
         }
+        broadcastEvent(proto::ChannelEvt::UPDATED,*channel);
     }
     m_sessions->sendToConn(context.conn, reply);
     qCInfo(lcApp) << "Channel join" << channelId << "user" << context.user << "bw" << bw;
@@ -731,6 +811,7 @@ void ChannelService::leaveViewer(const QString &channelId, UserId user)
         channel->viewerBandwidthKbps.remove(user);
         channel->audioChoices.remove(user);
         applyChannelBitrateLocked(*channel);
+        broadcastEvent(proto::ChannelEvt::UPDATED,*channel);
     }
     if (m_sfu)
         m_sfu->removeParticipant(channelId, user);
@@ -756,12 +837,17 @@ proto::ChannelInfo ChannelService::toInfo(const Channel &channel) const
     for (const auto &label : publicAudioChoices(channel.audio))
         info.add_audio_choices(label.toStdString());
     info.set_name(channel.name.toStdString());
-    const bool running = channel.publisher && channel.publisher->isRunning();
+    if (!channel.station.isEmpty()) {
+        info.set_station_id(channel.station.toStdString());
+        info.set_station_name(m_stations.value(channel.station).name.toStdString());
+    }
+    const bool running = channel.live || (channel.publisher && channel.publisher->isRunning());
     info.set_running(running);
     info.set_has_video(!channel.video.location.isEmpty());
     info.set_has_audio(!channel.audio.location.isEmpty());
     if (info.has_video()) info.set_video_label("H.264");
     if (info.has_audio()) info.set_audio_label("Opus");
+    info.set_handle(channel.handle.toStdString());
     info.set_viewer_count(uint32_t(channel.viewers.size()));
     info.set_bitrate_kbps(uint32_t(channel.publisher
         ? channel.publisher->videoBitrate() / 1000 : targetBitrateKbpsLocked(channel)));
@@ -770,6 +856,10 @@ proto::ChannelInfo ChannelService::toInfo(const Channel &channel) const
 
 bool ChannelService::startLocked(Channel &channel, QString *error)
 {
+    if (!channel.station.isEmpty()) {
+        if (error) *error=tr("Start capture on the streaming server.");
+        return false;
+    }
     if (channel.publisher && channel.publisher->isRunning())
         return true;
     if (!m_sfu) {
@@ -798,6 +888,10 @@ bool ChannelService::startLocked(Channel &channel, QString *error)
 
 void ChannelService::applyChannelBitrateLocked(Channel &channel)
 {
+    if (channel.receiving) {
+        stationControl(channel,proto::StationStatus::CONTROL);
+        return;
+    }
     if (!channel.publisher)
         return;
     // Viewer requests run on pool threads. Encoder swaps belong to the
@@ -836,6 +930,7 @@ int ChannelService::clampBitrateKbps(int kbps)
 
 void ChannelService::stopLocked(Channel &channel)
 {
+    if (channel.receiving) stopRemote(channel,tr("Stopped by the main server."));
     if (channel.publisher) {
         channel.publisher->stop();
         channel.publisher.reset();
@@ -857,6 +952,7 @@ void ChannelService::loadStore()
         channel->name = obj.value(QStringLiteral("name")).toString();
         channel->video = sourceFromMap(obj.value(QStringLiteral("video")).toObject().toVariantMap());
         channel->audio = sourceFromMap(obj.value(QStringLiteral("audio")).toObject().toVariantMap());
+        channel->handle=obj.value("handle").toString(streamHandle(channel->id));
         channel->recordingAllowed = obj.value("recordingAllowed").toBool(false);
         channel->wantRunning = obj.value(QStringLiteral("wantRunning")).toBool(true);
         channel->adminBitrateKbps = obj.value(QStringLiteral("bitrateKbps")).toInt(0);
@@ -865,6 +961,12 @@ void ChannelService::loadStore()
         if (channel->id.isEmpty() || channel->name.isEmpty()) {
             delete channel;
             continue;
+        }
+        channel->station=obj.value("station").toString();
+        channel->source=obj.value("source").toString();
+        if (!channel->station.isEmpty()) {
+            if (!m_stations.contains(channel->station) || channel->source.isEmpty()) { delete channel; continue; }
+            m_sourceIds[channel->station+"/"+channel->source]=channel->id;
         }
         channel->publisherId = makePublisherId(channel->id);
         m_channels.insert(channel->id, channel);
@@ -880,6 +982,11 @@ bool ChannelService::saveStore(QString *error) const
         obj.insert(QStringLiteral("id"), channel->id);
         obj.insert(QStringLiteral("name"), channel->name);
         obj.insert(QStringLiteral("wantRunning"), channel->wantRunning);
+        obj.insert("handle",channel->handle);
+        if (!channel->station.isEmpty()) {
+            obj.insert("station",channel->station);
+            obj.insert("source",channel->source);
+        }
         obj.insert("recordingAllowed",channel->recordingAllowed);
         if (channel->adminBitrateKbps > 0)
             obj.insert(QStringLiteral("bitrateKbps"), channel->adminBitrateKbps);

@@ -51,6 +51,8 @@ public:
     void setPreferredLayer(const QString &roomId, UserId subscriber, UserId publisher, int layer);
 
 Q_SIGNALS:
+    void auditAudio(const QString &room,quint64 user,const QString &kind,const QByteArray &rtp);
+    void auditClosed(const QString &room,quint64 user);
     void mediaUsage(const QString &roomId,quint64 user,const QString &kind,qint64 bytes);
     void localReception(const qm::proto::RtcSignal &signal);
     void signalForUser(qm::UserId user, const qm::proto::RtcSignal &signal);

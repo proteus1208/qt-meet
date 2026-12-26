@@ -59,7 +59,7 @@ public:
     QFuture<ConversationId>         createMeetingConversation(const QList<UserId> &members);
     QFuture<bool>                   addMember(ConversationId conversation, UserId user);
     QFuture<QPair<UserId,ConversationId>> ensureNews();
-    QFuture<bool> setCreationRights(UserId id, const QString &role, bool groups, bool channels);
+    QFuture<bool> setCreationRights(UserId id, const QString &role, bool groups, bool channels, bool admin = false);
     QFuture<QVariantList> adminThread(UserId admin, UserId peer, MessageId before);
     QFuture<bool> subscribeNews(UserId user);
     QFuture<bool> restrictAccount(UserId user, qint64 until);
@@ -69,11 +69,13 @@ public:
     QFuture<proto::SpaceList>       spaces(UserId actor, const proto::SpaceRequest &request, bool localAdmin = false);
     QFuture<QList<UserId>>          members(ConversationId conversation);
     QFuture<std::optional<proto::ChatSearchRes>> searchMessages(UserId viewer,const proto::ChatSearchReq &request);
-    QFuture<QVariantMap> audit(ConversationId room,const QString &query,bool removedOnly,MessageId after=0);
+    QFuture<QVariantMap> audit(ConversationId room,const QString &query,bool removedOnly,MessageId after=0,int category=0,qint64 fromMs=0,qint64 untilMs=0,bool hideDeleted=false);
     QFuture<QList<RecentChatRecord>> recentChats(UserId user);
     QFuture<MessageRecord>          saveMessage(const MessageRecord &message);
     QFuture<QList<proto::PinPreview>> pins(ConversationId room,UserId viewer,MessageId before);
-    QFuture<QList<MessageRecord>>   history(ConversationId conversation, MessageId boundary, int limit, UserId viewer = 0, bool newer = false);
+    QFuture<QList<MessageRecord>>   history(ConversationId conversation, MessageId boundary, int limit, UserId viewer = 0, bool newer = false, MessageId thread = 0);
+    QFuture<QVariantMap> messageDates(ConversationId conversation, UserId viewer, const QByteArray &timezone);
+    QFuture<QVariantMap> coinStats(qint64 since,int days=0);
 
     enum Change { MarkRead, Pin, Unpin, Delete, React, Edit };
     QFuture<bool> changeMessage(ConversationId conversation, MessageId id, UserId user, Change change, QString reaction = {});
@@ -85,6 +87,7 @@ public:
     QFuture<QString> setAttachmentFolder(QString path,qint64 quota,bool create);
     QFuture<qint64> storageLimit(UserId owner);
     enum Cleanup { Preview, Automatic, Confirmed };
+    QFuture<QVariantList> attachmentVolumes();
     QFuture<QVariantMap> storageReport(Cleanup mode = Preview, qint64 nowMs = 0);
     QFuture<bool>                      saveFile(const FileRecord &file,bool bill=false);
     QFuture<std::optional<FileRecord>> fileById(const QString &fileId);

@@ -49,6 +49,7 @@ public:
     void broadcastAll(const proto::Envelope &envelope);
 
 Q_SIGNALS:
+    void responseBytes(qint64 bytes,bool failed);
     void chatActivityChanged(qm::UserId user);
     void userOnline(qm::UserId user);
     void userOffline(qm::UserId user);

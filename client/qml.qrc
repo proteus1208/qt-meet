@@ -1,16 +1,28 @@
 <RCC>
     <qresource prefix="/">
-        <file>sounds/msg_incoming.mp3</file>
-        <file>sounds/call_incoming.mp3</file>
-        <file>sounds/call_outgoing.mp3</file>
+        <file>sounds/msg_incoming.wav</file>
+        <file>sounds/call_incoming.wav</file>
+        <file>sounds/call_outgoing.wav</file>
         <file>sounds/LICENSE</file>
         <file>qml/theme/AppIcon.svg</file>
-        <file>qml/theme/PremiumFrame.png</file>
+        <file>qml/theme/Laurel.png</file>
+        <file>qml/theme/frames/1.svg</file>
+        <file>qml/theme/frames/2.svg</file>
+        <file>qml/theme/frames/3.svg</file>
+        <file>qml/theme/frames/4.svg</file>
+        <file>qml/theme/frames/5.svg</file>
+        <file>qml/theme/frames/6.svg</file>
+        <file>qml/theme/frames/7.svg</file>
+        <file>qml/theme/frames/8.svg</file>
+        <file>qml/theme/frames/9.svg</file>
+        <file>qml/theme/frames/10.svg</file>
+        <file>qml/theme/frames/11.svg</file>
         <file>qml/CallView.qml</file>
         <file>qml/ChannelsPage.qml</file>
         <file>qml/ChannelWatchView.qml</file>
         <file>qml/ChatPage.qml</file>
         <file>qml/components/NoticeBoard.qml</file>
+        <file>qml/components/AvatarCrop.qml</file>
         <file>qml/components/PressFeedback.qml</file>
         <file>qml/components/PanelSurface.qml</file>
         <file>qml/components/Toggle.qml</file>
@@ -27,11 +39,14 @@
         <file>qml/components/AppMenu.qml</file>
         <file>qml/components/AppMenuItem.qml</file>
         <file>qml/components/SpacePanel.qml</file>
+        <file>qml/components/UserSelector.qml</file>
+        <file>qml/components/SpaceIdentity.qml</file>
         <file>qml/components/ActionButton.qml</file>
         <file>qml/components/AppCheckBox.qml</file>
         <file>qml/components/ChannelStill.qml</file>
         <file>qml/components/ChatScrollBar.qml</file>
         <file>qml/components/Avatar.qml</file>
+        <file>qml/components/FramePicker.qml</file>
         <file>qml/components/Brand.qml</file>
         <file>qml/components/DesktopHeader.qml</file>
         <file>qml/components/CallMediaControls.qml</file>
@@ -39,7 +54,14 @@
         <file>qml/components/ScreenSharePicker.qml</file>
         <file>qml/components/WindowSharePreview.qml</file>
         <file>qml/components/ChatThread.qml</file>
+        <file>qml/components/DraftEditor.qml</file>
+        <file>qml/components/ChatCalendar.qml</file>
+        <file>qml/components/BirthdayPicker.qml</file>
+        <file>qml/components/ReplyThread.qml</file>
+        <file>qml/components/MultiGroups.qml</file>
         <file>qml/components/PinGrip.qml</file>
+        <file>qml/components/MessageBubble.qml</file>
+        <file>qml/components/MessageText.qml</file>
         <file>qml/components/MessageTail.qml</file>
         <file>qml/components/ChatSearchPane.qml</file>
         <file>qml/components/EmojiPicker.qml</file>
@@ -55,6 +77,7 @@
         <file>qml/components/Completions.qml</file>
         <file>qml/components/TransferStrip.qml</file>
         <file>qml/components/SharedPanel.qml</file>
+        <file>qml/components/MessageAttachment.qml</file>
         <file>qml/components/ChatPhoto.qml</file>
         <file>qml/components/ChatVideo.qml</file>
         <file>qml/components/VoicePlayer.qml</file>

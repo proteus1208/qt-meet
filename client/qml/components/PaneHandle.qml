@@ -19,16 +19,15 @@ Item {
         color: handle.theme.accent
         width: mouse.pressed ? 4 : 3
         opacity: mouse.pressed ? 1 : mouse.containsMouse ? 0.78 : 0
-        height: mouse.pressed ? parent.height : Math.min(parent.height,mouse.containsMouse ? 82 : 24)
+        height: parent.height
         Behavior on opacity { NumberAnimation { duration: 105 } }
-        Behavior on height { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
     }
     MouseArea {
         id: mouse
         anchors.centerIn: parent
         width: 10; height: parent.height
         hoverEnabled: true
-        cursorShape: Qt.SplitHCursor
+        cursorShape: Qt.SizeHorCursor
         preventStealing: true
         property real startX
         property real startWidth

@@ -60,6 +60,17 @@ void MeetingService::handle(const RequestContext &context, const proto::Envelope
     case proto::Envelope::kMediaState:
         onMediaState(context, envelope);
         break;
+    case proto::Envelope::kHuddle: {
+        const auto id=envelope.huddle().group_id();
+        if (!id || !context.user || !m_storage->isMember(id,context.user).result()) break;
+        QList<Room> rooms;
+        {
+            QMutexLocker guard(&m_mutex);
+            for (const auto &room:std::as_const(m_rooms)) if (room.group==id) rooms.append(room);
+        }
+        for (const auto &room:rooms) updateHuddle(room,0,context.user);
+        break;
+    }
     case proto::Envelope::kMeetingCreate:
         onMeetingCreate(context, envelope);
         break;
@@ -263,6 +274,34 @@ void MeetingService::onMediaState(const RequestContext &context, const proto::En
     notifyParticipants(room, evt);
 }
 
+void MeetingService::updateHuddle(const Room &room,int level,UserId only)
+{
+    if (!room.group || !room.card) return;
+    auto env=EnvelopeFactory::event();
+    auto *h=env.mutable_huddle();
+    h->set_group_id(room.group);
+    h->set_message_id(room.card);
+    h->set_members(room.members.size());
+    h->set_level(level);
+    if (!room.members.isEmpty()) h->set_code(room.code.toStdString());
+    if (only) m_sessions->sendTo(only,env);
+    else m_sessions->broadcast(m_storage->members(room.group).result(),env);
+}
+
+void MeetingService::speaking(const QString &id,int level)
+{
+    Room active;
+    {
+        QMutexLocker lock(&m_mutex);
+        auto it=m_rooms.find(id);
+        const auto now=QDateTime::currentMSecsSinceEpoch();
+        if (it==m_rooms.end() || !it->group || now-it->lastPulse<350) return;
+        it->lastPulse=now;
+        active=*it;
+    }
+    updateHuddle(active,level);
+}
+
 void MeetingService::onMeetingCreate(const RequestContext &context, const proto::Envelope &envelope)
 {
     const auto &req = envelope.meeting_create();
@@ -323,6 +362,34 @@ void MeetingService::onMeetingCreate(const RequestContext &context, const proto:
     room.members = {context.user};
     room.media.insert(context.user, {true, video});
     room.isCall = false;
+    room.group=req.group_id();
+    if (room.group) {
+        MessageRecord message;
+        message.fromUser=context.user;
+        message.conversationId=room.group;
+        message.clientMsgId=Ids::uuid();
+        message.text=QStringLiteral("Group huddle");
+        message.transferKind=QStringLiteral("huddle");
+        const auto saved=m_storage->saveMessage(message).result();
+        if (!saved.id) {
+            m_storage->closeMeeting(meetingId).waitForFinished();
+            m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+                QStringLiteral("Only members of a group can start a huddle.")));
+            return;
+        }
+        room.card=saved.id;
+        auto e=EnvelopeFactory::event();
+        auto *evt=e.mutable_chat_evt();
+        evt->set_conversation_id(room.group);
+        evt->set_message_id(saved.id);
+        evt->set_space_title(saved.spaceTitle.toStdString());
+        evt->set_from_user_id(context.user);
+        evt->set_from_display_name(m_sessions->displayName(context.user).toStdString());
+        evt->set_timestamp_ms(saved.timestampMs);
+        evt->set_transfer_kind("huddle");
+        evt->set_text("Group huddle");
+        m_sessions->broadcast(m_storage->members(room.group).result(),e);
+    }
 
     {
         QMutexLocker locker(&m_mutex);
@@ -344,6 +411,7 @@ void MeetingService::onMeetingCreate(const RequestContext &context, const proto:
     // Full join snapshot as an event so the client can start media without correlating replies.
     proto::Envelope joined = EnvelopeFactory::event();
     *joined.mutable_meeting_joined() = makeJoined(room);
+    updateHuddle(room);
     m_sessions->sendTo(context.user, joined);
 
     qCInfo(lcApp) << "Meeting created" << meetingId << "code" << code << "host" << context.user;
@@ -375,6 +443,11 @@ void MeetingService::onMeetingJoin(const RequestContext &context, const proto::E
             m_sessions->sendToConn(context.conn,
                                    EnvelopeFactory::error(envelope, proto::ERR_NOT_FOUND,
                                                           QStringLiteral("Meeting ended")));
+            return;
+        }
+        if (it->group && !m_storage->isMember(it->group,context.user).result()) {
+            m_sessions->sendToConn(context.conn,EnvelopeFactory::error(envelope,proto::ERR_FORBIDDEN,
+                QStringLiteral("This huddle is for group members.")));
             return;
         }
         if (it->members.contains(context.user)) {
@@ -416,6 +489,7 @@ void MeetingService::onMeetingJoin(const RequestContext &context, const proto::E
     evt.set_change(proto::ParticipantEvt::JOINED);
     *evt.mutable_participant() = makeParticipant(room, context.user);
     notifyParticipants(room, evt, context.user);
+    updateHuddle(room);
 
     qCInfo(lcApp) << "Meeting join" << room.roomId << "user" << context.user;
 }
@@ -464,6 +538,10 @@ void MeetingService::leaveRoom(const QString &roomId, UserId user, bool notifyLe
             m_sfu->removeParticipant(roomId, user);
     }
 
+    if (before.group) {
+        if (roomGone) before.members.clear();
+        updateHuddle(roomGone ? before : remaining);
+    }
     if (roomGone && wasMeeting && m_storage && !m_storage->closeMeeting(roomId).result())
         qCWarning(lcApp) << "Meeting cleanup queued for recovery" << roomId;
 

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Rose</title>
+<defs>
+<linearGradient id="metal" x1="0%" x2="85%" y1="0%" y2="100%">
+<stop stop-color="#ff97c6"/><stop offset=".4" stop-color="#ffcbaf"/><stop offset=".65" stop-color="#be185d"/><stop offset="1" stop-color="#ff97c6"/>
+</linearGradient>
+<linearGradient id="gem" x1="0%" x2="70%" y1="0%" y2="100%">
+<stop stop-color="white"/><stop offset=".43" stop-color="#ffcbaf"/><stop offset="1" stop-color="#ff97c6"/>
+</linearGradient>
+</defs>
+<circle cx="128" cy="128" r="99" stroke="url(#metal)" stroke-width="6" fill="none" stroke-dasharray="none"/><g transform="rotate(0 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+<g transform="rotate(36 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+<g transform="rotate(72 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+<g transform="rotate(108 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+<g transform="rotate(144 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+<g transform="rotate(180 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+<g transform="rotate(216 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+<g transform="rotate(252 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+<g transform="rotate(288 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+<g transform="rotate(324 128 128)" fill="url(#gem)"><path d="M128 32 Q104 20 115 13 Q124 6 128 18 Q132 6 141 13 Q152 20 128 32" stroke="#fff4e2" stroke-width="1.6"/></g>
+</svg>

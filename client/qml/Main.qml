@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 import QtMeet
 import "theme"
 import "components"
@@ -12,7 +13,7 @@ ApplicationWindow {
     header: DesktopHeader {
         host: window; admin: false; visible: window.nativeCaption
         id: caption
-        notices: Session.loggedIn ? Session.account.notices || [] : []
+        notices: Session.loggedIn && !Session.locked ? Session.account.notices || [] : []
         tools: [
             ActionButton {
                 objectName:"headerNoticeButton"
@@ -45,7 +46,41 @@ ApplicationWindow {
     palette.highlightedText: "white"
     palette.placeholderText: theme.textDim
 
+    Shortcut { sequence:"Ctrl+L"; enabled:Session.loggedIn && !Session.locked; onActivated:Session.lock() }
+    Popup {
+        id: shield
+        objectName:"privacyLock"
+        parent:Overlay.overlay
+        y:caption.visible?caption.height:0
+        width:parent.width; height:parent.height-y
+        modal:true; focus:true; z:999999
+        visible:Session.loggedIn && Session.locked
+        closePolicy:Popup.NoAutoClose
+        background:Rectangle { color:window.theme.bg }
+        onOpened:{ lockError.text=""; unlockKey.forceActiveFocus() }
+        onClosed: unlockKey.clear()
+        Connections {
+            target:Session
+            function onUnlockFailed(reason) { lockError.text=reason; unlockKey.selectAll(); unlockKey.forceActiveFocus() }
+        }
+        ColumnLayout {
+            anchors.centerIn: parent; spacing:15; width:Math.min(330,parent.width-32)
+            Label { Layout.alignment:Qt.AlignHCenter; text:qsTr("QtMeet is locked"); font.pixelSize:23; font.bold:true }
+            Label { Layout.alignment:Qt.AlignHCenter; text:qsTr("Enter your login password"); color:window.theme.textMuted }
+            Field {
+                id:unlockKey; objectName:"unlockPassword"; Layout.fillWidth:true
+                echoMode:TextInput.Password; placeholderText:qsTr("Password")
+                onAccepted:Session.unlock(text)
+            }
+            Label { id:lockError; visible:!!text; color:window.theme.danger; wrapMode:Text.Wrap; Layout.fillWidth:true }
+            ActionButton {
+                objectName:"unlockSession"; Layout.fillWidth:true; text:qsTr("Unlock"); kind:"primary"
+                enabled:!!unlockKey.text; onClicked:Session.unlock(unlockKey.text)
+            }
+        }
+    }
     Loader {
+        visible:!Session.locked
         anchors.fill: parent
         sourceComponent: Session.loggedIn ? workspace : login
     }

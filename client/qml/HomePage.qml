@@ -12,15 +12,15 @@ Page {
     id: page
     objectName: "home"
     readonly property Theme theme: Theme {}
-    property int currentNav: 0
+    property int currentNav: Session.account.notices?.length ? 7 : 0
     property real menuSize: 0
     readonly property real railWidth: width<740 ? 76 : Math.min(width-580,menuSize || (width<1100 ? 76 : 184))
     readonly property bool compact: railWidth < 150
     readonly property var sections: [qsTr("Chats"), qsTr("People"), qsTr("Meetings"),
-                                     qsTr("Files"), qsTr("Live channels"), qsTr("Transfers"),qsTr("Wallet"),qsTr("Notices")]
-    readonly property var icons: ["chat", "people", "video", "folder", "live", "transfer","gift","announce"]
+                                     qsTr("Files"), qsTr("Live channels"), qsTr("Transfers"),qsTr("Wallet"),qsTr("Home")]
+    readonly property var icons: ["chat", "people", "video", "folder", "live", "transfer","gift","home"]
     background: Rectangle { color: page.theme.bg }
-    readonly property bool chatFocused: visible && currentNav < 2 && !!Window.window &&
+    readonly property bool chatFocused: !Session.locked && visible && currentNav < 2 && !!Window.window &&
         Window.window.active && Window.window.visible && Window.window.visibility !== Window.Minimized
     onChatFocusedChanged: Session.setChatFocused(page,chatFocused)
     Component.onCompleted: {
@@ -30,7 +30,7 @@ Page {
     MediaPlayer {
         id: messageSound; objectName: "messageSound"
         audioOutput: AudioOutput {}
-        source: "qrc:/sounds/msg_incoming.mp3"
+        source: "qrc:/sounds/msg_incoming.wav"
     }
 
     function showNotice(id) {
@@ -39,6 +39,7 @@ Page {
     }
     function navigate(index) {
         currentNav = index
+        if (index===7) board.selectedId=""
         if (index < 2 && chats.narrow) chats.showDirectory = true
         if (index === 1)
             chats.findPeople()
@@ -53,10 +54,25 @@ Page {
         notice.color = error ? theme.danger : theme.text
         hideNotice.restart()
     }
+    property var pendingChat:null
+    Connections {
+        target:Session
+        function onSessionChanged() { if (!Session.loggedIn) page.pendingChat=null }
+        function onLockChanged() {
+            if (!Session.locked && Session.loggedIn && page.pendingChat) {
+                const c=page.pendingChat
+                page.pendingChat=null
+                // Consume the locked notification before the next navigation.
+                // A deferred callback could take focus back from Files.
+                cards.openChat(c.room,c.peer,c.title)
+            }
+        }
+    }
     NotificationStack {
         id: cards
         host: page.Window.window
         onOpenChat: (room, peer, title) => {
+            if (Session.locked) { page.pendingChat={room:room,peer:peer,title:title}; Shell.showWindow(); return }
             for (const win of page.windows) {
                 if (room && win?.kind==="MeetingView" && win.conversation?.activeConversationId===room) {
                     win.openMeetingChat()
@@ -122,10 +138,10 @@ Page {
         target: Explorer
         function onPlayRequested(name) {
             hideNotice.stop()
-            page.launch({kind: "PlayerPage", mediaName: name, sourceUrl: Explorer.mediaUrl})
+            page.launch({kind: "PlayerPage", mediaName: name, sourceUrl: Explorer.mediaUrl, playlist: Explorer.folderMedia(Explorer.mediaUrl,false)})
         }
         function onImageRequested(url,name) {
-            page.launch({kind: "ImageView", mediaName: name, sourceUrl: url})
+            page.launch({kind: "ImageView", mediaName: name, sourceUrl: url, playlist:Explorer.folderMedia(url,true)})
         }
         function onDownloadStarted(name) { page.notify(qsTr("Downloading %1").arg(name)) }
         function onErrorOccurred(message) { page.notify(message, true) }
@@ -160,7 +176,7 @@ Page {
                 Repeater {
                     // Contacts are a tab within Chats. Keep the existing page IDs
                     // for links from notifications and other windows.
-                    model: [0,2,3,4,5,6,7]
+                    model: [7,0,2,3,4,5,6]
                     ActionButton {
                         id: navButton
                         required property int modelData
@@ -295,7 +311,7 @@ Page {
             MeetingsPage {}
             ExplorerPage {}
             ChannelsPage {}
-            TransfersPage {}
+            TransfersPage { onChatsRequested:page.navigate(0); onFilesRequested:page.navigate(3) }
             Item { WalletPage {
                 anchors.fill: parent; anchors.margins: 20
                 onAdminRequested: { page.navigate(0); Chat.openConversationWith(Session.account.adminId,"Admin"); chats.showThread() }
@@ -305,6 +321,7 @@ Page {
                     id: board
                     anchors.fill:parent; anchors.margins:20
                     provider:Session; notices:Session.account.notices || []
+                    onGallery: (items,index) => page.launch({kind:"ImageView",mediaName:items[index].name,sourceUrl:items[index].url,playlist:items})
                     onDownload: entry => Chat.downloadNotice(entry.asset,entry.name)
                 }
             }
@@ -315,18 +332,23 @@ Page {
     FileDialogs.FileDialog {
         id: avatarPicker
         nameFilters: [qsTr("Pictures (*.jpg *.jpeg *.png *.webp *.bmp)")]
-        onAccepted: settings.uploadAvatar(selectedFile)
+        onAccepted:crop.begin(selectedFile)
+    }
+    FramePicker { id:framePicker }
+    AvatarCrop {
+        id:crop
+        onSave:(url,scale,x,y)=>settings.uploadAvatar(url,scale,x,y)
     }
     AppDialog {
         id: settings
         objectName: "settingsDialog"
         property bool updatingPhoto:false
         property string photoError
-        function uploadAvatar(file) {
+        function uploadAvatar(file,zoom,x,y) {
             if(Session.accountBusy) { photoError=qsTr("Account is updating. Try again in a moment."); return }
             photoError=""
             updatingPhoto=true
-            Session.accountAction({op:"AVATAR",source:file})
+            Session.accountAction({op:"AVATAR",source:file,zoom:zoom||1,x:x??0.5,y:y??0.5})
         }
         Connections {
             target:Session
@@ -339,13 +361,15 @@ Page {
         modal: true
         anchors.centerIn: parent
         width: Math.min(456, page.width-24)
-        height: Math.min(page.height-24, settingsForm.implicitHeight+2*padding)
+        height: Math.min(page.height-24, settingsForm.implicitHeight+2*padding+66)
         padding: page.theme.inset
         onOpened: {
+            settingsScroll.contentItem.contentY=0
             photoError=""
             birthday.text = Chat.birthday
             shortcut.text = Shell.showHotkey
             dark.checked = Shell.darkMode
+            idle.text=String(Session.idleMinutes)
             notifications.checked = Shell.notificationsEnabled
             wheelSpeed.value = Shell.chatScrollSpeed
         }
@@ -359,21 +383,54 @@ Page {
             id: settingsForm
             width: settingsScroll.availableWidth-12
             spacing: 10
-            Label { text: qsTr("Settings"); font.pixelSize: 23; font.weight: Font.DemiBold }
             RowLayout {
-                spacing:12
-                Avatar {
-                    name: Session.displayName; userId:Session.userId; seed: Session.userId; size:52
-                    Layout.leftMargin: framed ? 4 : 0
-                    Layout.topMargin: frameTop
-                    Layout.bottomMargin: frameBottom
+                Layout.fillWidth:true
+                Label { Layout.fillWidth:true; text:qsTr("Settings"); font.pixelSize:21; font.weight:Font.DemiBold }
+                ActionButton { glyph:"close"; kind:"quiet"; hint:qsTr("Close"); onClicked:settings.close() }
+            }
+            Rectangle {
+                Layout.fillWidth:true; implicitHeight:profileInfo.implicitHeight+28
+                radius:16; color:page.theme.surfaceAlt
+                ColumnLayout {
+                    id:profileInfo; anchors.centerIn:parent; spacing:7
+                    Avatar {
+                        Layout.alignment: Qt.AlignHCenter
+                        id:settingsAvatar
+                        name:Session.displayName; userId:Session.userId; seed:Session.userId; size:80
+                        Layout.topMargin:frameTop; Layout.bottomMargin:frameBottom
+                        HoverHandler { cursorShape:Qt.PointingHandCursor }
+                        TapHandler { onTapped:avatarPicker.open() }
+                    }
+                    Label { Layout.alignment:Qt.AlignHCenter; text:Session.displayName; textFormat:Text.PlainText; font.pixelSize:19; font.bold:true; Layout.maximumWidth:290; elide:Text.ElideRight }
+                    Label { Layout.alignment:Qt.AlignHCenter; text:"@"+Session.loginName; color:page.theme.accent }
+                    Label {
+                        Layout.alignment:Qt.AlignHCenter; Layout.maximumWidth:290; elide:Text.ElideRight
+                        text:Session.account.permissions?.organization || ""; visible:!!text; textFormat:Text.PlainText; color:page.theme.textMuted
+                    }
+                    RowLayout {
+                        Layout.alignment:Qt.AlignHCenter
+                        ActionButton { text:qsTr("Photo"); glyph:"image"; kind:"selected"; enabled:!Session.accountBusy; onClicked:avatarPicker.open() }
+                        ActionButton { text:qsTr("Emoji"); kind:"selected"; enabled:!Session.accountBusy; onClicked:avatarEmoji.open() }
+                        ActionButton {
+                            objectName:"chooseFrame"; text:qsTr("Frame"); kind:"selected"
+                            visible:settingsAvatar.premiumFrame
+                            enabled:!Session.accountBusy
+                            onClicked:framePicker.begin(settingsAvatar)
+                        }
+                        ActionButton {
+                            glyph:"trash"; hint:qsTr("Remove"); kind:"quiet"
+                            visible:!!settingsAvatar.picture
+                            enabled:!Session.accountBusy; onClicked:settings.uploadAvatar("")
+                        }
+                    }
                 }
-                ActionButton { text:qsTr("Change photo"); enabled:!Session.accountBusy; onClicked:avatarPicker.open() }
-                ActionButton {
-                    text:qsTr("Remove"); kind:"quiet"
-                    visible:!!Session.account.avatars?.[String(Session.userId)]
-                    enabled:!Session.accountBusy
-                    onClicked:settings.uploadAvatar("")
+            }
+            EmojiPicker {
+                id:avatarEmoji; objectName:"avatarEmoji"
+                parent:Overlay.overlay; anchors.centerIn:parent
+                onPicked:symbol=>{
+                    const src=Emoji.symbols.get(symbol)
+                    if (src) { settings.uploadAvatar(src,1,0.5,0.5); close() }
                 }
             }
             Label { text:settings.photoError; visible:!!text; color:page.theme.danger; Layout.fillWidth:true; wrapMode:Text.Wrap }
@@ -389,6 +446,15 @@ Page {
                 }
                 Label { Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight; text: Math.round(wheelSpeed.value)+"%" }
             }
+            Rectangle { Layout.fillWidth:true; implicitHeight:1; color:page.theme.border }
+            Label { text:qsTr("Privacy"); font.pixelSize:16; font.bold:true }
+            RowLayout {
+                Label { Layout.fillWidth:true; text:qsTr("Lock after inactivity") }
+                Field { id:idle; objectName:"idleMinutes"; Layout.preferredWidth:76; validator:IntValidator { bottom:0; top:1440 } }
+                Label { text:qsTr("min") }
+                ActionButton { text:qsTr("Lock now"); onClicked:{ settings.close(); Session.lock() } }
+            }
+            Label { Layout.fillWidth:true; text:qsTr("0 disables automatic locking. Use Ctrl+L to lock with your login password."); color:page.theme.textMuted; wrapMode:Text.Wrap; font.pixelSize:12 }
             Toggle { id: notifications; objectName: "notifications"; text: qsTr("Message notifications") }
             RowLayout {
                 Layout.fillWidth: true
@@ -402,19 +468,10 @@ Page {
                 Item { Layout.fillWidth: true }
                 Label { visible: !Shell.installedClient; text: qsTr("Installer only"); color: page.theme.textDim; font.pixelSize: 12 }
             }
-            Field {
-                id: birthday
-                Layout.fillWidth: true
-                placeholderText: qsTr("My birthday · MM-DD (optional)")
-                maximumLength: 5
-                readonly property bool valid: !text || (text.length === 5 && Date.fromLocaleString(Qt.locale("en_US"),"2000-"+text,"yyyy-MM-dd").getTime() > 0)
-            }
+            BirthdayPicker { id:birthday; Layout.fillWidth:true }
             Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.pixelSize: 12
-                color: birthday.valid ? page.theme.textMuted : page.theme.danger
-                text: birthday.valid ? qsTr("People with you in their chat list get a reminder on the day. Clear the date to opt out.") : qsTr("Enter a valid month and day, for example 04-26.")
+                Layout.fillWidth:true; wrapMode:Text.Wrap; font.pixelSize:12; color:page.theme.textMuted
+                text:qsTr("People on this network get a birthday reminder. Clear the date to opt out.")
             }
             Label { text: qsTr("Show window shortcut"); color: page.theme.textMuted }
             RowLayout {
@@ -461,15 +518,24 @@ Page {
                 textFormat: Text.PlainText
                 color: page.theme.textMuted
             }
+            }
+        }
+        footer:Item {
+            implicitHeight:66
+            Rectangle { width:parent.width; height:1; color:page.theme.border }
             RowLayout {
-                Layout.alignment: Qt.AlignRight
+                anchors.right:parent.right
+                anchors.rightMargin:settings.padding
+                anchors.verticalCenter:parent.verticalCenter
+                spacing:8
                 ActionButton { text: qsTr("Cancel"); kind: "quiet"; onClicked: settings.close() }
                 ActionButton {
                     text: qsTr("Save")
-                    enabled: birthday.valid
+                    enabled: birthday.valid && idle.acceptableInput
                     kind: "primary"
                     onClicked: {
                         if (birthday.text !== Chat.birthday) Chat.personal("BIRTHDAY",0,false,birthday.text)
+                        Session.idleMinutes=Number(idle.text)
                         Shell.darkMode = dark.checked
                         Shell.notificationsEnabled = notifications.checked
                         Shell.chatScrollSpeed = Math.round(wheelSpeed.value)
@@ -479,11 +545,10 @@ Page {
                 }
             }
         }
-        }
     }
     Rectangle {
         parent: page.Overlay.overlay
-        visible: hideNotice.running
+        visible: hideNotice.running && !Session.locked
         anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
         y: 16
         width: Math.min(page.width - 60, notice.implicitWidth + 46)

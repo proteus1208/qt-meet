@@ -6,6 +6,7 @@
 #include <audioclient.h>
 #include <wrl/client.h>
 #include <QScopeGuard>
+#include <QElapsedTimer>
 #include <QThread>
 #include <cstring>
 #include <atomic>
@@ -74,7 +75,7 @@ bool activateOtherApps(Microsoft::WRL::ComPtr<IAudioClient> &result,Stopping sto
 }
 
 template<class Stopping, class Deliver>
-QString captureEndpoint(const QString &endpoint, Stopping stopped, Deliver deliver)
+QString captureEndpoint(const QString &endpoint, Stopping stopped, Deliver deliver, bool continuous)
 {
     using Microsoft::WRL::ComPtr;
     const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -115,14 +116,26 @@ QString captureEndpoint(const QString &endpoint, Stopping stopped, Deliver deliv
         || FAILED(client->GetService(IID_PPV_ARGS(&reader))) || FAILED(client->Start()))
         return QStringLiteral("Cannot start system audio. Check the Windows playback device.");
     const auto stop = qScopeGuard([&] { client->Stop(); });
+    QElapsedTimer clock;
+    clock.start();
+    qint64 nextSilentFrame=60;
     while (!stopped()) {
         UINT32 frames = 0;
         BYTE *data = nullptr;
         DWORD flags = 0;
         const auto hr = reader->GetBuffer(&data,&frames,&flags,nullptr,nullptr);
-        if (hr == AUDCLNT_S_BUFFER_EMPTY) { QThread::msleep(4); continue; }
         if (FAILED(hr)) return QStringLiteral("Speaker output changed. Select the device again.");
-        const auto release = qScopeGuard([&] { reader->ReleaseBuffer(frames); });
+        const bool empty=hr==AUDCLNT_S_BUFFER_EMPTY;
+        if (empty) {
+            // WASAPI can stop producing buffers when nothing is playing.
+            // Keep a published Opus track alive without masking device errors.
+            const auto now=clock.elapsed();
+            if (!continuous || now<nextSilentFrame) { QThread::msleep(4); continue; }
+            nextSilentFrame=qMax(nextSilentFrame+20,now+10);
+            frames=fmt->nSamplesPerSec/50;
+            data=nullptr;
+        } else if (continuous) nextSilentFrame=clock.elapsed()+60;
+        const auto release = qScopeGuard([&] { if (!empty) reader->ReleaseBuffer(frames); });
         if (!frames) continue;
         auto frame = makeFrame();
         if (!frame) break;

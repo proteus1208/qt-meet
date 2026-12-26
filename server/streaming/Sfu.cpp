@@ -218,6 +218,7 @@ void Sfu::closeRoom(const QString &roomId)
         }
         delete p;
     }
+    Q_EMIT auditClosed(roomId,0);
     delete room;
     qCInfo(lcRtc) << "SFU closeRoom" << roomId;
 }
@@ -327,6 +328,7 @@ void Sfu::removeParticipant(const QString &roomId, UserId user)
     if (!room)
         return;
     Participant *p = room->participants.take(user);
+    if (p) Q_EMIT auditClosed(roomId,user);
     if (!p)
         return;
     if (p->peer) {
@@ -493,6 +495,8 @@ void Sfu::onRtp(const QString &roomId, UserId publisher, int trackId, const QByt
         sample.first=room->usageKind;
         sample.second+=packet.size();
     }
+    if (trackId==pub->audioRecvTrack && (room->usageKind=="meetings" || room->usageKind=="calls"))
+        Q_EMIT auditAudio(roomId,publisher,room->usageKind,packet);
     forward(*room, publisher, trackId, packet);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "H264Headers.h"
 #include "MediaTypes.h"
 #include "VideoBudget.h"
 
@@ -40,7 +41,8 @@ private:
     int m_height = 0;
     int m_fps = 24;
     quint32 m_timestamp = 0;
-    bool m_waitForKey = false;
+    H264Headers m_headers;
+    bool m_waitForKey = true;
     bool m_requestKey = false;
     bool m_switched = false;
     bool m_overflow = false;

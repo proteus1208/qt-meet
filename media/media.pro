@@ -15,6 +15,7 @@ HEADERS += \
     Decoder.h \
     Encoder.h \
     FrameConverter.h \
+    H264Headers.h \
     HwDetector.h \
     MediaClock.h \
     MediaPlayer.h \

@@ -68,6 +68,11 @@ QByteArray AuthService::hashPassword(const QString &password, const QByteArray &
                                               kPbkdf2Iterations, kHashBytes);
 }
 
+bool AuthService::verify(const QString &password,const QByteArray &salt,const QByteArray &hash)
+{
+    return !password.isEmpty() && constantTimeEquals(hash,hashPassword(password,salt));
+}
+
 QByteArray AuthService::newSalt()
 {
     QByteArray salt(kSaltBytes, Qt::Uninitialized);
@@ -128,6 +133,14 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
             return;
         }
         UserRecord record;
+        record.birthday=QString::fromStdString(req.birthday()).trimmed();
+        record.organization=QString::fromStdString(req.organization()).simplified();
+        if ((!record.birthday.isEmpty() && (record.birthday.size()!=5 ||
+             !QDate::fromString("2000-"+record.birthday,"yyyy-MM-dd").isValid())) || record.organization.size()>100) {
+            res->set_error(proto::ERR_INVALID);
+            m_sessions->sendToConn(context.conn,reply);
+            return;
+        }
         record.approved = m_settings.autoAccept;
         record.username = username;
         record.displayName = displayName.isEmpty() ? username : displayName;
@@ -135,8 +148,11 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
         record.passwordHash = hashPassword(password, record.salt);
         user = m_storage->createUser(record).result();
         if (!user) {
-            // A concurrent registration may have taken the name between lookup and insert.
-            const bool taken = m_storage->userByName(username).result().has_value();
+            // This can also collide with a group, channel or a reserved stream ID.
+            proto::SpaceRequest check;
+            check.set_action(proto::SpaceRequest::CHECK_ID);
+            check.set_handle(username.toStdString());
+            const bool taken=!m_storage->spaces(0,check,true).result().error().empty();
             res->set_ok(false);
             res->set_error(taken ? proto::ERR_CONFLICT : proto::ERR_INTERNAL);
             m_sessions->sendToConn(context.conn, reply);
@@ -161,7 +177,7 @@ void AuthService::onLogin(const RequestContext &context, const proto::Envelope &
     }
 
     m_sessions->bind(context.conn, user->id, user->displayName, user->username);
-    const QString token = m_http ? m_http->issueToken(user->id) : Ids::uuid();
+    const QString token = m_http ? m_http->issueToken(user->id,context.conn) : Ids::uuid();
     // Only advertise a real listening base URL — a fake 127.0.0.1:port makes the
     // client fail with FFmpeg "Error number -138" (connection refused) on play.
     const QString httpBase = (m_http && m_http->isListening()) ? m_http->baseUrl() : QString();
@@ -216,7 +232,7 @@ void AuthService::onLogout(const RequestContext &context, const proto::Envelope 
         return;
 
     if (m_http)
-        m_http->revokeUser(context.user);
+        m_http->revokeConnection(context.conn);
     m_sessions->unbind(context.conn);
 
 

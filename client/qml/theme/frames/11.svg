@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Midnight</title>
+<defs>
+<linearGradient id="metal" x1="0%" x2="85%" y1="0%" y2="100%">
+<stop stop-color="#4061df"/><stop offset=".4" stop-color="#ffc862"/><stop offset=".65" stop-color="#151a5a"/><stop offset="1" stop-color="#4061df"/>
+</linearGradient>
+<linearGradient id="gem" x1="0%" x2="70%" y1="0%" y2="100%">
+<stop stop-color="white"/><stop offset=".43" stop-color="#ffc862"/><stop offset="1" stop-color="#4061df"/>
+</linearGradient>
+</defs>
+<circle cx="128" cy="128" r="101" stroke="url(#metal)" stroke-width="11" fill="none" stroke-dasharray="none"/><circle cx="128" cy="128" r="108" stroke="url(#metal)" stroke-width="2" fill="none" stroke-dasharray="none"/><g transform="rotate(0 128 128)" fill="url(#gem)"><path d="M128 6 Q130 24 145 26 Q130 28 128 46 Q126 28 111 26 Q126 24 128 6Z" stroke="#fff" stroke-width="1.6"/></g><g transform="rotate(30 128 128)" fill="url(#gem)"><circle cx="128" cy="27" r="4" fill="#fff4bc"/></g>
+<g transform="rotate(90 128 128)" fill="url(#gem)"><circle cx="128" cy="27" r="4" fill="#fff4bc"/></g>
+<g transform="rotate(150 128 128)" fill="url(#gem)"><circle cx="128" cy="27" r="4" fill="#fff4bc"/></g>
+<g transform="rotate(210 128 128)" fill="url(#gem)"><circle cx="128" cy="27" r="4" fill="#fff4bc"/></g>
+<g transform="rotate(270 128 128)" fill="url(#gem)"><circle cx="128" cy="27" r="4" fill="#fff4bc"/></g>
+<g transform="rotate(330 128 128)" fill="url(#gem)"><circle cx="128" cy="27" r="4" fill="#fff4bc"/></g><path d="M110 218 Q120 244 146 227 Q130 255 110 236Z" fill="url(#gem)"/>
+</svg>

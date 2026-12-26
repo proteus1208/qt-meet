@@ -43,13 +43,15 @@ public:
     void    setStorage(StorageManager *storage);
     QString baseUrl() const; // http://<server-ip>:<port>, empty if not listening
 
-    QString issueToken(UserId user);
+    QString issueToken(UserId user,ConnId conn=0);
+    void revokeConnection(ConnId conn);
     void    revokeToken(const QString &token);
     void    revokeUser(UserId user);
     UserId  validateToken(const QString &token) const;
 
 Q_SIGNALS:
     void requestReceived();
+    void traffic(qint64 bytes,bool failed);
 
 private Q_SLOTS:
     void onNewConnection();
@@ -87,6 +89,7 @@ private:
     mutable QReadWriteLock  m_lock;
     QString                 m_hostedRoot;
     QString                 m_blobDir;
+    QHash<ConnId,QString> m_connectionTokens;
     QHash<QString, UserId>  m_tokens;
     QString                 m_baseUrl;
 };

@@ -219,14 +219,25 @@ QVariantList ExplorerController::bufferedRanges(QObject *object) const
     QVariantList result;
     const auto *player = qobject_cast<QMediaPlayer *>(object);
     if (!player || player->duration() <= 0) return result;
-    const auto ranges = player->bufferedTimeRange().intervals();
-    for (const auto &range : ranges) {
-        const double start = qBound(0., double(range.start()) / player->duration(), 1.);
-        const double end = qBound(start, double(range.end()) / player->duration(), 1.);
-        result.append(QVariantMap{{"start",start},{"length",end-start}});
+    // Only the contiguous playable span ahead of the playhead belongs on
+    // the seek bar. Metadata reads and previously visited islands do not.
+    const double duration=player->duration();
+    const double cursor=qBound(0.,player->position()/duration,1.);
+    double end=cursor;
+    for (const auto &r:player->bufferedTimeRange().intervals()) {
+        if (r.start()<=player->position()+100 && r.end()>player->position())
+            end=qMax(end,r.end()/duration);
     }
-    if (result.isEmpty())
-        if (auto *cache=dynamic_cast<const PlaybackCache *>(player->sourceDevice())) return cache->ranges();
+    if (auto *cache=dynamic_cast<const PlaybackCache *>(player->sourceDevice())) {
+        for (const auto &entry:cache->ranges()) {
+            const auto range=entry.toMap();
+            const double start=range["start"].toDouble();
+            if (start<=end+100./duration)
+                end=qMax(end,start+range["length"].toDouble());
+        }
+    }
+    if (end>cursor)
+        result.append(QVariantMap{{"start",cursor},{"length",qMin(1.,end)-cursor}});
     return result;
 }
 
@@ -357,6 +368,25 @@ void ExplorerController::viewEntry(int row)
 QObject *ExplorerController::openPdf(QObject *viewer,const QUrl &url)
 {
     return new PdfPreview(url,viewer);
+}
+
+// Snapshot the visible folder once. A viewer can outlive navigation to a different folder.
+QVariantList ExplorerController::folderMedia(const QUrl &current, bool images) const
+{
+    QVariantList entries;
+    if (!m_files || current.isEmpty() || current.isLocalFile()) return entries;
+    bool found = false;
+    for (int row = 0; row < m_files->rowCount(); ++row) {
+        const auto item = m_files->index(row, 0);
+        const auto mime = item.data(RemoteFsModel::MimeRole).toString();
+        if (m_files->isDir(row) || !mime.startsWith(images ? "image/" : "video/")
+            || (!images && !item.data(RemoteFsModel::IsPlayableRole).toBool())) continue;
+        const auto url = m_files->urlOf(row);
+        if (url.isEmpty()) continue;
+        found |= url == current;
+        entries.append(QVariantMap{{"url", url}, {"name", m_files->nameOf(row)}});
+    }
+    return found ? entries : QVariantList{};
 }
 
 void ExplorerController::openEntry(int row)

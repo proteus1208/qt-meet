@@ -88,14 +88,20 @@ AppDialog {
         }
         ListView {
             id: attachments; clip: true; visible: count>0
-            Layout.fillWidth:true; Layout.preferredHeight: Math.min(150,count*42)
+            Layout.fillWidth:true; Layout.preferredHeight: Math.min(170,count*78)
             model:editor.files
             ScrollBar.vertical: ChatScrollBar {}
             delegate: RowLayout {
                 required property var modelData
                 required property int index
-                width:attachments.width-20; height:42
-                Glyph { name:modelData.image ? "image":"folder"; color:editor.dialogTheme.accent; size:18 }
+                width:attachments.width-20; height:modelData.image?78:42
+                Image {
+                    visible:!!modelData.image
+                    Layout.preferredWidth:92; Layout.preferredHeight:70
+                    source:visible ? modelData.source || Admin.noticeUrl(modelData.asset) : ""
+                    asynchronous:true; sourceSize:Qt.size(200,150); fillMode:Image.PreserveAspectFit
+                }
+                Glyph { visible:!modelData.image; name:"clip"; color:editor.dialogTheme.accent; size:18 }
                 Label { Layout.fillWidth:true; text:modelData.name; textFormat:Text.PlainText; elide:Text.ElideMiddle }
                 ActionButton {
                     glyph:"close"; kind:"quiet"; hint:qsTr("Remove attachment")

@@ -322,91 +322,30 @@ ColumnLayout {
                         Product { premium:false }
                     }
                     Note { text:qsTr("Members must approve an increase before their next Premium renewal.") }
-                    RowLayout {
-                        Layout.fillWidth:true; spacing:10
-                        Heading { text:qsTr("Gift catalog") }
-                        ActionButton { text:qsTr("Manage gifts"); kind:"quiet"; onClicked:page.tab=1 }
-                        ActionButton { text:qsTr("Add gift"); glyph:"plus"; kind:"primary"; onClicked:{page.tab=1;issue.open()} }
-                    }
-                    Rectangle {
-                        visible:!(page.planState.items||[]).length
-                        Layout.fillWidth:true; implicitHeight:140; radius:16; color:page.theme.surface
-                        border.color:page.theme.border
-                        RowLayout {
-                            anchors.fill:parent; anchors.margins:22; spacing:20
-                            Rectangle {
-                                implicitWidth:84; implicitHeight:84; radius:42
-                                color:page.theme.accentSoft
-                                Glyph { anchors.centerIn:parent; size:42; color:page.theme.accent; name:"gift" }
-                            }
-                            ColumnLayout {
-                                spacing:7
-                                Heading { text:qsTr("Create your first gift") }
-                                Note { text:qsTr("Choose an image, GIF or video, then set a price and the number of copies to sell.") }
-                            }
-                        }
-                    }
-                    GridLayout {
-                        Layout.fillWidth:true; columnSpacing:12; rowSpacing:12
-                        columns:Math.max(1,Math.floor(width/176))
-                        Repeater {
-                            model:(page.planState.items||[]).slice(0,Math.max(1,Math.floor(settings.availableWidth/180)))
-                            ItemDelegate {
-                                id:featured
-                                required property var modelData
-                                Layout.preferredWidth:1; Layout.fillWidth:true; Layout.maximumWidth:260
-                                implicitHeight:186; padding:13
-                                background:Rectangle {
-                                    radius:15; color:featured.hovered ? page.theme.surfaceAlt : page.theme.surface
-                                    border.color:featured.hovered ? page.theme.accent : page.theme.border
-                                }
-                                contentItem:ColumnLayout {
-                                    Item {
-                                        Layout.fillWidth:true; Layout.fillHeight:true
-                                        Image {
-                                            anchors.fill:parent; fillMode:Image.PreserveAspectFit; asynchronous:true
-                                            sourceSize:Qt.size(184,120)
-                                            source:featured.modelData.media==="video" ? "" : featured.modelData.source || ""
-                                        }
-                                        Glyph { anchors.centerIn:parent; visible:featured.modelData.media==="video"; name:"play"; color:page.theme.accent; size:34 }
-                                    }
-                                    Label { Layout.fillWidth:true; elide:Text.ElideRight; textFormat:Text.PlainText; font.bold:true; text:featured.modelData.title }
-                                    RowLayout {
-                                        Coin { size:17 }
-                                        Label { text:featured.modelData.price; font.bold:true }
-                                        Note { text:qsTr("%1 listed").arg(featured.modelData.listed); horizontalAlignment:Text.AlignRight }
-                                    }
-                                }
-                                onClicked:{
-                                    page.tab=1; page.editGift(modelData)
-                                }
-                            }
-                        }
-                    }
                 }
             }
             ColumnLayout {
                 spacing:12
                 RowLayout {
                     Heading { text:qsTr("Server inventory") }
-                    ActionButton { objectName:"addGift"; text:qsTr("Add gift"); kind:"primary"; onClicked:issue.open() }
+                    ActionButton { objectName:"addGift"; glyph:"plus"; text:qsTr("Add gift"); kind:"primary"; onClicked:issue.open() }
                 }
                 GridView {
                     id:grid; objectName:"giftTiles"
                     MiddleScroll { view:grid }
                     Layout.fillWidth:true; Layout.fillHeight:true; clip:true
                     model:page.planState.items || []
-                    cellWidth:Math.floor((width-6)/Math.max(1,Math.floor((width-6)/190)))
-                    cellHeight:214; cacheBuffer:0
+                    cellWidth:Math.floor((width-6)/Math.max(1,Math.floor((width-6)/173)))
+                    cellHeight:Math.min(223,cellWidth+16); cacheBuffer:0
                     ScrollBar.vertical:ChatScrollBar {}
                     delegate:ItemDelegate {
                         id:tile
                         hoverEnabled:true
                         required property var modelData
-                        width:grid.cellWidth-9; height:grid.cellHeight-9; padding:12
+                        width:grid.cellWidth-9; height:grid.cellHeight-9; padding:10
                         background: Rectangle {
                             radius:12; color:tile.hovered ? page.theme.surfaceHover : page.theme.surfaceAlt
-                            border.color:tile.modelData.id===page.selected.id ? page.theme.accent : page.theme.border
+                            border.color:tile.hovered ? page.theme.accent : page.theme.border
                         }
                         contentItem:ColumnLayout {
                             spacing:5
@@ -426,10 +365,10 @@ ColumnLayout {
                                 Label { visible:tile.modelData.media==="video" && !tile.hovered; anchors.centerIn:parent; text:qsTr("Video · Hover to play") }
                             }
                             Label { text:tile.modelData.title; textFormat:Text.PlainText; Layout.fillWidth:true; elide:Text.ElideRight; font.bold:true }
-                            Label { text:qsTr("%1 of %2 in stock").arg(tile.modelData.owned).arg(tile.modelData.supply); color:page.theme.textMuted }
                             RowLayout {
                                 Coin { size:16 }
-                                Label { text:qsTr("%1 · %2 listed").arg(tile.modelData.price).arg(tile.modelData.listed) }
+                                Label { text:tile.modelData.price; font.bold:true; elide:Text.ElideRight; Layout.fillWidth:true }
+                                Label { text:qsTr("%1/%2").arg(tile.modelData.owned).arg(tile.modelData.supply); font.pixelSize:12; color:page.theme.textMuted }
                             }
                         }
                         ActionButton {

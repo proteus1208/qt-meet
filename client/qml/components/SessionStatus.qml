@@ -91,7 +91,7 @@ RowLayout {
             ToolTip.visible: hovered
             ToolTip.text: root.sessionCall.outputAsInput ? qsTr("Computer sound is already selected as your microphone.")
                 : root.sessionCall.excludesCallAudio ? qsTr("Share sound from all other apps, including notifications.")
-                : qsTr("Share the default output. Play the call on another device to avoid echo.")
+                : qsTr("Share the default speaker, including QtMeet. Mute the call speaker if you hear echo.")
         }
     }
     Badge {

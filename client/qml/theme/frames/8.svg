@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Lynx</title>
+<defs>
+<linearGradient id="metal" x1="0%" x2="85%" y1="0%" y2="100%">
+<stop stop-color="#ffd7d3"/><stop offset=".4" stop-color="#ff889f"/><stop offset=".65" stop-color="#7246a8"/><stop offset="1" stop-color="#ffd7d3"/>
+</linearGradient>
+<linearGradient id="gem" x1="0%" x2="70%" y1="0%" y2="100%">
+<stop stop-color="white"/><stop offset=".43" stop-color="#ff889f"/><stop offset="1" stop-color="#ffd7d3"/>
+</linearGradient>
+</defs>
+<path d="M48 74Q21 -4 76 40L88 49M208 74Q235 -4 180 40L168 49" fill="url(#gem)" stroke="url(#metal)" stroke-width="9"/><circle cx="128" cy="128" r="99" stroke="url(#metal)" stroke-width="7" fill="none" stroke-dasharray="none"/><path d="M12 141L55 150M12 165L56 161M244 141L201 150M244 165L200 161" stroke="#ffced9" stroke-width="6" stroke-linecap="round"/>
+</svg>

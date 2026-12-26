@@ -7,13 +7,17 @@ import "../theme"
 Popup {
     id: card
     objectName: "personProfile"
+    property double peer: Chat.activePeerId
+    property string displayName: Chat.activePeerName
+    property int status: Chat.activePeerPresence
+    signal messageRequested()
     signal editRequested()
     signal giftRequested()
     signal creditRequested()
     readonly property Theme theme: Theme {}
-    readonly property var contact: Chat.contacts[String(Chat.activePeerId)]
-    readonly property bool admin: Chat.activePeerId === Session.account.adminId
-    readonly property bool blocked: Chat.blocked.indexOf(String(Chat.activePeerId))>=0
+    readonly property var contact: Chat.contacts[String(card.peer)]
+    readonly property bool admin: card.peer === Session.account.adminId
+    readonly property bool blocked: Chat.blocked.indexOf(String(card.peer))>=0
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(390,parent.width-30)
@@ -29,18 +33,18 @@ Popup {
                 id: portrait
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: (frameTop - frameBottom) / 2
-                name: Chat.activePeerName; userId:Chat.activePeerId; seed: Chat.activePeerId; size: 82
+                name: card.displayName; userId:card.peer; seed: card.peer; size: 82
             }
             ActionButton { anchors.right: parent.right; glyph: "close"; kind: "quiet"; hint: qsTr("Close"); onClicked: card.close() }
         }
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
-            Label { text: Chat.activePeerName; font.pixelSize: 22; font.bold: true; Layout.maximumWidth: 270; elide: Text.ElideRight; textFormat: Text.PlainText }
-            AccountBadge { userId: Chat.activePeerId }
+            Label { text: card.displayName; font.pixelSize: 22; font.bold: true; Layout.maximumWidth: 270; elide: Text.ElideRight; textFormat: Text.PlainText }
+            AccountBadge { userId: card.peer }
         }
         Label {
             Layout.alignment: Qt.AlignHCenter
-            text: card.admin ? qsTr("Server administrator") : card.theme.presenceText(Chat.activePeerPresence,Chat.presenceTimes[String(Chat.activePeerId)]) + "  ·  #" + Chat.activePeerId
+            text: card.admin ? qsTr("Server administrator") : card.theme.presenceText(card.status,Chat.presenceTimes[String(card.peer)])
             color: card.theme.textMuted
         }
         RowLayout {
@@ -49,6 +53,7 @@ Popup {
                 model: card.admin ? 1 : 3
                 Button {
                     id: quick
+                    objectName:card.objectName+"-action-"+index
                     required property int index
                     Layout.fillWidth: true; Layout.preferredWidth: 90; implicitHeight: 70
                     text: [qsTr("Message"),qsTr("Call"),qsTr("Send gift")][index]
@@ -60,13 +65,14 @@ Popup {
                     }
                     onClicked: {
                         card.close()
-                        if (index===1) Call.callUser(Chat.activePeerId,Chat.activePeerName,false)
+                        if (index===0) card.messageRequested()
+                        if (index===1) Call.callUser(card.peer,card.displayName,false)
                         if (index===2) card.giftRequested()
                     }
                 }
             }
         }
-        Rectangle { Layout.fillWidth: true; height: 1; color: card.theme.border }
+        Rectangle { visible:!card.admin; Layout.fillWidth: true; implicitHeight: 1; color: card.theme.border }
         ActionButton {
             visible: !card.admin
             glyph: "coin"; alignLeft: true; kind: "quiet"; Layout.fillWidth: true
@@ -85,7 +91,7 @@ Popup {
             visible: !card.admin
             glyph: "block"; ink: card.theme.danger; alignLeft: true; kind: "quiet"; Layout.fillWidth: true
             text: card.blocked ? qsTr("Unblock user") : qsTr("Block user")
-            onClicked: { Chat.personal(card.blocked ? "UNBLOCK" : "BLOCK",Chat.activePeerId); card.close() }
+            onClicked: { Chat.personal(card.blocked ? "UNBLOCK" : "BLOCK",card.peer); card.close() }
         }
     }
 }

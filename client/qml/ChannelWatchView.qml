@@ -10,6 +10,7 @@ Page {
     required property var sessionCall
     required property var conversation
     objectName: "ChannelWatchView"
+    readonly property var channel:Call.channels.find(c=>c.id===sessionCall.channelId) || ({})
     title: sessionCall.channelName || qsTr("Live channel")
     readonly property var host: Window.window
     property bool showing: true
@@ -89,10 +90,20 @@ Page {
         }
         Label {
             visible: !!page.host?.full
-            x: status.x + 90; y: 20; width: Math.max(0,page.width-x-20)
+            x: status.x + 90; y: 20; width: Math.max(0,page.width-x-170)
             text: page.title; textFormat: Text.PlainText; elide: Text.ElideRight
             font.pixelSize: 17; font.weight: Font.DemiBold; color: "white"
             leftPadding: page.sessionCall.recording || page.sessionCall.savingRecording ? 128 : 0
+        }
+        Rectangle {
+            id:audience
+            anchors.right:parent.right; anchors.rightMargin:16; y:14
+            width:audienceLabel.width+52; height:36; radius:18; color:"#76000000"
+            Glyph { name:"people"; size:18; color:"white"; x:13; anchors.verticalCenter:parent.verticalCenter }
+            Label {
+                id:audienceLabel; x:38; anchors.verticalCenter:parent.verticalCenter
+                color:"white"; text:qsTr("%1 watching").arg(page.channel.viewers || 0)
+            }
         }
         CallMediaControls {
             id: controls

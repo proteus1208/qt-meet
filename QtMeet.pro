@@ -6,13 +6,15 @@ SUBDIRS = \
     media \
     rtc \
     server \
-    client
+    client \
+    streamer
 
 common.depends = proto
 media.depends  = common
 rtc.depends    = common
 server.depends = proto common media rtc
 client.depends = proto common media rtc
+streamer.depends = proto common media rtc
 
 OTHER_FILES += \
     config/common.pri \

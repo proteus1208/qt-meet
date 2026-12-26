@@ -140,10 +140,16 @@ void DesktopShell::setShowHotkey(const QString &sequence)
         Q_EMIT showHotkeyFailed(QStringLiteral("Could not register hotkey %1").arg(m_showHotkey));
 }
 
+static QString startupName()
+{
+    return QCoreApplication::applicationName()=="QtMeetStreamingServer" ? "QtMeetStreamingServer" : "QtMeetClient";
+}
+
 bool DesktopShell::installedClient() const
 {
 #ifdef Q_OS_WIN
-    return QFileInfo::exists(QCoreApplication::applicationDirPath() + "/qtmeet-client.installed");
+    const auto marker=startupName()=="QtMeetStreamingServer" ? "/qtmeet-streamingserver.installed" : "/qtmeet-client.installed";
+    return QFileInfo::exists(QCoreApplication::applicationDirPath() + marker);
 #else
     return false;
 #endif
@@ -153,7 +159,7 @@ bool DesktopShell::startAtLogin() const
 {
     if (!installedClient()) return false;
     QSettings run("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
-    return run.value("QtMeetClient").toString() == QLatin1Char('"') +
+    return run.value(startupName()).toString() == QLatin1Char('"') +
         QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + QLatin1Char('"');
 }
 
@@ -162,8 +168,8 @@ void DesktopShell::setStartAtLogin(bool value)
     if (!installedClient()) return;
     QSettings run("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
     if (value)
-        run.setValue("QtMeetClient", QLatin1Char('"') + QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + QLatin1Char('"'));
-    else if (startAtLogin()) run.remove("QtMeetClient");
+        run.setValue(startupName(), QLatin1Char('"') + QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + QLatin1Char('"'));
+    else if (startAtLogin()) run.remove(startupName());
     run.sync();
     Q_EMIT preferencesChanged();
 }

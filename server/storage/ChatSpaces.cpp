@@ -13,7 +13,7 @@
 #include <QRegularExpression>
 
 namespace qm {
-QString profilePicture(const std::string &data)
+QString profilePicture(const std::string &data,bool emoji)
 {
     QString picture = QStringLiteral("");
     if (!data.empty()) {
@@ -32,7 +32,7 @@ QString profilePicture(const std::string &data)
         p.setRenderHint(QPainter::Antialiasing);
         QPainterPath mask;
         mask.addEllipse(QRectF(0,0,80,80));
-        p.setClipPath(mask);
+        if (!emoji) p.setClipPath(mask);
         p.drawImage(0,0,image);
         p.end();
         QBuffer out;
@@ -41,6 +41,34 @@ QString profilePicture(const std::string &data)
         picture = "data:image/png;base64," + QString::fromLatin1(out.data().toBase64());
     }
     return picture;
+}
+// Registrations, room profiles and multi-groups all run on the storage
+// thread. Repeat the lookup at write time, even after a successful preview.
+QString identityError(QSqlDatabase db,const QString &handle,const QString &title,qint64 chat,qint64 multiGroup)
+{
+    // Stations paired before the station- prefix have bare UUIDs.
+    static const QRegularExpression legacyStation("^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$");
+    if (handle.startsWith("live-",Qt::CaseInsensitive) || handle.startsWith("station-",Qt::CaseInsensitive)
+        || legacyStation.match(handle).hasMatch()
+        || handle.contains('@')) return QObject::tr("This ID is reserved.");
+    QSqlQuery q(db);
+    if (!handle.isEmpty()) {
+        q.prepare("SELECT 1 FROM users WHERE lower(username)=lower(?) UNION ALL "
+                  "SELECT 1 FROM chat_spaces WHERE lower(handle)=lower(?) AND conversation_id<>? UNION ALL "
+                  "SELECT 1 FROM collections WHERE lower(handle)=lower(?) AND id<>? LIMIT 1");
+        for (const auto &v:QVariantList{handle,handle,chat,handle,multiGroup}) q.addBindValue(v);
+        if (!q.exec()) return QObject::tr("Cannot check this ID.");
+        if (q.next()) return QObject::tr("This ID is already taken.");
+        q.finish();
+    }
+    if (!title.isEmpty()) {
+        q.prepare("SELECT 1 FROM chat_spaces WHERE lower(title)=lower(?) AND conversation_id<>? UNION ALL "
+                  "SELECT 1 FROM collections WHERE lower(title)=lower(?) AND id<>? LIMIT 1");
+        for (const auto &v:QVariantList{title,chat,title,multiGroup}) q.addBindValue(v);
+        if (!q.exec()) return QObject::tr("Cannot check this name.");
+        if (q.next()) return QObject::tr("This name is already in use.");
+    }
+    return {};
 }
 namespace {
 using Request = proto::SpaceRequest;
@@ -92,7 +120,7 @@ bool directory(QSqlDatabase db, qint64 me, bool admin, proto::SpaceList &out)
                u.service,s.departing,
                (SELECT count(*) FROM messages x WHERE x.conversation_id=m.conversation_id
                 AND (x.recipient=0 OR x.recipient=m.user_id) AND x.from_user<>m.user_id AND x.deleted=0 AND x.id>coalesce((SELECT last_seen FROM chat_reads
-                   WHERE user_id=m.user_id AND conversation_id=m.conversation_id),0)),s.picture,s.handle,s.hidden,i.user_id
+                   WHERE user_id=m.user_id AND conversation_id=m.conversation_id),0)),s.picture,s.handle,s.hidden,i.user_id,s.parent_group
           FROM chat_spaces s JOIN conversations c ON c.id=s.conversation_id
           JOIN users u ON u.id=s.owner_id
           LEFT JOIN conversation_members m ON m.conversation_id=s.conversation_id AND m.user_id=?
@@ -124,6 +152,7 @@ bool directory(QSqlDatabase db, qint64 me, bool admin, proto::SpaceList &out)
         s->set_handle(q.value(16).toString().toStdString());
         s->set_private_space(q.value(17).toBool());
         s->set_invited(!q.value(18).isNull());
+        s->set_parent_group(q.value(19).toULongLong());
         if (s->news() && s->count()) s->set_count(s->count()-1);
         if (!s->news() && (admin || qint64(s->owner()) == me)
                 && (!roster(db,*s,false) || !roster(db,*s,true))) return false;
@@ -145,12 +174,13 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
     QString handle=QString::fromStdString(r.handle()).trimmed().toLower();
     if (handle.startsWith('@')) handle.remove(0,1);
     if (handle.isEmpty()) handle=QStringLiteral("");
-    if ((action==Request::CREATE || action==Request::PROFILE) && !handle.isEmpty()) {
+    if (action==Request::CREATE || action==Request::PROFILE || action==Request::CHECK_ID || action==Request::RENAME) {
         static const QRegularExpression valid("^[a-z][a-z0-9_]{2,31}$");
-        if (!valid.match(handle).hasMatch()) return QObject::tr("Use 3–32 letters, numbers or underscores, starting with a letter.");
-        if (!run(q,"SELECT 1 FROM chat_spaces WHERE handle=? AND conversation_id<>?",
-                 {handle,action==Request::CREATE ? 0LL : qint64(r.id())})) return failed;
-        if (q.next()) return QObject::tr("That ID is already in use. Choose another.");
+        if (!handle.isEmpty() && !valid.match(handle).hasMatch()) return QObject::tr("Use 3–32 letters, numbers or underscores, starting with a letter.");
+        const auto id=action==Request::CREATE ? 0LL : qint64(r.id());
+        const bool multi=action==Request::CHECK_ID && r.check_multi_group();
+        const auto error=identityError(db,handle,title,multi ? 0 : id,multi ? id : 0);
+        if (!error.isEmpty() || action==Request::CHECK_ID) return error;
     }
     if (action == Request::CREATE) {
         if (admin || me <= 0) return denied;
@@ -160,16 +190,32 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
             return r.channel() ? QObject::tr("Your role cannot create channels.")
                                : QObject::tr("Your role cannot create groups.");
         q.finish();
+        const auto parent=qint64(r.parent_group());
+        if (parent && (!run(q,"SELECT 1 FROM collections WHERE id=? AND owner_id=?",{parent,me}) || !q.next())) return denied;
+        if (r.invitees_size()>50 || (parent && r.invitees_size())) return denied;
         if (!run(q,"INSERT INTO conversations(kind,created_ms) VALUES(?,?) RETURNING id",
                  {int(r.channel() ? Kind::Channel : Kind::Group),now}) || !q.next()) return failed;
         const qint64 id = q.value(0).toLongLong();
         if (!run(q,"INSERT INTO chat_spaces(conversation_id,title,owner_id,handle,hidden) VALUES(?,?,?,?,?)",{id,title,me,handle,int(r.private_space())})
             || !run(q,"INSERT INTO conversation_members(conversation_id,user_id) VALUES(?,?)",{id,me})) return failed;
+        if (parent) {
+            if (!run(q,"UPDATE chat_spaces SET parent_group=?,hidden=1 WHERE conversation_id=?",{parent,id})
+                || !run(q,"INSERT INTO collection_chats VALUES(?,?)",{parent,id})
+                || !run(q,"INSERT INTO conversation_members(conversation_id,user_id) SELECT ?,uid FROM collection_members WHERE collection_id=? ON CONFLICT DO NOTHING",{id,parent})) return failed;
+        }
+        for (const auto &name:r.invitees()) {
+            Request invite;
+            invite.set_action(Request::INVITE);
+            invite.set_id(id);
+            invite.set_invite_username(name);
+            const auto problem=update(db,me,invite,false,out);
+            if (!problem.isEmpty()) return problem;
+        }
         out.set_created(id);
         return {};
     }
     const qint64 id = r.id();
-    if (!run(q,"SELECT s.owner_id,c.kind,s.archived,s.departing,u.service,s.hidden FROM chat_spaces s JOIN conversations c ON c.id=s.conversation_id "
+    if (!run(q,"SELECT s.owner_id,c.kind,s.archived,s.departing,u.service,s.hidden,s.parent_group FROM chat_spaces s JOIN conversations c ON c.id=s.conversation_id "
                "JOIN users u ON u.id=s.owner_id "
                "WHERE s.conversation_id=?",{id}) || !q.next()) return stale;
     const qint64 owner = q.value(0).toLongLong();
@@ -177,6 +223,10 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
     const bool archived = q.value(2).toBool();
     const bool departing = q.value(3).toBool();
     const bool hidden=q.value(5).toBool();
+    const bool child=!q.value(6).isNull();
+    if (child && (action==Request::INVITE || action==Request::LEAVE || action==Request::REMOVE ||
+                  action==Request::STEP_DOWN || action==Request::TRANSFER || action==Request::APPLY))
+        return QObject::tr("Manage membership in the parent multi-group.");
     const bool newsPhoto = admin && action==Request::PHOTO && q.value(4).toString()=="news";
     if (q.value(4).toString()=="news" && !newsPhoto) return denied;
     if (admin && action == Request::DELETE_SPACE) {
@@ -200,7 +250,7 @@ QString update(QSqlDatabase db, qint64 me, const Request &r, bool admin, proto::
                             && action != Request::LEAVE && action!=Request::ACCEPT_INVITE && action!=Request::DECLINE_INVITE)) return denied;
     if (action==Request::PROFILE) {
         if (!run(q,"UPDATE chat_spaces SET title=?,handle=?,hidden=? WHERE conversation_id=?",
-                 {title,handle,int(r.private_space()),id})) return failed;
+                 {title,handle,int(child || r.private_space()),id})) return failed;
         if (r.private_space() && !hidden && !run(q,"DELETE FROM chat_applications WHERE conversation_id=?",{id})) return failed;
         return {};
     }
@@ -292,6 +342,12 @@ proto::SpaceList manageChatSpaces(QSqlDatabase db, UserId user, const Request &r
         return out;
     };
     if (admin == bool(user)) return fail(QObject::tr("Invalid account."));
+    if (req.action()==Request::CHECK_ID) {
+        if (req.ByteSizeLong()>512) return fail(QObject::tr("Name or ID too long."));
+        const auto error=update(db,qint64(user),req,admin,out);
+        if (!error.isEmpty()) return fail(error);
+        return out;
+    }
     if (req.action() != Request::LIST) {
         if (!db.transaction()) return fail(QObject::tr("Could not start transaction."));
         const auto error = update(db,qint64(user),req,admin,out);

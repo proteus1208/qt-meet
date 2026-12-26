@@ -6,13 +6,19 @@ import "components"
 
 SectionPage {
     id: page
+    signal chatsRequested()
+    signal filesRequested()
     title: qsTr("Transfers")
-    subtitle: qsTr("Uploads and downloads from this session")
+    subtitle: qsTr("Track or cancel file transfers during this session")
     symbol: "transfer"
     emptyTitle: qsTr("No transfers yet")
-    emptyBody: qsTr("Attach a file in chat or download one from Files to track its progress here.")
+    emptyBody: qsTr("Use the paperclip in a chat to send a file, or choose Download in Files. Return here to check progress, see where a file was saved, or cancel a transfer.")
     model: Chat.transfers
-    actions: ActionButton { text: qsTr("Clear finished"); enabled: page.count > 0; onClicked: Chat.clearFinished() }
+    emptyActions: [
+        ActionButton { glyph:"chat"; text:qsTr("Open chats"); onClicked:page.chatsRequested() },
+        ActionButton { glyph:"folder"; kind:"primary"; text:qsTr("Browse files"); onClicked:page.filesRequested() }
+    ]
+    actions: ActionButton { hint:qsTr("Remove finished entries from this list. Saved files are kept."); text: qsTr("Clear finished"); enabled: page.count > 0; onClicked: Chat.clearFinished() }
     delegate: Rectangle {
         id: row
         required property var model
@@ -31,7 +37,7 @@ SectionPage {
                 Label {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: row.model.name
+                    text: (row.model.isUpload ? qsTr("Upload · "):qsTr("Download · "))+row.model.name
                     elide: Text.ElideMiddle
                     font.weight: Font.DemiBold
                 }

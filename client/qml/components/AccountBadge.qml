@@ -10,7 +10,16 @@ RowLayout {
     required property var userId
     readonly property var entry: Session.account.badges?.[String(userId)]
     readonly property Theme theme: Theme {}
-    visible: !!entry
+    property bool news: false
+    visible: !!entry || news
+    Label {
+        visible:badge.news || !!badge.entry?.authority
+        text:badge.news ? qsTr("Official") : (badge.entry?.authority || "")
+        font.pixelSize:11; font.weight:Font.DemiBold
+        color:badge.theme.dark ? "#84dcff" : "#075f8b"
+        leftPadding:7; rightPadding:7; topPadding:2; bottomPadding:2
+        background:Rectangle { radius:6; color:badge.theme.dark?"#193f59":"#d6f0ff" }
+    }
     spacing: 4
     RoleTag { objectName: "roleTag-"+badge.userId; value: badge.entry?.role || "" }
     Image {

@@ -1,9 +1,22 @@
 <RCC>
     <qresource prefix="/">
         <file>qml/theme/AppIcon.svg</file>
-        <file alias="qml/theme/PremiumFrame.png">../client/qml/theme/PremiumFrame.png</file>
+        <file alias="qml/theme/Laurel.png">../client/qml/theme/Laurel.png</file>
+        <file alias="qml/theme/frames/1.svg">../client/qml/theme/frames/1.svg</file>
+        <file alias="qml/theme/frames/2.svg">../client/qml/theme/frames/2.svg</file>
+        <file alias="qml/theme/frames/3.svg">../client/qml/theme/frames/3.svg</file>
+        <file alias="qml/theme/frames/4.svg">../client/qml/theme/frames/4.svg</file>
+        <file alias="qml/theme/frames/5.svg">../client/qml/theme/frames/5.svg</file>
+        <file alias="qml/theme/frames/6.svg">../client/qml/theme/frames/6.svg</file>
+        <file alias="qml/theme/frames/7.svg">../client/qml/theme/frames/7.svg</file>
+        <file alias="qml/theme/frames/8.svg">../client/qml/theme/frames/8.svg</file>
+        <file alias="qml/theme/frames/9.svg">../client/qml/theme/frames/9.svg</file>
+        <file alias="qml/theme/frames/10.svg">../client/qml/theme/frames/10.svg</file>
+        <file alias="qml/theme/frames/11.svg">../client/qml/theme/frames/11.svg</file>
         <file>reactions.txt</file>
         <file>qml/AdminMain.qml</file>
+        <file>qml/ImageGallery.qml</file>
+        <file alias="qml/ImageView.qml">../client/qml/ImageView.qml</file>
         <file>qml/ActivityDialog.qml</file>
         <file>qml/Automations.qml</file>
         <file>qml/AuditPage.qml</file>
@@ -16,10 +29,16 @@
         <file>qml/StoragePage.qml</file>
         <file>qml/BulkUsers.qml</file>
         <file>qml/UserDirectory.qml</file>
+        <file>qml/UserAvatar.qml</file>
         <file>qml/ManageWallet.qml</file>
         <file>qml/AccountAccess.qml</file>
         <file alias="qml/components/DesktopHeader.qml">../client/qml/components/DesktopHeader.qml</file>
         <file>qml/AdminChat.qml</file>
+        <file alias="qml/PlayerPage.qml">../client/qml/PlayerPage.qml</file>
+        <file alias="qml/components/MessageAttachment.qml">../client/qml/components/MessageAttachment.qml</file>
+        <file alias="qml/components/ChatVideo.qml">../client/qml/components/ChatVideo.qml</file>
+        <file alias="qml/components/ChatPhoto.qml">../client/qml/components/ChatPhoto.qml</file>
+        <file alias="qml/components/VoicePlayer.qml">../client/qml/components/VoicePlayer.qml</file>
         <file alias="qml/components/Emoji.js">../client/qml/components/Emoji.js</file>
         <file alias="qml/components/EmojiData.js">../client/qml/components/EmojiData.js</file>
         <file alias="emoji/LICENSE.txt">../client/emoji/LICENSE.txt</file>
@@ -29,6 +48,7 @@
 
         <file>qml/PermissionsDialog.qml</file>
         <file>qml/ChannelEditor.qml</file>
+        <file>qml/StreamingServers.qml</file>
         <file alias="qml/components/VideoSurface.qml">../client/qml/components/VideoSurface.qml</file>
         <file>qml/NetworkChart.qml</file>
         <file>qml/DatabaseDialog.qml</file>
@@ -44,10 +64,14 @@
         <file alias="qml/components/AppMenu.qml">../client/qml/components/AppMenu.qml</file>
         <file alias="qml/components/AppMenuItem.qml">../client/qml/components/AppMenuItem.qml</file>
         <file alias="qml/components/SpacePanel.qml">../client/qml/components/SpacePanel.qml</file>
+        <file alias="qml/components/UserSelector.qml">../client/qml/components/UserSelector.qml</file>
+        <file alias="qml/components/SpaceIdentity.qml">../client/qml/components/SpaceIdentity.qml</file>
         <file alias="qml/components/ActionButton.qml">../client/qml/components/ActionButton.qml</file>
         <file alias="qml/components/AppCheckBox.qml">../client/qml/components/AppCheckBox.qml</file>
         <file alias="qml/components/ChannelStill.qml">../client/qml/components/ChannelStill.qml</file>
         <file alias="qml/components/ChatScrollBar.qml">../client/qml/components/ChatScrollBar.qml</file>
+        <file alias="qml/components/MessageBubble.qml">../client/qml/components/MessageBubble.qml</file>
+        <file alias="qml/components/MessageText.qml">../client/qml/components/MessageText.qml</file>
         <file alias="qml/components/MessageTail.qml">../client/qml/components/MessageTail.qml</file>
         <file alias="qml/components/Avatar.qml">../client/qml/components/Avatar.qml</file>
         <file alias="qml/components/Glyph.qml">../client/qml/components/Glyph.qml</file>

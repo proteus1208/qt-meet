@@ -38,45 +38,10 @@ ColumnLayout {
         const pattern=new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"gi")
         let result="",start=0,hit
         while ((hit=pattern.exec(raw))!==null) {
-            result+=escape(raw.slice(start,hit.index)) + '<span style="background-color:#ffdf72;color:#20182d">' + escape(hit[0]) + "</span>"
+            result+=escape(raw.slice(start,hit.index)) + '<span style="background-color:'+(root.theme.dark ? '#477da7;color:#ffffff' : '#b2daed;color:#133551')+'">' + escape(hit[0]) + "</span>"
             start=pattern.lastIndex
         }
         return start ? result+escape(raw.slice(start)) : ""
-    }
-    component SelectionTint: Rectangle {
-        required property bool chosen
-        anchors.fill: parent; z: 2
-        color: "#4499df"; opacity: chosen ? 0.42 : 0
-        Behavior on opacity { NumberAnimation { duration: 140 } }
-    }
-    component MediaCorners: Item {
-        anchors.fill: parent
-        required property color fill
-        z: 3
-        id: corners
-        Repeater {
-            model: 4
-            Canvas {
-                required property int index
-                width: 14; height: width
-                x: index===0 || index===3 ? 0 : corners.width-width
-                y: index<2 ? 0 : corners.height-height
-                rotation: index*90
-                property color ink: corners.fill
-                onInkChanged: requestPaint()
-                onPaint: {
-                    const c=getContext("2d")
-                    c.clearRect(0,0,width,height)
-                    c.fillStyle=ink
-                    c.beginPath()
-                    c.moveTo(0,0)
-                    c.lineTo(width,0)
-                    c.arc(width,height,width,-Math.PI/2,-Math.PI,true)
-                    c.closePath()
-                    c.fill()
-                }
-            }
-        }
     }
     property var playingId: 0
     property var drafts: ({})
@@ -136,6 +101,8 @@ ColumnLayout {
             }
         }
     }
+    ChatCalendar { id:datesPopup; conversation:root.conversation }
+    ReplyThread { id:replyThread; conversation:root.conversation }
     component MessageAction: AppMenuItem {
         width: parent ? parent.width : 0
         implicitHeight: 34
@@ -156,6 +123,10 @@ ColumnLayout {
                 root.replyText = root.target.body
                 root.focusInput()
             }
+        }
+        MessageAction {
+            objectName:"openThread"; glyph:"chat"; text:qsTr("View thread")
+            onTriggered:replyThread.showThread(root.target.id)
         }
         MessageAction {
             objectName:"editMessage"; glyph:"edit"; text:qsTr("Edit")
@@ -212,7 +183,7 @@ ColumnLayout {
     property string previous: ""
     property url draftImage
     readonly property bool hasImage: draftImage.toString().length > 0
-    readonly property bool focusedChat: visible && !!Window.window && Window.window.active
+    readonly property bool focusedChat: !Session.locked && visible && !!Window.window && Window.window.active
                                     && Window.window.visible && Window.window.visibility !== Window.Minimized
     readonly property bool reading: focusedChat && !root.conversation.searchAnchor
     onFocusedChatChanged: Session.setChatFocused(root,focusedChat)
@@ -295,6 +266,8 @@ ColumnLayout {
         if (actions) actions.close()
     }
     onDestinationChanged: {
+        if (datesPopup) datesPopup.close()
+        if (replyThread) replyThread.close()
         if (members) members.close()
         playingId = 0
         replyId = 0
@@ -344,7 +317,7 @@ ColumnLayout {
         function onModelReset() { list.pagingReady=false; prefetch.stop(); glide.stop(); root.chosen = ({}); root.flashed=0; root.highlight="" }
         function onRowsAboutToBeInserted(parent, first, last) {
             list.animateNew = first === list.count && first === last
-            follow = list.count === 0 || (!scroller.pressed && !glide.running && list.remaining < 18) || (glide.running && glide.to >= list.originY+list.contentHeight+list.bottomMargin-list.height-2)
+            follow = list.count === 0 || (!scroller.dragging && !glide.running && list.remaining < 18) || (glide.running && glide.to >= list.originY+list.contentHeight+list.bottomMargin-list.height-2)
         }
         function onRowsInserted(parent, first, last) {
             // Leave the viewport anchored when earlier history is prepended.
@@ -508,7 +481,7 @@ ColumnLayout {
                 glide.start()
             }
             function followNew() {
-                if (moving || sweep.active || scroller.pressed || middleScroll.scrolling) return
+                if (moving || sweep.active || scroller.dragging || middleScroll.scrolling) return
                 forceLayout()
                 scrollTo(originY + contentHeight + bottomMargin - height)
             }
@@ -530,7 +503,7 @@ ColumnLayout {
                 }
             }
             readonly property real remaining: contentHeight + bottomMargin - (contentY - originY) - height
-            onHeightChanged: if (remaining < 18 && !scroller.pressed && !glide.running && !moving && !root.flashed && !root.conversation.searchAnchor) Qt.callLater(positionViewAtEnd)
+            onHeightChanged: if (remaining < 18 && !scroller.dragging && !glide.running && !moving && !root.flashed && !root.conversation.searchAnchor) Qt.callLater(positionViewAtEnd)
             clip: true
             spacing: 2
             // A newly sized section can change contentHeight during a layout
@@ -543,7 +516,7 @@ ColumnLayout {
             model: root.conversation.messages
             section.property: "dayKey"
             section.criteria: ViewSection.FullString
-            section.labelPositioning: ViewSection.InlineLabels | ViewSection.CurrentLabelAtStart
+            section.labelPositioning: list.topMargin>0 ? ViewSection.InlineLabels : (ViewSection.InlineLabels | ViewSection.CurrentLabelAtStart)
             section.delegate: Item {
                 required property string section
                 objectName: "date-" + section
@@ -555,6 +528,8 @@ ColumnLayout {
                     radius: 13
                     height: 25
                     width: day.implicitWidth+28
+                    HoverHandler { cursorShape:Qt.PointingHandCursor }
+                    TapHandler { onTapped:datesPopup.showDate(parent.parent.section) }
                     color: root.theme.dark ? "#1e2c3a" : "#ae647e90"
                     Label {
                         id: day
@@ -573,7 +548,38 @@ ColumnLayout {
             ScrollBar.vertical: ChatScrollBar {
                 id: scroller
                 objectName: "chatScroll"
-                onPressedChanged: if (pressed) { glide.stop(); list.cancelFlick() }
+                // Track pointer deltas. Prepending a page changes both originY and
+                // the thumb's size, invalidating an absolute pointer-to-thumb offset.
+                readonly property bool dragging:drag.pressed
+                pressed:drag.pressed
+                active:dragging || list.moving || hovered
+                MouseArea {
+                    id:drag
+                    anchors.fill:parent
+                    preventStealing:true
+                    cursorShape:Qt.PointingHandCursor
+                    property real lastY
+                    function move(delta) {
+                        const first=list.originY-list.topMargin
+                        const extent=Math.max(0,list.contentHeight+list.bottomMargin+list.topMargin-list.height)
+                        const travel=Math.max(1,height*(1-scroller.visualSize))
+                        list.contentY=Math.max(first,Math.min(first+extent,list.contentY+delta*extent/travel))
+                    }
+                    onPressed:mouse=>{
+                        glide.stop()
+                        list.cancelFlick()
+                        lastY=mouse.y
+                        const top=scroller.visualPosition*height
+                        const size=scroller.visualSize*height
+                        if(lastY<top || lastY>top+size) move(lastY-top-size/2)
+                    }
+                    onPositionChanged:mouse=>{
+                        if (!pressed) return
+                        move(mouse.y-lastY)
+                        lastY=mouse.y
+                    }
+                    onReleased:list.schedulePage()
+                }
             }
             Keys.onPressed: event => {
                 if (event.key===Qt.Key_PageUp || event.key===Qt.Key_PageDown) {
@@ -617,8 +623,8 @@ ColumnLayout {
                 Rectangle {
                     anchors.fill: parent
                     anchors.topMargin:-2; anchors.bottomMargin:-2
-                    color: root.theme.primary
-                    opacity: row.flashing && !root.selectedCount ? 0.25 : 0
+                    color:root.theme.dark ? "#4597cf" : "#58b2df"
+                    opacity:row.flashing && !root.selectedCount ? 0.18 : 0
                     Behavior on opacity { NumberAnimation { duration: row.flashing ? 110 : 280 } }
                 }
                 Rectangle {
@@ -692,7 +698,7 @@ ColumnLayout {
                         }
                     }
                 }
-                Rectangle {
+                MessageBubble {
                     id: bubble
                     objectName: "bubble-" + row.index
                     y: row.before
@@ -705,15 +711,8 @@ ColumnLayout {
                                         author.visible ? author.implicitWidth+26 : 0, row.model.replyId ? 172 : 0,
                                         row.model.pinned ? 122 : 0, stamp.implicitWidth+24)))
                     height: row.media ? body.implicitHeight : Math.max(34,body.implicitHeight+12)
-                    color: row.selected ? (root.theme.dark ? (row.mine ? "#3074a8" : "#244b6b") : "#b6dff9")
-                                        : message.singleEmoji ? "transparent" : row.mine ? root.theme.bubbleOut : root.theme.bubbleIn
-                    Behavior on color { ColorAnimation { duration: 140 } }
-                    radius: root.theme.bubbleRadius
-                    topRightRadius: row.mine && !row.first && !row.media ? 5 : radius
-                    topLeftRadius: !row.mine && !row.first && !row.media ? 5 : radius
-                    bottomRightRadius: row.mine && !row.media ? (row.last ? 0 : 5) : radius
-                    bottomLeftRadius: !row.mine && !row.media ? (row.last ? 0 : 5) : radius
-                    MessageTail { visible: row.last && !row.media && !message.singleEmoji; outgoing: row.mine; fill: bubble.color }
+                    theme:root.theme; selected:row.selected; outgoing:row.mine
+                    first:row.first; last:row.last; visual:row.media; singleEmoji:message.singleEmoji
                     TextMetrics {
                         id: lastLine
                         font: message.font
@@ -753,6 +752,8 @@ ColumnLayout {
                         }
                         Rectangle {
                             visible: !!row.model.replyId
+                            HoverHandler { cursorShape:Qt.PointingHandCursor }
+                            TapHandler { enabled:!root.selectedCount; onTapped:replyThread.showThread(row.model.replyId) }
                             width: parent.width
                             height: 30
                             radius: 6
@@ -768,8 +769,48 @@ ColumnLayout {
                                 font.pixelSize: 13
                             }
                         }
+                        Column {
+                            id:huddle
+                            objectName: visible ? "huddle-"+row.model.messageId : ""
+                            visible:row.model.transferKind==="huddle" && !row.model.deleted
+                            width:parent.width; spacing:7
+                            readonly property var live:Chat.huddles[String(row.model.messageId)] || null
+                            property int level:0
+                            onLiveChanged: {
+                                level=live?.level || 0
+                                if (level) quiet.restart()
+                            }
+                            Timer { id:quiet; interval:550; onTriggered:huddle.level=0 }
+                            Row {
+                                spacing:7; height:24
+                                Row {
+                                    spacing:3; height:22
+                                    Repeater {
+                                        model:3
+                                        Rectangle {
+                                            required property int index
+                                            width:4; radius:2
+                                            anchors.verticalCenter:parent.verticalCenter
+                                            height:4+(huddle.level ? (index===1?1.3:0.8)*huddle.level : 0)
+                                            color:huddle.live ? "#30d5a5" : root.theme.textMuted
+                                            Behavior on height { NumberAnimation {duration:110} }
+                                        }
+                                    }
+                                }
+                                Label {
+                                    anchors.verticalCenter:parent.verticalCenter
+                                    text:huddle.live ? qsTr("Huddle · %1 here").arg(huddle.live.count) : qsTr("Huddle ended")
+                                    font.weight:Font.DemiBold
+                                }
+                            }
+                            ActionButton {
+                                width:parent.width; visible:!!huddle.live; enabled:!!huddle.live && !Call.joining
+                                kind:"selected"; text:qsTr("Join huddle"); glyph:"mic"
+                                onClicked:if(huddle.live) Call.joinMeeting(huddle.live.code,true,false)
+                            }
+                        }
                         Row {
-                            visible:!!row.model.transferKind && !row.model.deleted
+                            visible:!!row.model.transferKind && row.model.transferKind!=="huddle" && !row.model.deleted
                             spacing:7
                             Coin { visible:row.model.transferKind==="credit"; size:20 }
                             Glyph { visible:row.model.transferKind==="gift"; name:"gift"; size:20; color:root.theme.accent }
@@ -779,113 +820,39 @@ ColumnLayout {
                                 color:root.theme.accent; font.weight:Font.DemiBold
                             }
                         }
-                        TextEdit {
-                            font.family: Qt.platform.os === "windows" ? "Segoe UI" : Qt.application.font.family
-                            id: message
-                            Keys.onPressed: event => Emoji.copySelection(event,message,Shell,inlineBody)
-                            visible: !row.attachment
-                            width: singleEmoji ? 72 : parent.width
-                            height:singleEmoji ? 74 : implicitHeight
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            readonly property string raw: row.model.deleted ? qsTr("Message deleted") : row.model.text
-                            readonly property string markedBody: !singleEmoji && row.flashing ? root.marked(raw,root.highlight) : ""
-                            readonly property var inlineBody: singleEmoji || markedBody || !visible ? null : Emoji.inlineMessage(raw,Session.account.emoji,20,Screen.devicePixelRatio)
-                            readonly property string formatted: markedBody || inlineBody?.html || ""
-                            // Pooled delegates can switch from emoji markup to plain
-                            // text while pending rows are confirmed. Never reinterpret
-                            // a previous rich document as the next message's text.
-                            objectName: "messageBody-"+row.index
-                            text: singleEmoji || !raw ? "" : '<span style="white-space:pre-wrap">'+(formatted || Emoji.escapeText(raw))+'</span>'
-                            font.italic: row.model.deleted
-                            textFormat: TextEdit.RichText
-                            selectByMouse: true
-                            readOnly: true
-                            wrapMode: TextEdit.Wrap
-                            color: singleEmoji ? "transparent" : root.theme.text
-                            Image {
-                                anchors.centerIn: parent
-                                objectName: message.singleEmoji ? "messageEmoji-"+row.index : ""
-                                width: 68; height: 68; smooth:true; mipmap:true
-                                source: message.emojiImage
-                            }
-                            readonly property string emojiImage:!row.attachment && !row.model.deleted && raw.length<=128 ? Emoji.source(raw.trim(),Session.account.emoji) : ""
-                            readonly property bool singleEmoji:!!emojiImage
-                            font.pixelSize: singleEmoji ? 64 : 14
-                            readonly property real lastRight: {
-                                if (lineCount<1 || width<=0) return 0
-                                return lineCount===1 ? implicitWidth : positionToRectangle(length).x
+                        MessageText {
+                            id:message
+                            objectName:"messageBody-"+row.index
+                            emojiObjectName:"messageEmoji-"+row.index
+                            theme:root.theme
+                            catalog:Session.account.emoji
+                            deleted:!!row.model.deleted
+                            visible:!row.attachment && !huddle.visible
+                            raw:deleted ? qsTr("Message deleted") : row.model.text
+                            markedBody:!singleEmoji && row.flashing ? root.marked(raw,root.highlight) : ""
+                            allowLinks:!root.selectedCount
+                            onMention:handle=>{
+                                if (/^live-[a-z0-9_-]{1,40}$/i.test(handle)) Call.refreshChannels(handle)
+                                else Chat.resolveMention(handle)
                             }
                         }
-                        ChatPhoto {
-                            id: photo
-                            mediaChat: root.conversation
-                            SelectionTint { chosen: row.selected }
-                            Loader {
-                                anchors.fill: parent
-                                active: photo.visible && !photo.pooled
-                                sourceComponent: MediaCorners { fill: root.theme.chatBg }
-                            }
-                            fileName: row.model.fileName || ""
-                            visible: row.imageFile
-                            fileId: row.imageFile ? row.model.fileId : ""
-                            width: parent.width
-                            height: Math.min(300, Math.max(85, width * ratio))
-                        }
-                        Loader {
-                            width: parent.width
-                            height: active ? Math.max(120, width * 9 / 16) : 0
-                            active: row.videoFile && !photo.pooled
-                            visible: active
-                            sourceComponent: ChatVideo {
-                                mediaChat: root.conversation
-                                fileName:row.model.fileName
-                                MediaCorners { fill: root.theme.chatBg }
-                                SelectionTint { chosen: row.selected }
-                                fileId: row.model.fileId
-                                selected: !!row.model.messageId && root.playingId === row.model.messageId
-                                inView: root.visible && !!root.Window.window && root.Window.window.visible && root.Window.window.visibility !== Window.Minimized && row.y + row.height > list.contentY && row.y < list.contentY + list.height
-                                onStartPlayback: root.playingId = row.model.messageId
-                                onStopPlayback: root.playingId = 0
-                            }
-                        }
-                        Loader {
-                            width: parent.width
-                            height: active ? 48 : 0
-                            active: row.voiceFile && !photo.pooled
-                            visible: active
-                            sourceComponent: VoicePlayer {
-                                mediaChat: root.conversation
-                                note:row.model.fileName.startsWith("Voice-") && row.model.fileName.endsWith(".ogg") && row.model.fileSize<=4194304
-                                fileId: row.model.fileId
-                                selected: !!row.model.messageId && root.playingId === row.model.messageId
-                                onStart: root.playingId = row.model.messageId
-                                onStop: root.playingId = 0
-                            }
-                        }
-                        RowLayout {
-                            visible: row.attachment && !row.media
-                            width: parent.width
-                            spacing: root.theme.gapSm
-                            Glyph { name: "file"; size: 23; visible: !row.imageFile && !row.videoFile && !row.voiceFile; color: root.theme.text }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Label {
-                                    Layout.fillWidth: true
-                                    readonly property string markedName: row.flashing ? root.marked(row.model.fileName || "",root.highlight) : ""
-                                    text: markedName || (row.voiceFile && row.model.fileName.startsWith("Voice-") ? qsTr("Voice message") : row.model.fileName)
-                                    textFormat: markedName ? Text.RichText : Text.PlainText
-                                    elide: Text.ElideMiddle
-                                    font.weight: Font.DemiBold
-                                }
-                                Label { text: root.theme.formatBytes(row.model.fileSize); font.pixelSize: 12 }
-                            }
-                            ActionButton {
-                                glyph: "download"
-                                hint: qsTr("Save to Downloads")
-                                implicitHeight: 35
-                                onClicked: root.conversation.downloadAttachment(row.model.fileId, row.model.fileName)
-                            }
+                        MessageAttachment {
+                            id:photo
+                            visible:row.attachment
+                            width:parent.width
+                            mediaChat:root.conversation
+                            fileId:row.model.fileId||""
+                            fileName:row.model.fileName||""
+                            size:row.model.fileSize||0
+                            mime:row.model.mime||""
+                            chosen:row.selected
+                            markedName:row.flashing ? root.marked(fileName,root.highlight) : ""
+                            selected:!!row.model.messageId && root.playingId===row.model.messageId
+                            inView:root.visible && !!root.Window.window && root.Window.window.visible && root.Window.window.visibility!==Window.Minimized && row.y+row.height>list.contentY && row.y<list.contentY+list.height
+                            onPlay:root.playingId=row.model.messageId
+                            onStop:root.playingId=0
+                            onDownload:root.conversation.downloadAttachment(fileId,fileName)
+                            onOpen:video=>video ? Explorer.openMedia(root.conversation.attachmentUrl(fileId),fileName) : Explorer.viewImage(root.conversation.attachmentUrl(fileId),fileName)
                         }
                         Flow {
                             id: chips
@@ -1014,21 +981,6 @@ ColumnLayout {
                             wrapMode: Text.Wrap
                             color: "white"
                             horizontalAlignment: Text.AlignHCenter
-                        }
-                    }
-                    Row {
-                        visible: row.media; spacing:4; z:2
-                        anchors.top:parent.top; anchors.right:parent.right; anchors.margins:5
-                        ActionButton {
-                            visible:row.videoFile; implicitHeight:32; ink:"white"
-                            background: Rectangle { color:"#98081624"; radius:16 }
-                            glyph:"expand"; hint:qsTr("Open in video player")
-                            onClicked:Explorer.openMedia(root.conversation.attachmentUrl(row.model.fileId), row.model.fileName)
-                        }
-                        ActionButton {
-                            glyph:"download"; implicitHeight:32; ink:"white"; hint:qsTr("Save to Downloads")
-                            background: Rectangle { color:"#98081624"; radius:16 }
-                            onClicked:root.conversation.downloadAttachment(row.model.fileId,row.model.fileName)
                         }
                     }
                     TapHandler {
@@ -1212,8 +1164,9 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignVCenter
                 implicitHeight: Math.min(116, Math.ceil(composer.contentHeight) + 10)
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                TextArea {
+                DraftEditor {
                     id: composer
+                    suggestions:completions
                     ContextMenu.menu: EditMenu {
                         objectName:"composerContext"; editor:composer
                         pasteAction:()=>root.pasteClipboard()
@@ -1221,24 +1174,11 @@ ColumnLayout {
                     }
                     padding: 5
                     objectName: "composer"
-                    textFormat: TextEdit.PlainText
                     persistentSelection: emojis.visible
-                    color: root.theme.text
-                    placeholderTextColor: root.theme.textDim
-                    selectionColor: root.theme.primary
-                    selectedTextColor: "white"
                     enabled: root.conversation.canSend
                     placeholderText: qsTr("Write a message…")
-                    font.pixelSize: 15
-                    wrapMode: TextEdit.Wrap
-                    verticalAlignment: TextEdit.AlignVCenter
                     background: null
-                    onCursorPositionChanged: if (completions) completions.update()
-                    onActiveFocusChanged: if (completions) completions.update()
-                    onTextChanged: {
-                        if (activeFocus && root.visible) root.conversation.setTyping(text.trim().length > 0)
-                        if (completions) completions.update()
-                    }
+                    onTextChanged:if (activeFocus && root.visible) root.conversation.setTyping(text.trim().length > 0)
                     Keys.onPressed: event => {
                         if (Emoji.copySelection(event,composer,Shell) || completions.key(event)) return
                         if (event.key===Qt.Key_Escape && root.editingId) { event.accepted=true; root.cancelEdit(); return }

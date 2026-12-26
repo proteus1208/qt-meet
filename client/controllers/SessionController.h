@@ -23,6 +23,9 @@ class NetworkClient;
 class SessionController : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool locked READ locked NOTIFY lockChanged)
+    Q_PROPERTY(int idleMinutes READ idleMinutes WRITE setIdleMinutes NOTIFY idleChanged)
+    Q_PROPERTY(QString loginName READ loginName NOTIFY sessionChanged)
     Q_PROPERTY(QVariantMap account READ account NOTIFY accountChanged)
     Q_PROPERTY(bool accountBusy READ accountBusy NOTIFY accountChanged)
     Q_PROPERTY(bool loggedIn READ loggedIn NOTIFY sessionChanged)
@@ -47,9 +50,15 @@ public:
 
     Q_INVOKABLE void setChatFocused(QObject *source,bool active);
     bool    loggedIn() const;
+    QString loginName() const { return QString::fromStdString(m_me.username()); }
+    bool locked() const { return m_locked; }
+    int idleMinutes() const { return m_idleMinutes; }
+    void setIdleMinutes(int minutes);
+    Q_INVOKABLE void lock();
+    Q_INVOKABLE void unlock(const QString &password);
     QVariantMap account() const { return m_account; }
     bool accountBusy() const { return m_accountBusy; }
-    Q_INVOKABLE QString portrait(qint64 peer,qint64 version);
+    Q_INVOKABLE QVariantMap portrait(qint64 peer,qint64 version);
     Q_INVOKABLE void requestGifts(qint64 peer);
     Q_INVOKABLE void accountAction(const QVariantMap &request);
     Q_INVOKABLE QUrl noticeUrl(const QString &asset) const;
@@ -92,15 +101,18 @@ public:
     Q_INVOKABLE void signIn(const QString &username, const QString &password,
                             bool remember, bool automatic, bool useSaved);
     Q_INVOKABLE void login(const QString &username, const QString &password);
-    Q_INVOKABLE void registerUser(const QString &username, const QString &displayName, const QString &password);
+    Q_INVOKABLE void registerUser(const QString &username, const QString &displayName, const QString &password, const QString &birthday = {}, const QString &organization = {});
     Q_INVOKABLE void logout();
 
 Q_SIGNALS:
+    void lockChanged();
+    void idleChanged();
+    void unlockFailed(const QString &reason);
     void recentChat(const qm::proto::RecentChat &chat);
     void sessionChanged();
     void giftsReady(qint64 peer,const QVariantList &items,const QVariantList &receipts);
     void accountChanged();
-    void portraitReady(qint64 peer,qint64 version,const QString &image);
+    void portraitReady(qint64 peer,qint64 version,const QVariantMap &data);
     void accountResult(const QString &message,bool error);
     void busyChanged();
     void serverHostChanged();
@@ -112,6 +124,12 @@ Q_SIGNALS:
     void storageError(const QString &message);
 
 private:
+    bool eventFilter(QObject *object, QEvent *event) override;
+    void resetIdle();
+    QTimer m_idle;
+    bool m_locked=false, m_unlocking=false;
+    int m_idleMinutes=0;
+    QString m_lockKey;
     void clearSession();
     void failLogin(const QString &reason, bool transient = false);
     void dial();
@@ -125,13 +143,13 @@ private:
     bool m_usingSaved = false;
     bool m_autoStarted = false;
     bool m_reconnect = false;
-    QString m_registrationName;
+    QString m_registrationName, m_birthday, m_organization;
     RetryCountdown m_retry;
     std::function<void()> m_onConnected;
     quint64 m_attempt = 0;
     void onLoginReply(const proto::Envelope &reply);
 
-    QCache<QString,QString> m_portraits{128};
+    QCache<QString,QVariantMap> m_portraits{128};
     QSet<QString> m_loadingPortraits;
     QVariantMap m_account;
     bool m_accountBusy=false;

@@ -62,6 +62,18 @@ The Storage page groups attachment bytes by media type. Each distinct content ha
 
 ## Upgrade and administration
 
+Schema 21 adds the peer transfer fee. It applies to new transfers only.
+
+Schema 24 adds multi-group handles and a parent relationship for new groups and channels. A new parent owns its child conversations. Members join and leave them together. Legacy folder links keep their original permissions. If a legacy room handle collides with a login, migration keeps the login and clears only that room’s optional handle. Its owner can set a new one. Account names, group, channel and multi-group handles are checked together. Live channels use the reserved `live-` prefix and newly paired streaming servers use `station-`.
+
+Schema 23 adds the avatar frame selection and the last custom frame to the user profile. The server validates incoming PNG dimensions and stores the frame separately from the avatar photo. Clients cache the portrait by account and revision. Selecting another design keeps the custom frame for the account holder. Other users receive only the active selection when requesting a portrait. Premium expiry hides the frame without deleting its settings.
+
+Schema 22 converts existing wallet balances and ledger entries to integer hundredths in one migration. Plan and marketplace prices remain whole credits. Home shows current circulation and period totals. Transfers and secondary sales move coins between accounts, so only their fees count as spending. Primary gifts, Premium and paid quota resets also remove coins from circulation.
+
+The migration adds organization and admin fields, a reply index, and multi-group folders. Folder membership never grants access to individual chats. Private chats stay hidden from nonmembers. Update the client and server together before using fractional transfers or chat navigation.
+
+The server keeps call and meeting audio in the data directory under `audio-audit`. Keep this folder outside any shared library and limit filesystem access to server administrators. **Audit → Call & meeting audio** reads the local files. Choose a user ID and session ID to locate the speaker. Each inbound Opus stream has its own Ogg file. Files become playable on disconnect or rotation after 30 minutes of streaming. An hour-by-hour cleanup and a startup sweep remove recordings older than 30 days. This audio sits outside attachment quotas. A continuous 32 kb/s stream needs approximately 346 MB per day before container overhead. Allow space for simultaneous speakers. Ending a temporary meeting removes its chat independently.
+
 Schema 20 makes new meeting chats temporary. After a crash the server removes abandoned temporary rooms when it starts on the same TCP port. Previously stored meeting history keeps its old retention policy. Meeting chats stay out of the client's regular chat history and searches. Each meeting panel uses a temporary cache for image thumbnails, video posters and voice notes. Closing the meeting window removes this cache, clears its transfer list entries and cancels any incomplete transfers for that meeting.
 
 The **Notice board** page lets administrators publish and revise notices. The previous header announcement becomes a notice on upgrade. Back up the database with the notice assets in `blobs/notices`. Deleting a notice removes its attachments. Client access requires a signed-in session.
@@ -81,3 +93,14 @@ The server removes excess message pins for the account in each conversation, pre
 ## Presence
 
 The server records the last time a user entered or left an active chat window. A focused Chats or People page, or a visible chat panel in the focused call or meeting, counts. Signing in and background connections alone leave the user offline. A heartbeat keeps each active window session current. A missing heartbeat expires after 75 seconds on the next 10-second check. Blocking hides last activity in both directions. Typing indicators expire independently for each sender and conversation and are never stored in history.
+
+## Using the new chat and account controls
+
+- Choose **Users → Permissions** to grant or revoke Admin news publishing. The Admin tag follows this permission. A free-form role name cannot grant publication rights. The server account carries the Super Admin tag.
+- In **Chats → + → New multi-group**, enter a unique name, choose visibility, and search for initial members. Open the multi-group to create its groups and channels. The owner manages membership in one place. Private multi-groups are invitation only. Public ones appear in **Find multi-groups**. Deleting the parent leaves its children private with their current memberships.
+- Choose a month and day in Settings for birthday reminders. Other approved users receive the reminder on that date. Blocked accounts are excluded. Clear the date to opt out.
+- **Wallet → Marketplace** groups offers by gift and lets you sort sellers by price within each edition. **Collection** displays each owned copy, with a price tag on listed copies. The server stores a price and listed quantity per seller and edition.
+- Right-click a message and choose **View thread**. Replies stay in the original chat. Click a date in that chat to jump to the first visible message on another day. The calendar uses the device time zone.
+- Under **Live streams**, select the ID beneath a channel name to change it. In the client, click the ID in **Live channels** to copy it and paste it in a chat. IDs use the **@live-** prefix. Renaming a channel ID invalidates previous links. Select **watching** in the viewer to see the current audience.
+- In **Audit**, the **All** tab combines messages, attachments and available call and meeting audio. **Chat** shows the conversation. **Media & files** filters to attachments. **Meetings & calls** plays the individual audio tracks.
+- In **Home**, **Total coins** is the current wallet balance across all accounts. Added and spent cover the chosen period. Select **Refresh** to recalculate before the one-hour cache expires.

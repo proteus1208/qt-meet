@@ -162,3 +162,12 @@ function inlineMessage(body,catalog,pixels,scale) {
     if (!tokens.length) return null
     return {html:html+escapeText(body.slice(start)), tokens:tokens}
 }
+
+// Only generate internal links in text runs, never inside an image URL or markup.
+function mentionLinks(html,dark) {
+    if (!html.includes("@")) return html
+    const color=dark ? "#8ed5ff" : "#00599d"
+    return html.split(/(<[^>]*>)/g).map((part,i)=>i%2 ? part :
+        part.replace(/(^|[^\w.])@([A-Za-z0-9_][A-Za-z0-9_-]{0,63})(?![\w-])/g,
+            '$1<a href="mention:$2" style="color:'+color+';text-decoration:underline">@'+'$2</a>')).join("")
+}

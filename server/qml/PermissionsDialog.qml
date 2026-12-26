@@ -21,6 +21,7 @@ AppDialog {
     function edit(account) {
         person = account
         role.text = account.roleName || ""
+        manager.checked = !!account.isAdmin
         groups.checked = account.canGroup
         channels.checked = account.canChannel
         failed.visible = false
@@ -46,6 +47,10 @@ AppDialog {
             textFormat: Text.PlainText
             elide: Text.ElideRight
             color: dialog.theme.textMuted
+        }
+        Label {
+            Layout.fillWidth:true; elide:Text.ElideRight; textFormat:Text.PlainText
+            visible:!!dialog.person.organization; text:dialog.person.organization || ""; color:dialog.theme.textMuted
         }
         Label { text: qsTr("Role name"); font.weight: Font.DemiBold; color: dialog.theme.text }
         RowLayout {
@@ -94,6 +99,7 @@ AppDialog {
                 onClicked: Shell.copyText(Emoji.portable(role.text))
             }
         }
+        Toggle { id: manager; text: qsTr("Admin · Publish in Admin news") }
         Toggle { id: groups; objectName: "allowGroups"; text: qsTr("Create groups") }
         Toggle { id: channels; objectName: "allowChannels"; text: qsTr("Create channels") }
         Label {
@@ -113,7 +119,7 @@ AppDialog {
                 kind: "primary"
                 enabled: Admin.running
                 onClicked: {
-                    if (Admin.savePermissions(dialog.person.id,Emoji.expand(role.text,[]),groups.checked,channels.checked)) dialog.close()
+                    if (Admin.savePermissions(dialog.person.id,Emoji.expand(role.text,[]),groups.checked,channels.checked,manager.checked)) dialog.close()
                     else failed.visible = true
                 }
             }

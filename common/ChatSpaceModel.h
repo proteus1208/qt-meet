@@ -1,4 +1,5 @@
 #pragma once
+#include <QRegularExpression>
 
 #include "messages.pb.h"
 #include <QVariantList>
@@ -7,20 +8,21 @@
 #include <QUrl>
 
 namespace qm {
-inline bool prepareSpacePhoto(proto::SpaceRequest *req, const QUrl &file)
+inline bool prepareSpacePhoto(proto::SpaceRequest *req, const QUrl &file,double zoom=1,double x=.5,double y=.5)
 {
     if (!file.isEmpty()) {
-        if (!file.isLocalFile()) return false;
-        QImageReader reader(file.toLocalFile());
+        const bool emoji=file.scheme()=="image" && file.host()=="emoji" && QRegularExpression("^/[0-9]{1,2}-[0-9]{1,2}$").match(file.path()).hasMatch();
+        if (!file.isLocalFile() && !emoji) return false;
+        QImageReader reader(emoji ? ":/emoji/tiles"+file.path()+".png" : file.toLocalFile());
         reader.setAutoTransform(true);
         const auto size=reader.size();
         if (!size.isValid() || qint64(size.width())*size.height()>64000000) {
             return false;
         }
         const auto full = reader.read();
-        const int edge = qMin(full.width(),full.height());
+        const int edge = int(qMin(full.width(),full.height())/qBound(1.,zoom,8.));
         if (!edge) return false;
-        const auto image = full.copy((full.width()-edge)/2,(full.height()-edge)/2,edge,edge)
+        const auto image = full.copy(qRound(qBound(0.,x,1.)*(full.width()-edge)),qRound(qBound(0.,y,1.)*(full.height()-edge)),edge,edge)
                               .scaled(80,80,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
         QBuffer data;
         data.open(QIODevice::WriteOnly);
@@ -62,7 +64,7 @@ inline QVariantList spaceRows(const proto::SpaceList &list, qint64 me)
             {"mine",me == qint64(s.owner())}, {"member",s.member()}, {"pending",s.pending()},
             {"writable",s.writable()}, {"archived",s.archived()}, {"count",int(s.count())},
             {"members",people(s.members())}, {"applicants",people(s.applicants())},
-            {"handle",QString::fromStdString(s.handle())},{"hidden",s.private_space()},{"invited",s.invited()},
+            {"handle",QString::fromStdString(s.handle())},{"hidden",s.private_space()},{"invited",s.invited()},{"parentGroup",qulonglong(s.parent_group())},
             {"picture",QString::fromStdString(s.picture())}, {"news",s.news()}, {"departing",s.departing()}, {"unread",int(s.unread())},
             {"preview",QString::fromStdString(s.preview())}, {"lastMs",qint64(s.last_ms())}
         });

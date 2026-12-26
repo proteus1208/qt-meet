@@ -18,6 +18,7 @@
 #include <QTimer>
 #include "rtc/MulticastVideo.h"
 #include <QtConcurrent>
+#include "streaming/AudioArchive.h"
 #include "ActivityHistory.h"
 #include <QFutureWatcher>
 #include <QtGlobal>
@@ -86,6 +87,7 @@ AdminController::AdminController(ServerApp *server, const QString &configPath, Q
     , m_configPath(configPath)
 {
     connect(m_server, &ServerApp::hostedFolderChanged, this, &AdminController::hostedFolderChanged);
+    connect(m_server,&ServerApp::startingChanged,this,&AdminController::startingChanged);
     connect(m_server, &ServerApp::runningChanged, this, &AdminController::runningChanged);
     connect(m_server, &ServerApp::runningChanged, this, &AdminController::bindChannelSignals);
     connect(m_server, &ServerApp::runningChanged, this, &AdminController::bindSessionSignals);
@@ -105,8 +107,10 @@ AdminController::AdminController(ServerApp *server, const QString &configPath, Q
     connect(this, &AdminController::transportModeChanged, this, &AdminController::multicastStatsChanged);
     connect(this, &AdminController::runningChanged, this, &AdminController::multicastStatsChanged);
     connect(m_server, &ServerApp::runningChanged, this, [this] {
+        m_activityCache.clear();
         if (!running()) {
             ++m_spaceSession;
+            m_loadingStats=false;
             m_spaces.clear();
             Q_EMIT spacesChanged();
         }
@@ -197,6 +201,14 @@ void AdminController::setAttachmentFolder(const QUrl &folder,qint64 quota,bool c
         else inspectStorage();
     });
     job->setFuture(m_server->storage()->setAttachmentFolder(folder.toLocalFile(),quota,create));
+}
+
+void AdminController::refreshVolumes()
+{
+    if (!running()) return;
+    m_server->storage()->attachmentVolumes().then(this,[this,epoch=m_spaceSession](const QVariantList &folders) {
+        if (running() && epoch==m_spaceSession) Q_EMIT volumesReady(folders);
+    });
 }
 
 void AdminController::inspectStorage(bool clean)
@@ -369,7 +381,7 @@ void AdminController::manageAccount(qint64 uid,const QVariantMap &request)
     }));
 }
 
-void AdminController::searchAudit(qint64 chat,const QString &query,bool removedOnly,qint64 after)
+void AdminController::searchAudit(qint64 chat,const QString &query,bool removedOnly,qint64 after,int category,qint64 fromMs,qint64 untilMs,bool hideDeleted)
 {
     if (!running()) return;
     auto *watcher=new QFutureWatcher<QVariantMap>(this);
@@ -378,16 +390,27 @@ void AdminController::searchAudit(qint64 chat,const QString &query,bool removedO
         if (!running() || session!=m_spaceSession || serial!=m_auditRequest) return;
         Q_EMIT auditReady(watcher->result());
     });
-    watcher->setFuture(m_server->storage()->audit(chat,query,removedOnly,after));
+    watcher->setFuture(m_server->storage()->audit(chat,query,removedOnly,after,category,fromMs,untilMs,hideDeleted));
 }
 
-void AdminController::requestActivity(int days)
+void AdminController::requestAudioAudit()
+{
+    const auto folder=m_server->settings().dataDir+"/audio-audit";
+    auto *job=new QFutureWatcher<QVariantList>(this);
+    connect(job,&QFutureWatcherBase::finished,this,[this,job] {
+        job->deleteLater();
+        Q_EMIT audioAuditReady(job->result());
+    });
+    job->setFuture(QtConcurrent::run([folder]{ return AudioArchive::recordings(folder); }));
+}
+
+void AdminController::requestActivity(int days,bool force)
 {
     if (!QList<int>{1,7,30,365,0}.contains(days) || m_activityJobs.contains(days)) return;
     const auto now=QDateTime::currentDateTime();
     const auto cached=m_activityCache.value(days);
     const auto stamp=cached.value("calculated").toDateTime();
-    if (stamp.date()==now.date() && stamp.secsTo(now)>=0 && stamp.secsTo(now)<3600) {
+    if (!force && stamp.date()==now.date() && stamp.secsTo(now)>=0 && stamp.secsTo(now)<3600) {
         Q_EMIT activityReady(days,cached);
         return;
     }
@@ -402,9 +425,27 @@ void AdminController::requestActivity(int days)
         m_activityCache.insert(days,data);
         Q_EMIT activityReady(days,data);
     });
-    job->setFuture(QtConcurrent::run([days,folder,now] {
+    auto coins=running() ? m_server->storage()->coinStats(days ? now.date().addDays(1-days).startOfDay().toMSecsSinceEpoch() : 0,days) : QFuture<QVariantMap>();
+    job->setFuture(QtConcurrent::run([days,folder,now,coins] {
         ActivityHistory reader(folder);
         auto result=reader.report(days,now);
+        if (coins.isValid()) {
+            auto stats=coins.result();
+            const auto periods=stats.take("periods").toMap();
+            result["coins"]=stats;
+            auto rows=result["rows"].toList();
+            double balance=stats["circulation"].toDouble();
+            for (int i=rows.size()-1;i>=0;--i) {
+                auto row=rows.at(i).toMap();
+                const auto bucket=periods.value(row["period"].toString()).toMap();
+                row["circulation"]=balance;
+                balance-=bucket.value("net").toDouble();
+                for (const auto key:{"issued","spent","fees","premium","gifts","resets"})
+                    row[key]=bucket.value(key,0.);
+                rows[i]=row;
+            }
+            result["rows"]=rows;
+        }
         result["calculated"]=now;
         return result;
     }));
@@ -600,13 +641,21 @@ void AdminController::databaseAction(const QVariantMap &values, const QString &a
     }));
 }
 
+bool AdminController::starting() const { return m_server->starting(); }
+
 void AdminController::start()
 {
-    m_server->start();
-    bindChannelSignals();
-    bindSessionSignals();
-    refreshChannels();
-    refreshStats();
+    m_server->startAsync();
+}
+
+void AdminController::portrait(qint64 user,qint64 revision)
+{
+    if (!running() || user<=0 || !revision) return;
+    m_server->storage()->account(0,{{"op","STATUS"},{"recipient",user}},true).then(this,
+        [this,user,revision,epoch=m_spaceSession](const QVariantMap &row) {
+            if (running() && epoch==m_spaceSession)
+                Q_EMIT portraitReady(user,revision,row);
+        });
 }
 
 void AdminController::stop()
@@ -722,6 +771,30 @@ QString AdminController::channelPoster(const QString &id)
     if (!running()) return {};
     const auto bytes=m_server->channels()->preview(id);
     return bytes.isEmpty() ? QString{} : "data:image/jpeg;base64,"+QString::fromLatin1(bytes.toBase64());
+}
+
+QVariantList AdminController::streamingServers() const
+{
+    auto *service=m_server->channels();
+    return service ? service->stations() : QVariantList{};
+}
+
+QString AdminController::pairStreamingServer(const QString &name)
+{
+    QString error;
+    auto *service=m_server->channels();
+    if (!service || !running()) return {};
+    const auto code=service->pairStation(name,&error);
+    if (code.isEmpty()) Q_EMIT errorOccurred(error);
+    return code;
+}
+
+bool AdminController::revokeStreamingServer(const QString &id)
+{
+    auto *service=m_server->channels();
+    if (service && service->revokeStation(id)) return true;
+    Q_EMIT errorOccurred(tr("Could not remove this streaming server."));
+    return false;
 }
 
 void AdminController::refreshChannels()
@@ -891,6 +964,15 @@ bool AdminController::stopChannel(const QString &channelId)
     return true;
 }
 
+QString AdminController::setStreamHandle(const QString &id,const QString &handle)
+{
+    QString error;
+    auto *svc=m_server->channels();
+    if (!svc || !svc->setHandle(id,handle,&error)) return error.isEmpty()?tr("Cannot update the channel ID."):error;
+    refreshChannels();
+    return {};
+}
+
 bool AdminController::allowChannelRecording(const QString &channelId, bool allowed)
 {
     auto *svc=m_server->channels();
@@ -976,9 +1058,9 @@ void AdminController::bulkUsers(const QVariantList &ids,const QString &action,co
     job->setFuture(m_server->storage()->account(0,{{"op","BULK"},{"ids",ids},{"action",action},{"confirmed",confirmed}},true));
 }
 
-bool AdminController::savePermissions(quint64 id,const QString &role,bool groups,bool channels)
+bool AdminController::savePermissions(quint64 id,const QString &role,bool groups,bool channels, bool admin)
 {
-    if (!running() || !m_server->storage()->setCreationRights(id,role,groups,channels).result()) {
+    if (!running() || !m_server->storage()->setCreationRights(id,role,groups,channels,admin).result()) {
         Q_EMIT errorOccurred(tr("Could not save the account permissions."));
         return false;
     }
@@ -1156,18 +1238,35 @@ bool AdminController::resetPassword(quint64 user, const QString &password)
 
 void AdminController::refreshStats()
 {
+    if (starting() || m_loadingStats) return;
+    auto *store=m_server->storage();
+    if (!store) { applyStats({}); return; }
+    m_loadingStats=true;
+    store->searchUsers(QString(),-1,0,true).then(this,[this,epoch=m_spaceSession](const QList<UserRecord> &rows) {
+        if (epoch!=m_spaceSession) return;
+        m_loadingStats=false;
+        if (running()) applyStats(rows);
+    });
+}
+
+void AdminController::applyStats(const QList<UserRecord> &found)
+{
     QVariantList users, bots;
     int conns = 0;
     SessionRegistry *sessions = m_server->sessions();
     StorageManager *storage = m_server->storage();
 
     if (storage) {
-        const QList<UserRecord> found = storage->searchUsers(QString(), -1, 0, true).result();
         QSet<UserId> seen;
         for (const UserRecord &user : found) {
             const bool online = sessions && sessions->chatActive(user.id);
             auto row = userRow(user.id, user.displayName, user.username, online, user.approved);
             row["roleName"] = user.roleName;
+            row["isAdmin"]=user.admin;
+            row["avatarRevision"]=user.avatarRevision;
+            row["premium"]=user.premium;
+            row["frame"]=user.premiumFrame;
+            row["organization"]=user.organization;
             row["canGroup"] = user.canCreateGroup;
             row["canChannel"] = user.canCreateChannel;
             row["rate"] = sessions ? sessions->activity(user.id) : 0;

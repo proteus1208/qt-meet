@@ -7,7 +7,8 @@ import "../theme"
 
 RowLayout {
     id: root
-    property var mediaChat: Chat
+    required property var mediaChat
+    property url localUrl
     required property string fileId
     required property bool selected
     property bool note:false
@@ -34,7 +35,7 @@ RowLayout {
             objectName: "voicePlayback"
             audioOutput: AudioOutput {}
             Component.onCompleted: {
-                source=root.note ? root.mediaChat.voiceNote(root.fileId) : Chat.attachmentUrl(root.fileId)
+                source=!root.mediaChat ? root.localUrl : root.note ? root.mediaChat.voiceNote(root.fileId) : root.mediaChat.attachmentUrl(root.fileId)
                 if (source.toString()) play()
             }
             onMediaStatusChanged: if (mediaStatus === MediaPlayer.EndOfMedia) root.stop()

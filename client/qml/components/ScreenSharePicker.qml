@@ -7,6 +7,8 @@ Popup {
     id: picker
     objectName: "sharePicker"
     required property var sessionCall
+    property bool publishing:false
+    signal publishRequested(string kind,int source,int priority,bool audio)
     readonly property Theme theme: Theme {}
     readonly property var modes: [qsTr("Balanced"), qsTr("Quality"), qsTr("Responsive")]
     readonly property var descriptions: [
@@ -14,7 +16,7 @@ Popup {
         qsTr("Keep source resolution. Uses more bandwidth and slows motion when needed."),
         qsTr("Keep scrolling and motion smooth. Fine detail may soften.")
     ]
-    readonly property bool live: sessionCall.screenSharing
+    readonly property bool live: !publishing && sessionCall.screenSharing
     readonly property var desktop: sessionCall.desktopShare
     readonly property bool drawing: desktop.selecting
     readonly property bool hasArea: desktop.area.width > 0 && desktop.area.height > 0
@@ -26,6 +28,7 @@ Popup {
     property int choice: -1
     property int mode: 0
     property bool withSound: false
+    property bool excludeApp:true
     property int revision: 0
     readonly property bool compact: height<510 && !live
     readonly property var order: [1,0,2]
@@ -37,7 +40,7 @@ Popup {
     modal: true
     focus: true
     width: Math.min(live ? 530 : 724, parent.width - 24)
-    height: Math.min(live ? 306 : 606, parent.height - 24)
+    height: Math.min((live ? 306 : 606) + (omitCall.visible ? 38 : 0), parent.height - 24)
     padding: compact ? 12 : 19
     opacity: drawing ? 0 : 1
     closePolicy: drawing ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -68,8 +71,9 @@ Popup {
         grid.positionViewAtBeginning()
     }
     onAboutToShow: {
-        mode = sessionCall.shareMode
+        mode = publishing ? 0 : sessionCall.shareMode
         withSound = live && sessionCall.shareAudio
+        excludeApp = !publishing && sessionCall.canExcludeCallAudio && sessionCall.excludesCallAudio
         if (!live) {
             desktop.resetSelection()
             displayIndex = -1
@@ -108,7 +112,7 @@ Popup {
         Label {
             visible: picker.live
             Layout.fillWidth: true
-            text: picker.sessionCall.shareTarget
+            text: picker.publishing ? "" : picker.sessionCall.shareTarget
             elide: Text.ElideMiddle
             textFormat: Text.PlainText
             color: picker.theme.textMuted
@@ -326,11 +330,18 @@ Popup {
             Toggle {
                 id: sound
                 objectName: "shareSound"
-                enabled: Qt.platform.os === "windows" && !picker.sessionCall.outputAsInput
+                enabled: Qt.platform.os === "windows" && (picker.publishing || !picker.sessionCall.outputAsInput)
                 text: qsTr("Share computer sound")
                 checked: picker.withSound && enabled
                 onToggled: picker.withSound = checked
             }
+        }
+        Toggle {
+            id:omitCall
+            visible:!picker.publishing && picker.withSound && sound.enabled && picker.sessionCall.canExcludeCallAudio
+            text:qsTr("Exclude QtMeet audio to prevent echo")
+            checked:picker.excludeApp
+            onToggled:picker.excludeApp=checked
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -414,10 +425,11 @@ Popup {
                 color: picker.theme.textMuted
                 font.pixelSize: 12
                 horizontalAlignment: Text.AlignHCenter
-                text: !sound.enabled ? (picker.sessionCall.outputAsInput ? qsTr("Computer sound is selected as the microphone input.") : qsTr("Computer sound requires Windows."))
+                text: !sound.enabled ? (!picker.publishing && picker.sessionCall.outputAsInput ? qsTr("Computer sound is selected as the microphone input.") : qsTr("Computer sound requires Windows."))
                     : !picker.withSound ? picker.descriptions[picker.mode]
-                    : picker.sessionCall.excludesCallAudio ? qsTr("Sound from all other apps is shared, including notifications.")
-                    : qsTr("Everything on the default output is shared. Play the call on another device to avoid echo.")
+                    : picker.publishing ? qsTr("Share the audio playing on the system default speaker.")
+                    : picker.excludeApp ? qsTr("Shares other apps only. QtMeet videos and live channels are excluded.")
+                    : qsTr("Shares the default speaker, including QtMeet. Mute the call speaker if you hear echo.")
             }
         }
         RowLayout {
@@ -426,7 +438,7 @@ Popup {
             ActionButton { objectName: "cancelSharing"; text: qsTr("Cancel"); kind: "quiet"; onClicked: picker.close() }
             ActionButton {
                 objectName: "confirmSharing"
-                text: picker.live ? qsTr("Apply") : qsTr("Start sharing")
+                text: picker.publishing ? qsTr("Publish screen") : picker.live ? qsTr("Apply") : qsTr("Start sharing")
                 kind: "primary"
                 enabled: !picker.drawing && (picker.live || picker.valid)
                 onClicked: {
@@ -436,11 +448,16 @@ Popup {
                     const type = picker.kind
                     const display = picker.displayIndex
                     picker.close()
+                    if (picker.publishing) {
+                        picker.publishRequested(type,type==="window"?source:display,picker.mode,audio)
+                        return
+                    }
                     picker.sessionCall.shareMode = picker.mode
                     if (start) {
                         if (type === "window") picker.sessionCall.startSharing(source)
                         else picker.sessionCall.startDesktopSharing(type,display)
                     }
+                    if (audio) picker.sessionCall.excludesCallAudio=picker.excludeApp
                     picker.sessionCall.shareAudio = audio
                 }
             }

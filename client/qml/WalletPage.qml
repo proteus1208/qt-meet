@@ -16,17 +16,54 @@ ColumnLayout {
     readonly property int daysRemaining: Math.max(0,Math.ceil(((planState.until_ms||0)-Date.now())/86400000))
     property int tab: 0
     property var activeId: 0
-    readonly property var goods: (planState.items || []).filter(it => tab===2 ? it.owned>0 : (planState.offers||[]).some(o=>o.item===it.id))
-    readonly property var item: goods.find(it=>it.id===activeId) || goods[0] || ({})
-    readonly property var offers: (planState.offers || []).filter(o => o.item===item.id)
+    property var activeSeller: -1
+    property int activeCopy: -1
+    readonly property var goods: planState.items || []
+    readonly property var item: goods.find(it=>it.id===activeId) || ({})
+    // Each seller has an independent price. Keep a range per edition in the
+    // collection so a million copies do not allocate a million JS objects.
+    readonly property var cards: {
+        const byId = new Map(goods.map(g=>[g.id,g]))
+        const ranges=[]
+        let count=0
+        if (tab===2) {
+            for (const gift of goods) if (gift.owned>0) {
+                ranges.push({gift, start:count})
+                count+=Number(gift.owned)
+            }
+        } else if (tab===1) {
+            const sales=(planState.offers||[]).filter(o=>o.listed>0 && byId.has(o.item))
+            const direction=priceOrder.currentIndex===1 ? -1 : 1
+            sales.sort((a,b)=>b.item-a.item || direction*(a.price-b.price) || a.seller-b.seller)
+            for (const offer of sales) ranges.push({gift:byId.get(offer.item),offer,start:count++})
+        }
+        return {ranges,count}
+    }
+    function cardAt(i) {
+        const ranges=cards.ranges
+        let lo=0,hi=ranges.length
+        while (lo<hi) {
+            const mid=(lo+hi)>>1
+            if (ranges[mid].start<=i) lo=mid+1
+            else hi=mid
+        }
+        return ranges[lo-1] || {}
+    }
+    readonly property var offers: (planState.offers || []).filter(o => o.item===activeId && o.seller===activeSeller)
+    function selectCard(gift,seller,copy) {
+        activeId=gift.id
+        activeSeller=seller
+        activeCopy=copy
+    }
     property string feedback
     property bool failed: false
     spacing: 14
     objectName: "walletPage"
     function refresh() { if (visible && Session.loggedIn) Session.accountAction({}) }
-    onVisibleChanged: { if (visible) refresh(); else { confirm.close(); picker.close(); listing.close(); endMembership.close(); renew.close() } }
-    onTabChanged: { feedback=""; activeId=0 }
-    Timer { interval: 15000; repeat:true; running: page.visible && page.tab===0; onTriggered: page.refresh() }
+    onVisibleChanged: { if (visible) refresh(); else { giftMenu.close(); giftDetail.close(); confirm.close(); picker.close(); listing.close(); endMembership.close(); renew.close() } }
+    onTabChanged: { feedback=""; activeId=0; giftDetail.close(); giftMenu.close() }
+    onCardsChanged: if (activeId && !cards.ranges.some(r=>r.gift.id===activeId && (tab===2 || r.offer?.seller===activeSeller))) { giftDetail.close(); giftMenu.close(); listing.close() }
+    Timer { interval: 15000; repeat:true; running: page.visible && !Session.accountBusy && !giftDetail.visible && !listing.visible && !confirm.visible; onTriggered: page.refresh() }
     Connections {
         target: Session
         function onAccountResult(message,error) {
@@ -256,7 +293,7 @@ ColumnLayout {
                             RowLayout {
                                 Label {
                                     Layout.fillWidth:true
-                                    text:({network:qsTr("Network allowance"),channels:qsTr("Channels"),chat_downloads:qsTr("Chat downloads"),calls:qsTr("Calls"),meetings:qsTr("Meetings"),messages:qsTr("Messages"),files:qsTr("File uploads"),downloads:qsTr("Downloads & streams"),images:qsTr("Images sent"),videos:qsTr("Video uploads")})[line.modelData.kind]
+                                    text:({network:qsTr("Network allowance"),channels:qsTr("Live streams and previews"),chat_downloads:qsTr("Chat attachments received"),calls:qsTr("Calls"),meetings:qsTr("Meetings"),messages:qsTr("Messages"),files:qsTr("Chat attachments sent"),downloads:qsTr("Shared folders · playback and downloads"),images:qsTr("Images sent"),videos:qsTr("Video uploads")})[line.modelData.kind]
                                 }
                                 Label {
                                     text:line.unlimited ? qsTr("%1 used · Unlimited").arg(line.format(line.used)) :
@@ -306,7 +343,7 @@ ColumnLayout {
                                 files:qsTr("Chat files and voice"),folderVideo:qsTr("Folder video"),downloads:qsTr("Other folder files"),
                                 channels:qsTr("Live channels"),calls:qsTr("Calls"),meetings:qsTr("Meetings")}
                             const free=counted ? Object.keys(labels).filter(k=>counted[k]===false).map(k=>labels[k])
-                                : [qsTr("Chat"),qsTr("Folder downloads and streaming"),qsTr("Channels"),qsTr("Calls and meetings")]
+                                : [qsTr("Chat"),qsTr("Folder downloads and streaming"),qsTr("Live streams and previews"),qsTr("Calls and meetings")]
                                     .filter((label,i)=>page.planState.freeMask & (1<<i))
                             return qsTr("Always free · Admin chat, login and status updates.") +
                                 (free.length ? "\n"+qsTr("Also free · %1").arg(free.join(" · ")) : "")
@@ -368,28 +405,43 @@ ColumnLayout {
         spacing:14
         Card {
             Layout.fillWidth:true
-            Layout.preferredWidth:page.width*0.55
             Layout.fillHeight:true
+            Label {
+                anchors.centerIn:parent; width:parent.width-40; wrapMode:Text.Wrap; horizontalAlignment:Text.AlignHCenter
+                visible:!page.cards.count; color:page.theme.textMuted
+                text:page.tab===1 ? qsTr("There are no gifts for sale yet."):qsTr("Gifts you buy will appear here. You can keep them or list copies for sale.")
+            }
+
             ColumnLayout {
                 anchors.fill:parent; anchors.margins:16; spacing:14
                 RowLayout {
                     Heading { text:page.tab===1 ? qsTr("For sale"):qsTr("My gifts") }
-                    Label { text:page.goods.length===1 ? qsTr("1 edition") : qsTr("%1 editions").arg(page.goods.length); color:page.theme.textMuted; font.pixelSize:13 }
+                    ChoiceBox {
+                        id:priceOrder; objectName:"giftPriceOrder"; visible:page.tab===1
+                        model:[qsTr("Lowest price first"),qsTr("Highest price first")]
+                        implicitHeight:36; implicitWidth:174
+                    }
                 }
                 GridView {
                     id:tiles
                     objectName:"walletTiles"
                     Layout.fillWidth:true; Layout.fillHeight:true
-                    clip:true; model:page.goods
+                    clip:true; model:page.cards.count
                     boundsBehavior:Flickable.StopAtBounds
                     cellWidth:Math.floor(Math.max(1,width-5)/Math.max(1,Math.floor((width-5)/154)))
-                    cellHeight:Math.max(177,Math.min(235,cellWidth+34))
+                    cellHeight:Math.min(216,cellWidth+19)
                     ScrollBar.vertical:ChatScrollBar {}
                     delegate:ItemDelegate {
                         id:entry
-                        required property var modelData
-                        readonly property bool chosen:modelData.id===page.item.id
-                        readonly property var offer:(page.planState.offers||[]).find(o=>o.item===modelData.id)
+                        readonly property var card:page.cardAt(index)
+                        readonly property var modelData:card.gift || ({})
+                        readonly property int copyIndex:index-(card.start||0)
+                        readonly property var seller:card.offer?.seller ?? -1
+                        readonly property bool listed:page.tab===2 ? copyIndex<modelData.listed : seller===Session.userId
+                        objectName:"giftCard-"+index
+                        required property int index
+                        readonly property bool chosen:(giftMenu.visible || giftDetail.visible) && modelData.id===page.activeId && seller===page.activeSeller && copyIndex===page.activeCopy
+                        readonly property var offer:card.offer
                         width:tiles.cellWidth-8; height:tiles.cellHeight-9
                         padding:10
                         HoverHandler { cursorShape:Qt.PointingHandCursor }
@@ -407,7 +459,7 @@ ColumnLayout {
                                 GiftArt {
                                     id:tileImage
                                     media:entry.modelData.media
-                                    anchors.fill:parent; anchors.margins:6
+                                    anchors.fill:parent
                                     visible:entry.modelData.media!=="video"
                                     sourceUrl:visible ? Session.collectibleUrl(entry.modelData.asset):""
                                     resolution:256; animate:entry.hovered
@@ -420,51 +472,90 @@ ColumnLayout {
                                     name:entry.modelData.media==="video"?"video":"gift"; color:page.theme.accent
                                 }
                             }
-                            Label {
-                                Layout.fillWidth:true
-                                text:entry.modelData.title; font.bold:true; font.pixelSize:15
-                                textFormat:Text.PlainText; elide:Text.ElideRight
-                            }
                             RowLayout {
-                                Layout.fillWidth:true
-                                Coin { visible:page.tab===1; size:16 }
+                                Layout.fillWidth:true; spacing:4
                                 Label {
-                                    visible:page.tab===1 && !!entry.modelData.original_price && entry.modelData.original_price!==entry.offer?.price
-                                    text:String(entry.modelData.original_price || "")
-                                    color:page.theme.textMuted; font.strikeout:true; font.pixelSize:12
+                                    Layout.fillWidth:true; Layout.minimumWidth:0
+                                    text:entry.modelData.title || ""; font.bold:true; font.pixelSize:14
+                                    textFormat:Text.PlainText; elide:Text.ElideRight
+                                    HoverHandler { id:nameHover }
+                                    ToolTip.visible:nameHover.hovered
+                                    ToolTip.text:text
                                 }
+                                Coin { visible:!!entry.offer || entry.listed; size:15 }
                                 Label {
-                                    Layout.fillWidth:true
-                                    color:page.theme.accent; font.pixelSize:12; font.weight:Font.DemiBold
-                                    text:page.tab===2 ? qsTr("%1 owned · %2 listed").arg(entry.modelData.owned).arg(entry.modelData.listed)
-                                          : qsTr("From %1").arg(entry.offer?.price || 0)
-                                    elide:Text.ElideRight
+                                    visible:!!entry.offer || entry.listed
+                                    text:String(entry.offer?.price ?? entry.modelData.price ?? "")
+                                    color:page.theme.accent; font.pixelSize:13; font.weight:Font.DemiBold
                                 }
                             }
                         }
-                        onClicked:page.activeId=modelData.id
+                        Rectangle {
+                            visible:entry.listed; width:28; height:28; radius:14
+                            x:8; y:8; color:page.theme.primary
+                            Glyph { anchors.centerIn:parent; name:"tag"; color:"white"; size:16 }
+                            HoverHandler { id:tagHover }
+                            ToolTip.visible:tagHover.hovered; ToolTip.text:qsTr("Listed for sale")
+                        }
+                        Label {
+                            visible:page.tab===1; anchors.left:parent.left; anchors.bottom:parent.bottom
+                            anchors.leftMargin:9; anchors.bottomMargin:37
+                            width:Math.min(implicitWidth,parent.width-18); elide:Text.ElideRight
+                            text:entry.listed ? qsTr("Your listing") : entry.offer?.name || ""
+                            color:"white"; font.pixelSize:11; textFormat:Text.PlainText
+                            leftPadding:7; rightPadding:7; verticalAlignment:Text.AlignVCenter; height:21
+                            background:Rectangle { color:"#b3172133"; radius:10 }
+                        }
+                        onClicked:{ page.selectCard(modelData,seller,copyIndex); giftDetail.open() }
+                        TapHandler {
+                            acceptedButtons:Qt.RightButton
+                            onTapped:eventPoint=>{
+                                page.selectCard(entry.modelData,entry.seller,entry.copyIndex)
+                                giftMenu.popup(entry,eventPoint.position.x,eventPoint.position.y)
+                            }
+                        }
                     }
                 }
             }
         }
-        Card {
-            Layout.preferredWidth:Math.min(460,Math.max(348,page.width*0.43))
-            Layout.fillHeight:true
-            Label {
-                anchors.centerIn:parent; width:parent.width-40; wrapMode:Text.Wrap; horizontalAlignment:Text.AlignHCenter
-                visible:!page.goods.length; color:page.theme.textMuted
-                text:page.tab===1 ? qsTr("There are no gifts for sale yet."):qsTr("Gifts you buy will appear here. You can keep them or list copies for sale.")
+    }
+    AppMenu {
+        id:giftMenu; objectName:"giftActions"
+        readonly property var best:page.offers.find(o=>o.seller!==Session.userId)
+        AppMenuItem { glyph:"gift"; text:qsTr("View gift"); onTriggered:giftDetail.open() }
+        AppMenuItem {
+            visible:page.tab===1 && !!giftMenu.best; enabled:!Session.accountBusy
+            glyph:"coin"; text:qsTr("Buy one · %1 credits").arg(giftMenu.best?.price||0)
+            onTriggered:{
+                const seller=giftMenu.best
+                if (seller) page.ask({op:"BUY",item:page.item.id,quantity:1,seller:seller.seller,price:seller.price},
+                    qsTr("Buy %1 from %2 for %3 credits?").arg(page.item.title).arg(seller.name).arg(seller.price))
             }
-            ColumnLayout {
-                anchors.fill:parent; anchors.margins:16; spacing:10; visible:!!page.item.id
-                Heading { text:page.item.title||""; textFormat:Text.PlainText; elide:Text.ElideRight }
+        }
+        AppMenuItem {
+            visible:page.item.owned>0; glyph:"tag"
+            text:page.item.listed ? qsTr("Edit or remove listing") : qsTr("Sell on marketplace")
+            onTriggered:listing.open()
+        }
+    }
+    AppDialog {
+        id:giftDetail; objectName:"giftDetails"
+        parent:Overlay.overlay; anchors.centerIn:parent; modal:true
+        width:Math.min(490,parent.width-40); height:Math.min(parent.height-38,page.tab===2 ? 520 : 390+Math.min(3,page.offers.length)*64+(page.item.owned?52:0))
+        padding:18; background:PanelSurface {}
+        contentItem:ColumnLayout {
+                spacing:10
+                RowLayout {
+                    Heading { Layout.fillWidth:true; text:page.item.title||""; textFormat:Text.PlainText; elide:Text.ElideRight }
+                    ActionButton { glyph:"close"; kind:"quiet"; hint:qsTr("Close"); onClicked:giftDetail.close() }
+                }
                 Rectangle {
                     Layout.fillWidth:true; Layout.preferredHeight:Math.max(96,Math.min(page.height*0.34,235,page.height-430))
                     color:page.theme.rail; radius:12
                     Loader {
                         id:preview
                         anchors.fill:parent; anchors.margins:6
-                        active:visible && !!page.item.asset
+                        active:giftDetail.visible && !!page.item.asset
                         readonly property url mediaUrl: active ? Session.collectibleUrl(page.item.asset):""
                         sourceComponent:page.item.media==="video" ? videoPreview:imagePreview
                         Component {
@@ -497,7 +588,7 @@ ColumnLayout {
                     text:page.item.listed ? qsTr("Edit listing · %1 credits each").arg(page.item.price) : qsTr("Sell on marketplace")
                     onClicked:listing.open()
                 }
-                Note { text:qsTr("Edition of %1 · %2 owned · %3 listed by you").arg(page.item.supply||0).arg(page.item.owned||0).arg(page.item.listed||0) }
+                Note { text:qsTr("Edition of %1").arg(page.item.supply||0) }
                 ListView {
                     visible:page.tab===1
                     Layout.fillWidth:true; Layout.fillHeight:true; clip:true
@@ -554,7 +645,6 @@ ColumnLayout {
                     }
                     Item { Layout.fillHeight:true }
                 }
-            }
         }
     }
     AppDialog {

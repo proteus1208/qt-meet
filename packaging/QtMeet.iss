@@ -1,31 +1,57 @@
 #ifndef Version
-#define Version "1.0.19"
+#define Version "1.0.20"
 #endif
-#define ProductId "QtMeet"
+#ifdef ServerBuild
+#define Product "Server"
+#define Marker "qtmeet-server.installed"
+#define Accent "$00987708"
+#define Welcome "Host meetings and manage your network. Includes the optional offline PostgreSQL wizard."
+#define Upgrade "Back up the database and data folder before continuing. The server upgrades its database on first start."
+#else
+#ifdef StreamingBuild
+#define Product "StreamingServer"
+#define Marker "qtmeet-streamingserver.installed"
+#define Accent "$00987708"
+#define Welcome "Publish cameras, your screen and computer audio to a paired QtMeet Server."
+#define Upgrade "Stop live channels and close QtMeet Streaming Server before continuing."
+#else
 #define Product "Client"
+#define Marker "qtmeet-client.installed"
 #define Accent "$00C04055"
-#define Welcome "Meet, message and host on your network"
+#define Welcome "Meet, message and share on your network."
+#define Upgrade "Close QtMeet Client before continuing."
+#endif
+#endif
+#define ProductId "QtMeet" + Product
+#ifdef StreamingBuild
+#define CaptionName "Streaming Server"
+#define Art "Server"
+#define IconDir "streamer"
+#else
+#define CaptionName Product
+#define Art Product
+#define IconDir Product
+#endif
 
 [Setup]
 AppId={#ProductId}
-AppName=QtMeet
+AppName=QtMeet {#CaptionName}
 AppPublisher=QtMeet
 AppVersion={#Version}
-AppVerName=QtMeet {#Version}
-DefaultDirName={autopf}\QtMeet
-DefaultGroupName=QtMeet
+AppVerName=QtMeet {#CaptionName} {#Version}
+DefaultDirName={autopf}\QtMeet {#CaptionName}
+DefaultGroupName=QtMeet {#CaptionName}
 DisableProgramGroupPage=yes
 DisableDirPage=no
 UsePreviousAppDir=yes
-UsePreviousSetupType=yes
 DisableWelcomePage=no
 DisableReadyPage=no
 WizardStyle=modern
 WizardSizePercent=114,113
 WizardResizable=yes
-WizardImageFile=art\{#Product}.bmp
-WizardSmallImageFile=art\{#Product}-small.bmp
-SetupIconFile=..\{#Product}\AppIcon.ico
+WizardImageFile=art\{#Art}.bmp
+WizardSmallImageFile=art\{#Art}-small.bmp
+SetupIconFile=..\{#IconDir}\AppIcon.ico
 SetupMutex=Global\QtMeet.Setup
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
@@ -39,42 +65,33 @@ RestartApplications=no
 ChangesAssociations=no
 VersionInfoVersion={#Version}.0
 
-[Types]
-Name: "client"; Description: "Client only"
-Name: "server"; Description: "Server only"
-Name: "both"; Description: "Client and server"
-Name: "custom"; Description: "Choose components"; Flags: iscustom
-
-[Components]
-Name: "client"; Description: "QtMeet Client - chat, calls and meetings"; Types: client both
-Name: "server"; Description: "QtMeet Server - hosting and administration"; Types: server both
-
 [Tasks]
-Name: "desktop"; Description: "Create desktop shortcuts for the selected apps"; GroupDescription: "Shortcuts"; Flags: unchecked
+Name: "desktop"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts"; Flags: unchecked
 
 [Files]
+#ifdef ServerBuild
 Source: "..\build\release\postgresql-17.11.exe"; Flags: dontcopy nocompression
-Source: "..\build\release\stage\Client\*"; DestDir: "{app}\Client"; Components: client; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\build\release\stage\Server\*"; DestDir: "{app}\Server"; Components: server; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
+Source: "..\build\release\stage\{#Product}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\QtMeet Client"; Filename: "{app}\Client\QtMeetClient.exe"; Components: client
-Name: "{group}\QtMeet Server"; Filename: "{app}\Server\QtMeetServer.exe"; Components: server
-Name: "{autodesktop}\QtMeet Client"; Filename: "{app}\Client\QtMeetClient.exe"; Components: client; Tasks: desktop
-Name: "{autodesktop}\QtMeet Server"; Filename: "{app}\Server\QtMeetServer.exe"; Components: server; Tasks: desktop
+Name: "{group}\QtMeet {#CaptionName}"; Filename: "{app}\{#ProductId}.exe"
+Name: "{autodesktop}\QtMeet {#CaptionName}"; Filename: "{app}\{#ProductId}.exe"; Tasks: desktop
 
 [Run]
-Filename: "{app}\Server\QtMeetServer.exe"; Description: "Open QtMeet Server"; Components: server; Flags: nowait postinstall skipifsilent runasoriginaluser
-Filename: "{app}\Client\QtMeetClient.exe"; Description: "Open QtMeet Client"; Components: client; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\{#ProductId}.exe"; Description: "Open QtMeet {#CaptionName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 var
+#ifdef ServerBuild
   DatabasePage: TInputOptionWizardPage;
   DatabaseInfo: TNewStaticText;
   InstalledPG: Boolean;
+#endif
   UpgradeDir: String;
   InstalledVersion: String;
 
+#ifdef ServerBuild
 function PostgreSQLStatus(): String;
 var
   Code: Integer;
@@ -113,6 +130,7 @@ begin
     'SQLite works immediately. To use PostgreSQL, create a database and role, then open Settings > Database settings in QtMeet Server and select Test, Set up or migrate, then Save.';
 end;
 
+#endif
 function IsInstalled(ProductId: String): Boolean;
 var
   Key: String;
@@ -128,9 +146,14 @@ var
   Current, Target: Int64;
 begin
   UpgradeDir := '';
-  Result := not IsInstalled('QtMeet');
+  if IsInstalled('QtMeet') then begin
+    SuppressibleMsgBox('Back up your data and remove the previous combined QtMeet package before installing the standalone apps.',mbInformation,MB_OK,IDOK);
+    Result := False;
+    exit;
+  end;
+  Result := not IsInstalled('{#ProductId}');
   if Result then exit;
-  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\QtMeet_is1';
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductId}_is1';
   if RegQueryStringValue(HKLM64,Key,'InstallLocation',UpgradeDir)
       and (UpgradeDir <> '')
       and RegQueryStringValue(HKLM64,Key,'DisplayVersion',InstalledVersion)
@@ -138,8 +161,7 @@ begin
       and StrToVersion('{#Version}',Target)
       and (ComparePackedVersion(Target,Current) > 0) then begin
     UpgradeDir := RemoveBackslashUnlessRoot(UpgradeDir);
-    Result := FileExists(UpgradeDir + '\Client\qtmeet-client.installed')
-           or FileExists(UpgradeDir + '\Server\qtmeet-server.installed');
+    Result := FileExists(UpgradeDir + '\{#Marker}');
   end;
   if not Result then
     SuppressibleMsgBox('An equal or newer version is installed, or the installation could not be verified. Setup will not create a second copy.',mbInformation,MB_OK,IDOK);
@@ -149,21 +171,21 @@ procedure InitializeWizard();
 begin
   WizardForm.WelcomeLabel1.Font.Color := {#Accent};
   WizardForm.WelcomeLabel1.Font.Size := 18;
-  WizardForm.WelcomeLabel1.Caption := 'QtMeet';
+  WizardForm.WelcomeLabel1.Caption := 'QtMeet {#CaptionName}';
   WizardForm.WelcomeLabel2.Caption := '{#Welcome}' + #13#10#13#10 +
-    'Choose Client, Server or both. All application files and the optional PostgreSQL installer are included.' + #13#10#13#10 +
     'Windows x64    /    Version {#Version}';
   if UpgradeDir <> '' then begin
     WizardForm.DirEdit.Text := UpgradeDir;
     WizardForm.DirEdit.Enabled := False;
     WizardForm.DirBrowseButton.Enabled := False;
-    WizardForm.WelcomeLabel1.Caption := 'Upgrade QtMeet';
+    WizardForm.WelcomeLabel1.Caption := 'Upgrade QtMeet {#CaptionName}';
     WizardForm.WelcomeLabel2.Caption := 'Update ' + InstalledVersion + ' to {#Version} in ' + UpgradeDir + '.' + #13#10#13#10 +
-      'Close both apps. Back up the database and server data folder before continuing. The server upgrades its database on first start.';
+      '{#Upgrade}';
   end;
   WizardForm.PageNameLabel.Font.Color := {#Accent};
   WizardForm.NextButton.Caption := 'Continue';
-  DatabasePage := CreateInputOptionPage(wpSelectComponents, 'Choose your database',
+#ifdef ServerBuild
+  DatabasePage := CreateInputOptionPage(wpSelectDir, 'Choose your database',
       'QtMeet includes SQLite. PostgreSQL is optional.','',False,False);
   DatabasePage.Add('Install PostgreSQL 17.11 using the included offline wizard');
   DatabasePage.Values[0] := False;
@@ -176,18 +198,17 @@ begin
   DatabaseInfo.Width := DatabasePage.SurfaceWidth;
   DatabaseInfo.Height := DatabasePage.SurfaceHeight - ScaleY(56);
   DatabaseInfo.WordWrap := True;
+#endif
 end;
 
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := (PageID = DatabasePage.ID) and not WizardIsComponentSelected('server');
-end;
+#ifdef ServerBuild
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = DatabasePage.ID then RefreshDatabaseChoice();
 end;
 
+#endif
 function SelectionError(): String;
 var
   Base: String;
@@ -196,49 +217,37 @@ begin
   Base := AddBackslash(WizardDirValue());
   if (UpgradeDir <> '') and (CompareText(Base,AddBackslash(UpgradeDir)) <> 0) then
     Result := 'An upgrade must use the existing QtMeet folder.'
-  else if (UpgradeDir = '') and IsInstalled('QtMeet') then
-    Result := 'QtMeet has already been installed.'
-  else if not WizardIsComponentSelected('client') and not WizardIsComponentSelected('server') then
-    Result := 'Choose Client, Server or both.'
-  else if (UpgradeDir <> '') and
-     ((FileExists(Base+'Client\qtmeet-client.installed') and not WizardIsComponentSelected('client')) or
-      (FileExists(Base+'Server\qtmeet-server.installed') and not WizardIsComponentSelected('server'))) then
-    Result := 'Keep all installed components selected to update them together.'
-  else if WizardIsComponentSelected('client') and
-    (IsInstalled('QtMeetClient') or (FileExists(Base+'Client\QtMeetClient.exe') and
-      ((UpgradeDir='') or not FileExists(Base+'Client\qtmeet-client.installed')))) then
-    Result := 'A separate QtMeet Client is installed. Remove it before continuing.'
-  else if WizardIsComponentSelected('server') and
-    (IsInstalled('QtMeetServer') or (FileExists(Base+'Server\QtMeetServer.exe') and
-      ((UpgradeDir='') or not FileExists(Base+'Server\qtmeet-server.installed')))) then
-    Result := 'A separate QtMeet Server is installed. Remove it before continuing.';
+  else if (UpgradeDir = '') and (IsInstalled('{#ProductId}') or IsInstalled('QtMeet')
+      or FileExists(Base+'QtMeetClient.exe') or FileExists(Base+'QtMeetServer.exe') or FileExists(Base+'QtMeetStreamingServer.exe')
+      or FileExists(Base+'Client\qtmeet-client.installed') or FileExists(Base+'Server\qtmeet-server.installed')) then
+    Result := 'A copy of QtMeet is already installed or the destination is in use. Each app needs its own folder.';
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Problem: String;
 begin
   Result := True;
-  if (CurPageID = wpSelectComponents) and (SelectionError() <> '') then begin
-    MsgBox(SelectionError(),mbError,MB_OK);
-    Result := False;
-  end;
   if CurPageID = wpSelectDir then begin
-    if FileExists(AddBackslash(WizardDirValue()) + 'QtMeetClient.exe')
-      or FileExists(AddBackslash(WizardDirValue()) + 'QtMeetServer.exe') then begin
-      MsgBox('This folder already contains QtMeet. Choose a separate folder.',mbError,MB_OK);
+    Problem := SelectionError();
+    if Problem <> '' then begin
+      MsgBox(Problem,mbError,MB_OK);
       Result := False;
     end;
   end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+#ifdef ServerBuild
 var
   Code: Integer;
   Reason: String;
+#endif
 begin
-  Result := '';
   Result := SelectionError();
   if Result <> '' then exit;
-  if WizardIsComponentSelected('server') and DatabasePage.Values[0] and not InstalledPG then begin
+#ifdef ServerBuild
+  if DatabasePage.Values[0] and not InstalledPG then begin
     Reason := PostgreSQLStatus();
     if Reason <> '' then begin
       RefreshDatabaseChoice();
@@ -254,8 +263,10 @@ begin
     end else
       InstalledPG := True;
   end;
+#endif
 end;
 
+#ifndef ServerBuild
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -263,7 +274,8 @@ var
   Value: String;
 begin
   if CurUninstallStep = usUninstall then
-    if RegQueryStringValue(HKCU, RunKey, 'QtMeetClient', Value) then
-      if CompareText(Value, '"' + ExpandConstant('{app}\Client\QtMeetClient.exe') + '"') = 0 then
-        RegDeleteValue(HKCU,RunKey,'QtMeetClient');
+    if RegQueryStringValue(HKCU, RunKey, '{#ProductId}', Value) then
+      if CompareText(Value, '"' + ExpandConstant('{app}\{#ProductId}.exe') + '"') = 0 then
+        RegDeleteValue(HKCU,RunKey,'{#ProductId}');
 end;
+#endif

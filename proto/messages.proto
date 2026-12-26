@@ -61,6 +61,8 @@ message LoginReq {
   bool   register_new   = 3;
   string display_name   = 4;
   string client_version = 5;
+  string birthday = 6;
+  string organization = 7;
 }
 
 message RecentChat {
@@ -157,6 +159,7 @@ message PersonalState {
   repeated uint64 blocked = 3;
   message Cutoff { uint64 conversation = 1; uint64 through = 2; bool removed = 3; }
   repeated Cutoff cleared = 4;
+  map<uint64,string> birthday_names = 5;
 }
 
 message ChatAction {
@@ -178,7 +181,7 @@ message SpaceRequest {
     GRANT = 6; REVOKE = 7; REMOVE = 8; LEAVE = 9; RENAME = 10;
     TRANSFER = 11; ARCHIVE = 12; RESTORE = 13;
     DELETE_SPACE = 14; STEP_DOWN = 15; STAY = 16; PHOTO = 17;
-    PROFILE = 18; INVITE = 19; ACCEPT_INVITE = 20; DECLINE_INVITE = 21;
+    PROFILE = 18; INVITE = 19; ACCEPT_INVITE = 20; DECLINE_INVITE = 21; CHECK_ID = 22;
   }
   Action action = 1;
   uint64 id = 2;
@@ -189,6 +192,9 @@ message SpaceRequest {
   string handle = 7;
   bool private_space = 8;
   string invite_username = 9;
+  repeated string invitees = 10;
+  uint64 parent_group = 11;
+  bool check_multi_group = 12;
 }
 
 message SpacePerson {
@@ -222,6 +228,7 @@ message ChatSpace {
   string handle = 19;
   bool private_space = 20;
   bool invited = 21;
+  uint64 parent_group = 22;
 }
 
 message SpaceList {
@@ -262,6 +269,9 @@ message ChatHistoryReq {
   uint64 around_message_id = 5;
   uint64 after_message_id  = 6;
   bool   pins_only         = 7;
+  uint64 thread_root = 8;
+  bool calendar = 9;
+  string timezone = 10;
 }
 
 message PinPreview {
@@ -277,6 +287,7 @@ message ChatHistoryRes {
   bool             has_newer       = 4;
   repeated PinPreview pins         = 5;
   bool             more_pins       = 6;
+  map<string, uint64> dates = 7;
 }
 
 // ---------------------------------------------------------------- file share (upload over TCP, download over HTTP)
@@ -414,7 +425,15 @@ message Participant {
   bool screen_on = 6;  // independent of the camera (mid screen)
 }
 
+message Huddle {
+  uint64 group_id = 1; // request a live snapshot for this group
+  uint64 message_id = 2;
+  string code = 3;
+  uint32 members = 4;
+  uint32 level = 5;
+}
 message MeetingCreate {
+  uint64 group_id = 3;
   string title = 1;
   bool   video = 2;
 }
@@ -489,7 +508,43 @@ message ChannelInfo {
   uint32 position      = 10; // one-based display order
   repeated string audio_choices = 11;
   bool recording_allowed = 12;
+  string handle = 13;
+  repeated string viewer_names = 14;
+  string station_id = 15;
+  string station_name = 16;
 }
+
+// Dedicated publisher connections never receive a user session or file token.
+message StationPush {
+  enum Kind { HELLO = 0; START = 1; STOP = 2; REMOVE = 3; VIDEO = 4; AUDIO = 5; POSTER = 6; PING = 7; }
+  Kind kind = 1;
+  string key = 2;
+  string source = 3; // local UUID, scoped to the paired station
+  string name = 4;
+  string camera = 5;
+  string microphone = 6;
+  bytes payload = 7;
+  uint32 timestamp = 8; // 90 kHz H.264 clock or Opus sample count
+}
+message StationStatus {
+  enum Kind { CONNECTED = 0; READY = 1; CONTROL = 2; ACK = 3; STOPPED = 4; REJECTED = 5; REMOVED = 6; }
+  Kind kind = 1;
+  string source = 2;
+  string name = 3;
+  string error = 4;
+  uint64 received = 5;
+  string handle = 6;
+  uint32 viewers = 7;
+  uint32 kbps = 8;
+  bool active = 9;
+  ReceptionReport reception = 10;
+}
+message StationInfo {
+  string id = 1;
+  string name = 2;
+  bool online = 3;
+}
+message StationDirectory { repeated StationInfo stations = 1; }
 
 message ChannelListReq {
   string preview_id = 1; // Optional single still, never a source URL or a subscription.
@@ -498,6 +553,7 @@ message ChannelListReq {
 message ChannelListRes {
   repeated ChannelInfo channels = 1;
   bytes preview_jpeg = 2;
+  StationDirectory directory = 3;
 }
 
 message ChannelJoin {
@@ -542,7 +598,7 @@ message ChannelEvt {
 // Commands originate from the authenticated session. There are no client-side
 // grant, issue, credit or quota administration commands.
 message AccountRequest {
-  enum Action { STATUS = 0; BUY_PREMIUM = 1; RENEWAL = 2; BADGE = 3; BUY = 4; LIST = 5; GIFT = 6; RESET_USAGE = 7; SEND_CREDITS = 8; GIFT_PROFILE = 9; AVATAR = 10; END_PREMIUM = 11; }
+  enum Action { STATUS = 0; BUY_PREMIUM = 1; RENEWAL = 2; BADGE = 3; BUY = 4; LIST = 5; GIFT = 6; RESET_USAGE = 7; SEND_CREDITS = 8; GIFT_PROFILE = 9; AVATAR = 10; END_PREMIUM = 11; UNLOCK = 12; COLLECTION = 13; OVERLAY = 14; }
   Action action = 1;
   int64 item = 2;
   int64 seller = 3;  // 0 = primary issue
@@ -554,6 +610,14 @@ message AccountRequest {
   uint64 recipient = 9; // Gift, profile or credit transfer target
   int64 amount = 10; // Whole credits to transfer
   bytes photo = 11;
+  string unlock_password = 12;
+  int64 amount_hundredths = 13;
+  bytes collection_json = 14;
+  // OVERLAY uses photo for a new transparent PNG. Units are avatar diameters.
+  uint32 overlay_id = 15; // 0 = original laurel, 1..11 = bundled, 12 = custom
+  float overlay_scale = 16;
+  float overlay_x = 17;
+  float overlay_y = 18;
 }
 message AccountResult { bytes state_json = 1; string error = 2; }
 message AccountChanged {}
@@ -600,6 +664,7 @@ message Envelope {
     RtcSignal      rtc_signal       = 53;
     MediaState     media_state      = 54;
 
+    Huddle huddle = 66;
     MeetingCreate  meeting_create   = 60;
     MeetingCreated meeting_created  = 61;
     MeetingJoin    meeting_join     = 62;
@@ -617,6 +682,9 @@ message Envelope {
     ChannelLeave      channel_leave       = 84;
     ChannelEvt        channel_evt         = 85;
     ChannelBandwidth  channel_bandwidth   = 86;
+    StationPush station_push = 87;
+    StationStatus station_status = 88;
+    StationDirectory station_directory = 89;
 
     Error          error            = 99;
   }

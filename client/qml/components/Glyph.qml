@@ -8,6 +8,10 @@ Item {
     implicitWidth: size
     implicitHeight: size
     readonly property string outline: ({
+        home: "M3 10L12 3L21 10V20H15V13H9V20H3Z",
+        key: "M14 14A6 6 0 1 0 10 10L2 18V22H6V19H9V17H11ZM17 7h.01",
+        tag: "M3 3H12L21 12L12 21L3 12ZM8 8H8.01",
+        crown: "M2 6L7 11L12 4L17 11L22 6L19 17H5ZM6 20H18",
         up: "M12 20V4M5 11L12 4L19 11",
         down: "M12 4V20M5 13L12 20L19 13",
         minimize: "M4 12H20",
@@ -18,6 +22,7 @@ Item {
         more: "M5 12h.2M12 12h.2M19 12h.2",
         block: "M22 12A10 10 0 1 1 2 12A10 10 0 0 1 22 12M5 5L19 19",
         reply: "M10 4L2 11L10 18V14Q17 14 22 20Q21 9 10 8Z",
+        calendar: "M5 5H19Q21 5 21 7V19Q21 21 19 21H5Q3 21 3 19V7Q3 5 5 5ZM7 3V7M17 3V7M3 10H21M8 14H9M12 14H13M16 14H17M8 17H9M12 17H13",
         clock: "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12M12 6V12L16 14",
         hand: "M7 12V5A1.5 1.5 0 0 1 10 5V11V3A1.5 1.5 0 0 1 13 3V11V4A1.5 1.5 0 0 1 16 4V11V7A1.5 1.5 0 0 1 19 7V15A7 7 0 0 1 6 19L2 13Q1 10 4 10L7 13",
         heart: "M12 21L4 13C-3 6 7 -1 12 6C17 -1 27 6 20 13Z",

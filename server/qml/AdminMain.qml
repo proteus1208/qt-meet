@@ -20,7 +20,6 @@ ApplicationWindow {
     visible: true
     title: qsTr("QtMeet Server")
     DatabaseDialog { id: databaseDialog }
-    ActivityDialog { id: activityDialog }
     AppDialog {
         id: portsDialog
         objectName: "portsDialog"
@@ -48,7 +47,7 @@ ApplicationWindow {
                     Field {
                         id: field
                         Layout.preferredWidth: 115
-                        enabled: !Admin.running
+                        enabled: !Admin.running && !Admin.starting
                         validator: IntValidator { bottom: 1; top: 65535 }
                         Accessible.name: parent.modelData
                     }
@@ -73,7 +72,7 @@ ApplicationWindow {
                 ActionButton { text: qsTr("Close"); kind: "quiet"; onClicked: portsDialog.close() }
                 ActionButton {
                     text: qsTr("Save ports")
-                    enabled: !Admin.running
+                    enabled: !Admin.running && !Admin.starting
                     onClicked: {
                         const val = i => Number(portFields.itemAt(i).editor.text)
                         portError.text = Admin.configurePorts(val(0),val(1),val(2),val(3))
@@ -86,10 +85,10 @@ ApplicationWindow {
     color: theme.bg
 
     readonly property Theme theme: Theme {}
-    property int currentPage: 0
+    property int currentPage: 13
     readonly property bool narrow: width < 970
     readonly property var pages: [qsTr("Service"), qsTr("Library"), qsTr("Live streams"), qsTr("Users"),
-        qsTr("Settings"), qsTr("Automations"), qsTr("Audit"), qsTr("Pricing & gifts"), qsTr("Groups & channels"), qsTr("Messages"), qsTr("Storage"), qsTr("Network usage"), qsTr("Notice board"), qsTr("Statistics")]
+        qsTr("Settings"), qsTr("Automations"), qsTr("Audit"), qsTr("Pricing & gifts"), qsTr("Groups & channels"), qsTr("Messages"), qsTr("Storage"), qsTr("Network usage"), qsTr("Notice board"), qsTr("Home")]
     function messageUser(id) {
         currentPage = 9
         direct.selectPeer(id)
@@ -226,7 +225,7 @@ ApplicationWindow {
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
                             visible: !window.narrow
-                            text: Admin.running ? qsTr("Running") : qsTr("Stopped")
+                            text: Admin.starting ? qsTr("Starting…") : Admin.running ? qsTr("Running") : qsTr("Stopped")
                             color: Admin.running ? window.theme.success : window.theme.textMuted
                             font.pixelSize: 11
                             font.bold: true
@@ -237,14 +236,15 @@ ApplicationWindow {
                 ScrollView {
                     ScrollBar.vertical: ChatScrollBar {}
                     id: nav
+                    Layout.rightMargin:window.narrow ? -5 : -13
                     Layout.fillWidth: true; Layout.fillHeight: true
                     clip: true; contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     Column {
-                        width: nav.availableWidth
+                        width: nav.availableWidth-(window.narrow ? 5 : 13)
                         spacing: 3
                         Repeater {
-                            model: [0,3,8,9,12,1,2,10,11,13,7,5,6,4]
+                            model: [13,3,8,9,12,1,2,10,11,7,5,6,4]
                             Column {
                                 id: section
                                 required property int modelData
@@ -269,15 +269,29 @@ ApplicationWindow {
                                     readonly property string caption: window.pages[destination]
                                     objectName: "adminNav-"+destination
                                     width: parent.width
-                                    height: Math.min(42,Math.max(34,Math.floor((nav.availableHeight-(window.narrow ? 68 : 128))/14)))
+                                    height: Math.min(42,Math.max(34,Math.floor((nav.availableHeight-(window.narrow ? 68 : 128))/13)))
                                     alignLeft: !window.narrow
                                     font.pixelSize: 13
-                                    kind: window.currentPage===destination ? "selected" : "quiet"
+                                    kind: (window.currentPage===0?13:window.currentPage)===destination ? "selected" : "quiet"
                                     text: window.narrow ? "" : caption
                                     hint: caption
-                                    glyph: ["server","folder","live","people","settings","bolt","search","gift","announce","chat","storage","transfer","announce","activity"][destination]
+                                    glyph: ["server","folder","live","people","settings","bolt","search","gift","announce","chat","storage","transfer","announce","home"][destination]
+                                    Rectangle {
+                                        visible:section.modelData===9 && direct.unread>0
+                                        anchors.right:parent.right; anchors.rightMargin:window.narrow?1:10
+                                        y:window.narrow?0:(parent.height-height)/2
+                                        height:18; width:Math.max(18,counter.implicitWidth+10); radius:9
+                                        color:window.theme.danger
+                                        Label { id:counter; anchors.centerIn:parent; color:"white"; font.pixelSize:11; text:direct.unread>99?"99+":direct.unread }
+                                    }
+                                    Glyph {
+                                        visible:section.modelData===10 && storagePage.warning
+                                        anchors.right:parent.right; anchors.rightMargin:window.narrow?1:10
+                                        anchors.verticalCenter:parent.verticalCenter
+                                        name:"warning"; color:"#f6aa42"; size:17
+                                    }
                                     onClicked: {
-                                        if (destination===13) { activityDialog.open(); return }
+                                        if (destination===13) viewport.contentY=0
                                         if (destination===7) plans.tab=0
                                         window.currentPage=destination
                                         if (destination===2) Admin.refreshChannels()
@@ -333,7 +347,7 @@ ApplicationWindow {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.leftMargin: 28
-                    text: window.pages[window.currentPage]
+                    text: window.pages[window.currentPage===0 ? 13 : window.currentPage]
                     color: window.theme.text
                     font.pixelSize: 26
                     font.bold: true
@@ -357,7 +371,7 @@ ApplicationWindow {
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 contentWidth: Math.max(716,width)
-                contentHeight: Math.max(468,height)
+                contentHeight: Math.max(window.currentPage===0 || window.currentPage===13 ? dashboard.implicitHeight : 468,height)
                 ScrollBar.horizontal: ScrollBar {}
                 ScrollBar.vertical: ChatScrollBar {}
                 Connections {
@@ -367,10 +381,11 @@ ApplicationWindow {
                 StackLayout {
                 width: viewport.contentWidth
                 height: viewport.contentHeight
-                currentIndex: window.currentPage
+                currentIndex: window.currentPage===13 ? 0 : window.currentPage
 
-                // Service
+                // Service and analytics share a single scroll surface.
                 ColumnLayout {
+                    id:dashboard
                     spacing: 12
                     Item {
                         Layout.fillWidth: true
@@ -414,18 +429,22 @@ ApplicationWindow {
                             spacing: 10
                             Label {
                                 color: "white"
-                                text: Admin.running ? qsTr("Server is running") : qsTr("Server is stopped")
+                                text: Admin.starting ? qsTr("Starting server…") : Admin.running ? qsTr("Server is running") : qsTr("Server is stopped")
                                 font.pixelSize: 28
                                 font.weight: Font.DemiBold
                             }
                             Label {
-                                text: Admin.running ? Admin.listenInfo : qsTr("Start the server to let people sign in.")
+                                text: Admin.starting ? qsTr("Preparing the database and live services") : Admin.running ? Admin.listenInfo : qsTr("Start the server to let people sign in.")
                                 color: "white"
                             }
                             ActionButton {
                                 objectName: "toggleService"
-                                glyph: Admin.running ? "stop" : "play"
-                                text: Admin.running ? qsTr("Stop server") : qsTr("Start server")
+                                enabled: !Admin.starting
+                                implicitWidth:Admin.starting?150:142
+                                leftPadding:Admin.starting?38:12
+                                BusyIndicator { visible:Admin.starting; running:visible; width:25; height:25; x:7; anchors.verticalCenter:parent.verticalCenter }
+                                glyph: Admin.starting ? "" : Admin.running ? "stop" : "play"
+                                text: Admin.starting ? qsTr("Starting…") : Admin.running ? qsTr("Stop server") : qsTr("Start server")
                                 kind: Admin.running ? "danger" : "primary"
                                 onClicked: Admin.running ? Admin.stop() : Admin.start()
                             }
@@ -473,8 +492,7 @@ ApplicationWindow {
                     }
                     NetworkChart {
                         Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.minimumHeight: 124
+                        Layout.preferredHeight: 220
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -492,9 +510,10 @@ ApplicationWindow {
                                 color: window.theme.textMuted
                             }
                         }
-                        ActionButton { objectName: "openActivity"; text: qsTr("Server activity"); kind: "selected"; onClicked: activityDialog.open() }
+                        ActionButton { objectName: "openActivity"; text: qsTr("Server activity"); kind: "selected"; onClicked: { window.currentPage=13; Qt.callLater(()=>viewport.contentY=viewport.contentHeight-viewport.height) } }
                         ActionButton { text: qsTr("Choose folder"); onClicked: folderDialog.open() }
                     }
+                    ActivityDialog { id:activityDialog; Layout.fillWidth:true; Layout.preferredHeight:Math.max(560,Math.min(780,viewport.height-8)) }
                 }
 
                 // 1 — Library
@@ -573,39 +592,51 @@ ApplicationWindow {
                     spacing: window.theme.gapLg
 
                     RowLayout {
-                        Layout.fillWidth: true
-                        spacing: window.theme.gap
-                        Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: qsTr("Publish a live source or a looping video.")
-                            color: window.theme.textMuted
-                            font.pixelSize: 13
+                        id:streamTools
+                        readonly property bool compact:width<725
+                        Layout.fillWidth:true
+                        Layout.leftMargin:5; Layout.rightMargin:5
+                        spacing:8
+                        ActionButton {
+                            objectName:"manageStreamingServers"
+                            text:qsTr("Streaming servers (%1)").arg(Admin.streamingServers.length)
+                            glyph:"live"; kind:"selected"
+                            onClicked:stationManager.open()
                         }
                         ActionButton {
-                            text: qsTr("Refresh")
-                            onClicked: Admin.refreshChannels()
+                            glyph:"refresh"; hint:qsTr("Refresh channels"); kind:"quiet"
+                            onClicked:Admin.refreshChannels()
+                        }
+                        Item { Layout.fillWidth:true }
+                        ActionButton {
+                            objectName:"addVideoFile"
+                            glyph:"play"; text:streamTools.compact ? "" : qsTr("Loop video")
+                            hint:qsTr("Loop video files")
+                            onClicked:channelEditor.openMovie()
                         }
                         ActionButton {
-                            objectName: "addVideoFile"
-                            glyph: "play"; text: qsTr("Loop video")
-                            onClicked: channelEditor.openMovie()
+                            objectName:"addFeedGroup"
+                            text:streamTools.compact ? "" : qsTr("Add endpoint")
+                            hint:qsTr("Add network endpoint")
+                            glyph:"live"
+                            onClicked:channelEditor.openCreate(true)
                         }
                         ActionButton {
-                            objectName: "addFeedGroup"
-                            text: qsTr("Add endpoint")
-                            glyph: "live"
-                            onClicked: channelEditor.openCreate(true)
-                        }
-                        ActionButton {
-                            objectName: "addChannel"
-                            text: qsTr("Add channel")
-                            kind: "primary"
-                            glyph: "plus"
-                            onClicked: channelEditor.openCreate(false)
+                            objectName:"addChannel"
+                            text:qsTr("Add channel"); kind:"primary"; glyph:"plus"
+                            onClicked:channelEditor.openCreate(false)
                         }
                     }
 
+                    RowLayout {
+                        visible:!!stationManager.filterId
+                        Label {
+                            text:stationManager.filterName
+                            textFormat:Text.PlainText; elide:Text.ElideRight; font.bold:true
+                            Layout.fillWidth:true
+                        }
+                        ActionButton { text:qsTr("Show all channels"); onClicked:stationManager.filterId="" }
+                    }
                     GridView {
                         id: streams
                         objectName: "adminChannelTiles"
@@ -613,7 +644,7 @@ ApplicationWindow {
                         clip: true; cacheBuffer: 0
                         cellWidth: Math.floor((width-6)/Math.max(1,Math.floor((width-6)/310)))
                         cellHeight: Math.min(200,Math.round((cellWidth-34)*9/16))+220
-                        model: Admin.channels
+                        model: stationManager.filterId ? Admin.channels.filter(c=>c.stationId===stationManager.filterId) : Admin.channels
                         ScrollBar.vertical: ChatScrollBar {}
                         delegate: Item {
                             id: chDelegate
@@ -643,7 +674,9 @@ ApplicationWindow {
                                     }
                                     Label {
                                         Layout.fillWidth: true; color: window.theme.textMuted
-                                        text: qsTr("%1 viewers   ·   %2 kbps").arg(chDelegate.modelData.viewers || 0)
+                                        textFormat:Text.PlainText
+                                        text: (chDelegate.modelData.stationName ? chDelegate.modelData.stationName+"  ·  " : "") +
+                                              qsTr("%1 viewers   ·   %2 kbps").arg(chDelegate.modelData.viewers || 0)
                                               .arg(chDelegate.modelData.currentBandwidthKbps || chDelegate.modelData.bitrateKbps || Admin.defaultChannelBitrateKbps)
                                         font.pixelSize: 13; elide: Text.ElideRight
                                     }
@@ -656,6 +689,24 @@ ApplicationWindow {
                                         ToolTip.visible: details.hovered && truncated
                                         ToolTip.text: text
                                     }
+                                    RowLayout {
+                                        spacing:6
+                                        Glyph { name:"edit"; size:14; color:window.theme.accent }
+                                        Label {
+                                            Layout.fillWidth:true; elide:Text.ElideRight; color:window.theme.accent
+                                            text:"@"+(chDelegate.modelData.handle||"")
+                                        }
+                                        ToolTip.visible:handleHover.hovered
+                                        ToolTip.text:qsTr("Edit live channel ID")
+                                        HoverHandler { id:handleHover; cursorShape:Qt.PointingHandCursor }
+                                        TapHandler { onTapped:{
+                                            handleEditor.channel=chDelegate.modelData.id
+                                            suffix.text=(chDelegate.modelData.handle||"").slice(5)
+                                            handleError.text=""
+                                            handleEditor.open()
+                                            suffix.selectAll(); suffix.forceActiveFocus()
+                                        } }
+                                    }
                                     Toggle {
                                         objectName: "allowRecording-"+chDelegate.modelData.id
                                         text: qsTr("Allow recording")
@@ -665,12 +716,14 @@ ApplicationWindow {
                                     RowLayout {
                                         spacing: 8
                                         ActionButton {
-                                            text: chDelegate.modelData.running ? qsTr("Stop") : qsTr("Start")
+                                            visible: !chDelegate.modelData.stationId || !!chDelegate.modelData.receiving
+                                            text: chDelegate.modelData.running || chDelegate.modelData.receiving ? qsTr("Stop") : qsTr("Start")
                                             kind: chDelegate.modelData.running ? "secondary" : "primary"
                                             enabled: Admin.running
-                                            onClicked: chDelegate.modelData.running ? Admin.stopChannel(chDelegate.modelData.id) : Admin.startChannel(chDelegate.modelData.id)
+                                            onClicked: chDelegate.modelData.running || chDelegate.modelData.receiving ? Admin.stopChannel(chDelegate.modelData.id) : Admin.startChannel(chDelegate.modelData.id)
                                         }
                                         ActionButton {
+                                            visible: !chDelegate.modelData.stationId
                                             text: chDelegate.modelData.url ? qsTr("Edit group") : qsTr("Edit")
                                             onClicked: channelEditor.openEdit(chDelegate.modelData)
                                         }
@@ -686,9 +739,9 @@ ApplicationWindow {
                     }
 
                     Label {
-                        visible: Admin.channels.length === 0
+                        visible: streams.count === 0
                         Layout.alignment: Qt.AlignHCenter
-                        text: Admin.running
+                        text: stationManager.filterId ? qsTr("Add a channel from the paired streaming app.") : Admin.running
                               ? qsTr("No channels yet — press Add channel.")
                               : qsTr("Add channels now. Publishing starts with the server.")
                         color: window.theme.textDim
@@ -709,6 +762,8 @@ ApplicationWindow {
                 ScrollView {
                     ScrollBar.vertical: ChatScrollBar {}
                     id: settingsView
+                    readonly property bool loadFee: visible && Admin.running
+                    onLoadFeeChanged: if (loadFee) Qt.callLater(plans.submit,{op:"STATUS"})
                     clip: true
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     ColumnLayout {
@@ -722,13 +777,6 @@ ApplicationWindow {
                             uniformCellWidths: true
                             columnSpacing: 10
                             rowSpacing: 10
-                            ActionButton {
-                                Layout.fillWidth:true; alignLeft:true; glyph:"edit"
-                                kind:"selected"; text:qsTr("Free vs Premium")
-                                hint:qsTr("Compare prices, limits and profile features")
-                                enabled:Admin.running
-                                onClicked:{ window.currentPage=7; plans.tab=0; plans.comparePlans() }
-                            }
                             ActionButton {
                                 Layout.fillWidth: true; alignLeft: true
                                 objectName: "openAllowance"; text: qsTr("Pricing & usage")
@@ -749,24 +797,38 @@ ApplicationWindow {
                             }
                             ActionButton {
                                 Layout.fillWidth: true; alignLeft: true
-                                text: qsTr("Storage usage"); glyph: "folder"
-                                onClicked: window.currentPage=10
-                            }
-                            ActionButton {
-                                Layout.fillWidth: true; alignLeft: true
-                                objectName: "openPorts"; text: qsTr("Server ports"); glyph: "settings"
+                                enabled:!Admin.starting; objectName: "openPorts"; text: qsTr("Server ports"); glyph: "settings"
                                 onClicked: portsDialog.open()
                             }
                             ActionButton {
                                 Layout.fillWidth: true; alignLeft: true
-                                objectName: "openDatabase"; text: qsTr("Database settings"); glyph: "server"
+                                enabled:!Admin.starting; objectName: "openDatabase"; text: qsTr("Database settings"); glyph: "server"
                                 onClicked: databaseDialog.open()
                             }
                         }
-                        ActionButton {
-                            text: qsTr("Edit client header notices")
-                            glyph: "announce"; kind: "selected"
-                            onClicked: window.currentPage=12
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ColumnLayout {
+                                Layout.fillWidth:true; spacing:4
+                                Label { text:qsTr("Credit transfer fee"); font.weight:Font.DemiBold }
+                                Label {
+                                    Layout.fillWidth:true; wrapMode:Text.Wrap; color:window.theme.textMuted
+                                    text:plans.operation==="FEE" && plans.failed ? plans.feedback :
+                                         qsTr("Between users only · Current fee %1% · Rounded to 0.01 credit").arg(plans.planState.creditFee ?? 2)
+                                }
+                            }
+                            Field {
+                                id:feeField; objectName:"creditFee"; Layout.preferredWidth:70
+                                text:String(plans.planState.creditFee ?? 2)
+                                validator:IntValidator { bottom:0; top:99 }
+                                enabled:Admin.running && !plans.busy
+                            }
+                            Label {text:"%"}
+                            ActionButton {
+                                text:qsTr("Save fee")
+                                enabled:feeField.enabled && feeField.acceptableInput && Number(feeField.text)!==plans.planState.creditFee
+                                onClicked:plans.submit({op:"FEE",percent:Number(feeField.text)})
+                            }
                         }
                         RowLayout {
                             Layout.fillWidth: true
@@ -1015,6 +1077,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         controller: Admin
                         admin: true
+                        onNewsRequested:window.messageUser(Admin.newsAuthor())
                         visible: Admin.running
                         onVisibleChanged: if (visible && Admin.running) Admin.spaceAction("LIST")
                     }
@@ -1025,13 +1088,15 @@ ApplicationWindow {
                         color: window.theme.textMuted
                     }
                 }
-                AdminChat { id: direct; catalog: plans.planState.emoji || []; onComposeNews: newsDialog.open() }
+                AdminChat { id: direct; catalog: plans.planState.emoji || [] }
                 StoragePage { id: storagePage; onPolicyRequested:storagePolicy.open() }
                 NetworkUsagePage { onPricingRequested:allowances.open() }
                 NoticeBoard {
                     admin:true; provider:Admin; busy:plans.busy || !Admin.running
                     notices:plans.planState.notices || []
                     onVisibleChanged: if (visible) plans.submit({op:"STATUS"})
+                    Component { id:galleryWindow; ImageGallery {} }
+                    onGallery:(items,index)=>galleryWindow.createObject(window,{playlist:items,playlistIndex:index,visible:true})
                     onEdit: entry => noticeEditor.start(entry)
                     Connections {
                         target: Admin
@@ -1041,6 +1106,7 @@ ApplicationWindow {
                     }
                     NoticeEditor { id:noticeEditor }
                 }
+                Item {}
                 }
             }
         }
@@ -1093,6 +1159,35 @@ ApplicationWindow {
             }
         }
     }
+    AppDialog {
+        id:handleEditor
+        modal:true
+        parent:Overlay.overlay; anchors.centerIn:parent
+        title:qsTr("Live channel ID")
+        property string channel
+        width:Math.min(parent.width-24,440)
+        contentItem:ColumnLayout {
+            spacing:12
+            RowLayout {
+                Label { text:"@live-"; color:window.theme.accent; font.weight:Font.DemiBold }
+                Field { id:suffix; Layout.fillWidth:true; maximumLength:40; placeholderText:qsTr("studio_1"); validator:RegularExpressionValidator { regularExpression:/[A-Za-z0-9_]{1,40}/ } }
+            }
+            Label { text:qsTr("Use letters A–Z, digits and underscores only. The @live- prefix is added automatically. Changing the ID retires the previous link."); wrapMode:Text.Wrap; Layout.fillWidth:true; color:window.theme.textMuted }
+            Label { id:handleError; visible:!!text; color:window.theme.danger; wrapMode:Text.Wrap; Layout.fillWidth:true }
+            RowLayout {
+                Item { Layout.fillWidth:true }
+                ActionButton { text:qsTr("Cancel"); onClicked:handleEditor.close() }
+                ActionButton {
+                    text:qsTr("Save ID"); kind:"primary"; enabled:suffix.acceptableInput
+                    onClicked:{
+                        handleError.text=Admin.setStreamHandle(handleEditor.channel,suffix.text)
+                        if(!handleError.text) handleEditor.close()
+                    }
+                }
+            }
+        }
+    }
+    StreamingServers { id:stationManager }
     ChannelEditor { id: channelEditor }
 
     Rectangle {

@@ -6,14 +6,17 @@ import QtMeet
 
 Rectangle {
     id: tile
-    property var mediaChat: Chat
+    required property var mediaChat
+    property url localUrl
+    signal openRequested()
+    function urlForPlayback() { return mediaChat ? mediaChat.attachmentUrl(fileId) : localUrl }
     required property string fileId
     required property bool selected
     required property bool inView
     required property string fileName
     signal startPlayback()
     function openPlayer() {
-        if (fileId) Explorer.openMedia(Chat.attachmentUrl(fileId),fileName)
+        if (fileId) openRequested()
     }
     signal stopPlayback()
     color: "#11172a"
@@ -41,7 +44,7 @@ Rectangle {
         id: loadCover
         interval: 220
         running: true
-        onTriggered: if (tile.visible && tile.inView && tile.fileId && !tile.active)
+        onTriggered: if (tile.mediaChat && tile.visible && tile.inView && tile.fileId && !tile.active)
                          poster.source = tile.mediaChat.videoPoster(tile.fileId)
     }
     Connections {
@@ -103,7 +106,7 @@ Rectangle {
             function toggle() {
                 if (media.error) {
                     media.source = ""
-                    media.source = Chat.attachmentUrl(tile.fileId)
+                    media.source = tile.urlForPlayback()
                 }
                 if (playing) media.pause()
                 else {
@@ -117,7 +120,7 @@ Rectangle {
                 loops: MediaPlayer.Infinite
                 audioOutput: AudioOutput { id: sound; muted:!tile.selected }
                 Component.onCompleted: {
-                    source = Chat.attachmentUrl(tile.fileId)
+                    source = tile.urlForPlayback()
                     play()
                 }
             }

@@ -4,10 +4,15 @@
 
 #include <QFutureWatcher>
 #include <QJsonDocument>
+#include <QImageReader>
+#include <QBuffer>
 #include <QUrlQuery>
 #include <QUuid>
 #include <QUrl>
 #include <QTimer>
+#include <QCoreApplication>
+#include <QEvent>
+#include <QSettings>
 #include <utility>
 
 #include "common/EnvelopeFactory.h"
@@ -20,6 +25,9 @@ SessionController::SessionController(NetworkClient *network, QObject *parent)
     : QObject(parent)
     , m_network(network)
 {
+    m_idle.setSingleShot(true);
+    connect(&m_idle,&QTimer::timeout,this,&SessionController::lock);
+    connect(this,&SessionController::lockChanged,this,&SessionController::publishChatFocus);
     m_presenceHeartbeat=new QTimer(this);
     m_presenceHeartbeat->setInterval(25000);
     connect(m_presenceHeartbeat,&QTimer::timeout,this,&SessionController::publishChatFocus);
@@ -56,6 +64,79 @@ SessionController::SessionController(NetworkClient *network, QObject *parent)
     });
 }
 
+void SessionController::setIdleMinutes(int minutes)
+{
+    if (!m_loggedIn || m_locked) return;
+    m_idleMinutes=qBound(0,minutes,1440);
+    QSettings().setValue(m_lockKey+"/minutes",m_idleMinutes);
+    Q_EMIT idleChanged();
+    resetIdle();
+}
+
+void SessionController::resetIdle()
+{
+    m_idle.stop();
+    if (!m_loggedIn || m_locked || !m_idleMinutes) {
+        QCoreApplication::instance()->removeEventFilter(this);
+        return;
+    }
+    QCoreApplication::instance()->installEventFilter(this);
+    m_idle.start(m_idleMinutes*60000);
+}
+
+bool SessionController::eventFilter(QObject *,QEvent *event)
+{
+    if (m_loggedIn && !m_locked && m_idleMinutes && event->spontaneous()) {
+        switch (event->type()) {
+        case QEvent::KeyPress: case QEvent::MouseButtonPress: case QEvent::MouseMove:
+        case QEvent::TouchBegin: case QEvent::TouchUpdate: case QEvent::Wheel:
+            m_idle.start(); break;
+        default: break;
+        }
+    }
+    return false;
+}
+
+void SessionController::lock()
+{
+    if (m_loggedIn && !m_locked) {
+        m_locked=true;
+        QSettings().setValue(m_lockKey+"/locked",true);
+        resetIdle();
+        Q_EMIT lockChanged();
+    }
+}
+
+void SessionController::unlock(const QString &password)
+{
+    if (!m_locked || !m_loggedIn || m_unlocking || password.isEmpty()) return;
+    auto env=EnvelopeFactory::request();
+    env.mutable_account_request()->set_action(proto::AccountRequest::UNLOCK);
+    env.mutable_account_request()->set_unlock_password(password.toStdString());
+    auto *watcher=new QFutureWatcher<proto::Envelope>(this);
+    m_unlocking=true;
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,epoch=m_accountSession] {
+        watcher->deleteLater();
+        if (m_accountSession!=epoch) return;
+        m_unlocking=false;
+        QString reason=tr("Unlock failed. Check the connection and server version.");
+        try {
+            const auto reply=watcher->result();
+            const auto &result=reply.account_result();
+            if (!result.error().empty()) reason=QString::fromStdString(result.error());
+            else if (result.state_json()==R"({"unlocked":true})") {
+                QSettings().remove(m_lockKey+"/locked");
+                m_locked=false;
+                resetIdle();
+                Q_EMIT lockChanged();
+                return;
+            }
+        } catch (const std::exception &) {}
+        Q_EMIT unlockFailed(reason);
+    });
+    watcher->setFuture(m_network->request(env,10000));
+}
+
 void SessionController::chatViewDestroyed(QObject *source)
 {
     if (m_focusedChats.remove(source) && m_focusedChats.isEmpty()) publishChatFocus();
@@ -72,7 +153,7 @@ void SessionController::setChatFocused(QObject *source,bool active)
 
 void SessionController::publishChatFocus()
 {
-    const bool active=!m_focusedChats.isEmpty();
+    const bool active=!m_locked && !m_focusedChats.isEmpty();
     if (!active || !m_loggedIn) m_presenceHeartbeat->stop();
     if (!m_loggedIn) return;
     if (active && !m_presenceHeartbeat->isActive()) m_presenceHeartbeat->start();
@@ -288,10 +369,12 @@ void SessionController::login(const QString &username, const QString &password)
 }
 
 void SessionController::registerUser(const QString &username, const QString &displayName,
-                                     const QString &password)
+                                     const QString &password, const QString &birthday, const QString &organization)
 {
     if (m_busy || m_loggedIn) return;
     m_retry.reset();
+    m_birthday=birthday.trimmed();
+    m_organization=organization.simplified();
     m_registering = true;
     m_registrationName = displayName;
     m_usingSaved = m_remember = false;
@@ -358,7 +441,7 @@ void SessionController::requestGifts(qint64 peer)
     watcher->setFuture(m_network->request(e));
 }
 
-QString SessionController::portrait(qint64 peer,qint64 version)
+QVariantMap SessionController::portrait(qint64 peer,qint64 version)
 {
     if (!m_loggedIn || peer<=0 || version<=0) return {};
     const auto key=QString::number(peer)+"/"+QString::number(version);
@@ -377,10 +460,9 @@ QString SessionController::portrait(qint64 peer,qint64 version)
         try {
             const auto reply=watcher->result();
             const auto data=QJsonDocument::fromJson(QByteArray::fromStdString(reply.account_result().state_json())).toVariant().toMap();
-            const auto image=data.value("picture").toString();
-            if (image.isEmpty()) return;
-            m_portraits.insert(key,new QString(image));
-            Q_EMIT portraitReady(peer,version,image);
+            if (!data.contains("picture")) return;
+            m_portraits.insert(key,new QVariantMap(data));
+            Q_EMIT portraitReady(peer,version,data);
         } catch (const std::exception &) {
             // Leave initials visible. A later view can retry this portrait.
         }
@@ -400,19 +482,52 @@ void SessionController::accountAction(const QVariantMap &request)
     r->set_item(request.value("item").toLongLong());
     r->set_seller(request.value("seller").toLongLong());
     if (op==proto::AccountRequest::GIFT_PROFILE) return;
+    if (op==proto::AccountRequest::COLLECTION)
+        r->set_collection_json(QJsonDocument::fromVariant(request.value("collection")).toJson(QJsonDocument::Compact).toStdString());
+    if (op==proto::AccountRequest::OVERLAY) {
+        r->set_overlay_id(request.value("preset").toUInt());
+        r->set_overlay_scale(request.value("scale",1.2).toFloat());
+        r->set_overlay_x(request.value("x").toFloat());
+        r->set_overlay_y(request.value("y").toFloat());
+        const auto url=request.value("source").toUrl();
+        if (r->overlay_id()==12 && !url.isEmpty()) {
+            QImageReader reader(url.toLocalFile());
+            reader.setAutoTransform(true);
+            const auto size=reader.size();
+            QImage image;
+            if (url.isLocalFile() && !size.isEmpty() && qint64(size.width())*size.height()<=64000000)
+                image=reader.read();
+            if (image.width()>256 || image.height()>256)
+                image=image.scaled(256,256,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+            QBuffer png;
+            png.open(QIODevice::WriteOnly);
+            if (image.isNull() || !image.convertToFormat(QImage::Format_ARGB32).save(&png,"PNG") || png.size()>290000) {
+                Q_EMIT accountResult(tr("Choose a readable frame image under 64 megapixels."),true);
+                return;
+            }
+            r->set_photo(png.data().toStdString());
+        }
+    }
     if (op==proto::AccountRequest::AVATAR) {
         proto::SpaceRequest image;
-        if (!prepareSpacePhoto(&image,request.value("source").toUrl())) {
+        if (!prepareSpacePhoto(&image,request.value("source").toUrl(),request.value("zoom",1).toDouble(),
+                               request.value("x",0.5).toDouble(),request.value("y",0.5).toDouble())) {
             Q_EMIT accountResult(tr("Choose a readable image under 64 megapixels."),true);
             return;
         }
         r->set_photo(image.photo());
     }
-    r->set_amount(request.value("amount").toLongLong());
+    if (op==proto::AccountRequest::SEND_CREDITS && request.contains("hundredths"))
+        r->set_amount_hundredths(request.value("hundredths").toLongLong());
+    else r->set_amount(request.value("amount").toLongLong());
     r->set_recipient(request.value("recipient").toULongLong());
     r->set_price(request.value("price").toLongLong());
     r->set_quantity(request.value("quantity").toInt());
-    r->set_enabled(request.value("enabled").toBool());
+    // Avatar source URLs are validated by prepareSpacePhoto above. Preserve
+    // all pixels of bundled emoji even when an older view omits the flag.
+    r->set_enabled(op==proto::AccountRequest::AVATAR
+                   ? request.value("source").toUrl().scheme()=="image"
+                   : request.value("enabled").toBool());
     r->set_badge(request.value("badge").toString().toStdString());
     r->set_request_id(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
     m_accountBusy=true;
@@ -443,6 +558,9 @@ void SessionController::clearSession()
 {
     m_reconnect = false;
     m_loggedIn = false;
+    m_idle.stop();
+    m_unlocking=false;
+    if (m_locked) { m_locked=false; Q_EMIT lockChanged(); }
     ++m_accountSession;
     m_account.clear();
     m_portraits.clear();
@@ -523,7 +641,11 @@ void SessionController::dial()
         req->set_username(m_pending.username.toStdString());
         req->set_password(m_pending.password.toStdString());
         req->set_register_new(m_registering);
-        if (m_registering) req->set_display_name(m_registrationName.toStdString());
+        if (m_registering) {
+            req->set_display_name(m_registrationName.toStdString());
+            req->set_birthday(m_birthday.toStdString());
+            req->set_organization(m_organization.toStdString());
+        }
         req->set_client_version("0.1.0");
 
         auto *watcher = new QFutureWatcher<proto::Envelope>(this);
@@ -611,6 +733,13 @@ void SessionController::onLoginReply(const proto::Envelope &reply)
     for (int i = res.recent_chats_size() - 1; i >= 0; --i)
         Q_EMIT recentChat(res.recent_chats(i));
     m_loggedIn = true;
+    m_lockKey="privacy/"+QString::fromLatin1((m_serverHost.toLower()+":"+QString::number(m_serverPort)+"/"+QString::number(userId())).toUtf8().toHex());
+    m_idleMinutes=qBound(0,QSettings().value(m_lockKey+"/minutes",0).toInt(),1440);
+    m_locked=m_usingSaved && (m_idleMinutes || QSettings().value(m_lockKey+"/locked").toBool());
+    if (!m_locked) QSettings().remove(m_lockKey+"/locked");
+    Q_EMIT idleChanged();
+    Q_EMIT lockChanged();
+    resetIdle();
     m_error.clear();
     Q_EMIT errorChanged();
     Q_EMIT sessionChanged();

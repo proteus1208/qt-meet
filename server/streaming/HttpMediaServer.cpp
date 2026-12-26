@@ -116,12 +116,22 @@ QString HttpMediaServer::baseUrl() const
     return m_baseUrl;
 }
 
-QString HttpMediaServer::issueToken(UserId user)
+QString HttpMediaServer::issueToken(UserId user,ConnId conn)
 {
     const QString token = Ids::uuid();
     QWriteLocker locker(&m_lock);
+    if (conn) {
+        m_tokens.remove(m_connectionTokens.take(conn));
+        m_connectionTokens.insert(conn,token);
+    }
     m_tokens.insert(token, user);
     return token;
+}
+
+void HttpMediaServer::revokeConnection(ConnId conn)
+{
+    QWriteLocker locker(&m_lock);
+    m_tokens.remove(m_connectionTokens.take(conn));
 }
 
 void HttpMediaServer::revokeToken(const QString &token)
@@ -181,6 +191,7 @@ void HttpMediaServer::handleClient(QTcpSocket *socket)
     }
     socket->setProperty("qm_handled", true);
     Q_EMIT requestReceived();
+    connect(socket,&QTcpSocket::bytesWritten,this,[this](qint64 bytes){ Q_EMIT traffic(bytes,false); });
     if (req.path.startsWith("/api/v1/")) {
         beginBotRequest(socket,req);
         return;
@@ -296,6 +307,7 @@ void HttpMediaServer::writeResponse(QTcpSocket *socket, int status, const QByteA
         msg += "\r\n";
     }
     msg += "\r\n";
+    if (status>=400) Q_EMIT traffic(0,true);
     socket->write(msg);
     if (!body.isEmpty())
         socket->write(body);
@@ -317,6 +329,7 @@ void HttpMediaServer::serveHosted(QTcpSocket *socket, const QString &relativePat
                                   const HttpRequest &request)
 {
     if (tokenFromRequest(request) == 0) {
+        qWarning()<<"File request rejected: invalid or expired session";
         writeStatus(socket, 401, statusReason(401));
         return;
     }
@@ -453,6 +466,7 @@ void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolute
     // A decoder often opens the full file, reads only its header and seeks.
     // Charge the bytes queued, never the entire requested range on open.
     if (payer && m_storage && !m_storage->meter(payer,category,1,qMin<qint64>(length,65536),true).result()) {
+        qWarning()<<"Media allowance reached for user"<<payer<<category;
         writeStatus(socket,429,statusReason(429));
         return;
     }
@@ -502,6 +516,7 @@ void HttpMediaServer::serveFileRange(QTcpSocket *socket, const QString &absolute
             if (chunk.isEmpty() || (payer && m_storage && !m_storage->meter(payer,category,
                     socket->property("qm_metered").toBool()?0:1,chunk.size()).result()) ||
                     socket->write(chunk) != chunk.size()) {
+                qWarning()<<"File stream interrupted for user"<<payer<<"at byte"<<file->pos()<<socket->errorString();
                 socket->abort();
                 return;
             }

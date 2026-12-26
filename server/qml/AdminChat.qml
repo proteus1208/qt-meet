@@ -14,8 +14,10 @@ Rectangle {
     readonly property Theme theme: Theme {}
     property var inbox: []
     property var catalog: []
-    signal composeNews()
     property var peer: 0
+    property var playingId:0
+    onPeerChanged: playingId=0
+    Component { id:mediaWindow; ImageGallery {} }
     readonly property bool news: !!peer && Admin.running && peer===Admin.newsAuthor()
     property var history: []
     property var drafts: ({})
@@ -104,7 +106,8 @@ Rectangle {
         return contacts.map(u => ({user: u, chat: last.get(u.id)}))
                        .sort((a,b) => (b.chat?.time || 0) - (a.chat?.time || 0))
     }
-    readonly property var current: news ? {name:qsTr("Admin news")} : Admin.onlineUsers.find(u => u.id === peer && u.approved)
+    readonly property var newsSpace:Admin.spaces.find(s=>s.news)
+    readonly property var current: news ? {name:qsTr("Admin news"),picture:newsSpace?.picture || ""} : Admin.onlineUsers.find(u => u.id === peer && u.approved)
     color: theme.surface
     border.color: theme.border
     radius: theme.radius
@@ -145,10 +148,13 @@ Rectangle {
         }
     }
     onActiveChanged: if (active) {
+        if (!newsSpace) Admin.spaceAction("LIST")
         Admin.loadInbox()
         if (peer) Admin.loadThread(peer)
     }
-    Timer { running: root.active; repeat: true; interval: 1800; onTriggered: Admin.loadInbox() }
+    readonly property int unread:inbox.reduce((sum,row)=>sum+Number(row.unread||0),0)
+    Timer { id:inboxRefresh; interval:160; onTriggered:if(Admin.running) Admin.loadInbox() }
+    Timer { running: Admin.running; repeat:true; interval:root.active ? 1800 : 15000; onTriggered:Admin.loadInbox() }
     Connections {
         target: Admin
         function onAttachmentFinished(id,sent) {
@@ -161,9 +167,11 @@ Rectangle {
             }
         }
         function onDirectChanged(room) {
+            if (!inboxRefresh.running) inboxRefresh.start()
             if (root.active && root.history.length && room===root.history[0].room) refresh.restart()
         }
         function onRunningChanged() {
+            if (Admin.running) inboxRefresh.restart()
             if (!Admin.running) {
                 root.uploading=0
                 root.peer = 0
@@ -178,11 +186,11 @@ Rectangle {
             }
         }
         function onInboxReady(rows) {
-            if (!root.active || JSON.stringify(rows) === JSON.stringify(root.inbox)) return
+            if (!Admin.running || JSON.stringify(rows) === JSON.stringify(root.inbox)) return
             const previous = root.inbox.find(r => r.peer === root.peer)
             const latest = rows.find(r => r.peer === root.peer)
             root.inbox = rows
-            if (root.peer && !root.loading && (latest?.lastId !== previous?.lastId || latest?.preview !== previous?.preview))
+            if (root.active && root.peer && !root.loading && (latest?.lastId !== previous?.lastId || latest?.preview !== previous?.preview))
                 Admin.loadThread(root.peer)
         }
         function onThreadReady(id,before,rows) {
@@ -267,27 +275,23 @@ Rectangle {
             Rectangle {
                 objectName: "adminNews"
                 Layout.fillWidth:true; implicitHeight:66; radius:root.theme.radiusSm
-                color: root.news ? root.theme.accentSoft : hover.hovered ? root.theme.surfaceHover : root.theme.surfaceAlt
+                color: root.news ? root.theme.accentSoft : hover.hovered ? root.theme.surfaceHover : "transparent"
                 HoverHandler { id:hover }
                 TapHandler { onTapped:root.selectPeer(Admin.newsAuthor()) }
                 RowLayout {
                     anchors.fill:parent; anchors.margins:9; spacing:9
-                    Rectangle {
-                        implicitHeight:38; implicitWidth:38; radius:19; color:root.theme.accentSoft
-                        Glyph { anchors.centerIn:parent; name:"announce"; size:19; color:root.theme.accent }
-                    }
+                    Avatar { size:42; name:qsTr("Admin news"); picture:root.newsSpace?.picture || "" }
                     ColumnLayout {
                         Layout.fillWidth:true; spacing:3
-                        Label { Layout.fillWidth:true; elide:Text.ElideRight; text:qsTr("Admin news"); font.bold:true; color:root.theme.text }
+                        RowLayout {
+                            Glyph { name:"announce"; size:16; color:root.theme.accent }
+                            Label { Layout.fillWidth:true; elide:Text.ElideRight; text:qsTr("Admin news"); font.bold:true; color:root.theme.text }
+                        }
                         RowLayout {
                             spacing:4
                             Glyph { name:"pin"; size:13; color:root.theme.textMuted }
                             Label { Layout.fillWidth:true; elide:Text.ElideRight; text:qsTr("All members"); color:root.theme.textMuted; font.pixelSize:12 }
                         }
-                    }
-                    ActionButton {
-                        glyph:"plus"; hint:qsTr("Add a news post"); kind:"quiet"; enabled:Admin.running
-                        onClicked:root.composeNews()
                     }
                 }
             }
@@ -296,6 +300,7 @@ Rectangle {
                 Layout.fillHeight: true
                 clip: true
                 spacing: 2
+                Layout.rightMargin:-9
                 model: root.recipients
                 reuseItems: true
                 ScrollBar.vertical: ChatScrollBar {}
@@ -304,7 +309,7 @@ Rectangle {
                     required property var modelData
                     readonly property var person: modelData.user
                     readonly property var chat: modelData.chat
-                    width: ListView.view.width
+                    width: ListView.view.width-9
                     height: 66
                     padding: 9
                     onClicked: root.selectPeer(person.id)
@@ -315,7 +320,7 @@ Rectangle {
                     }
                     contentItem: RowLayout {
                         spacing: 10
-                        Avatar { size:42; name:contact.person.name; seed:contact.person.id; presence:contact.person.online ? 1 : 0 }
+                        UserAvatar { size:42; person:contact.person; presence:contact.person.online ? 1 : 0 }
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
@@ -324,7 +329,7 @@ Rectangle {
                                 Label {
                                     Layout.maximumWidth: Math.max(40,contact.width-88-(contact.chat ? 40 : 0)-(roles.visible ? roles.implicitWidth : 0))
                                     elide: Text.ElideRight; textFormat: Text.PlainText
-                                    text: contact.person.name; font.weight: Font.DemiBold; color: root.theme.text
+                                    text: contact.person.name+(contact.person.premium?"  ⭐":""); font.weight: Font.DemiBold; color: root.theme.text
                                 }
                                 RoleTag { id:roles; value:contact.person.roleName || ""; Layout.maximumWidth:Math.min(92,contact.width*0.26) }
                                 Item { Layout.fillWidth:true }
@@ -382,7 +387,8 @@ Rectangle {
                     Layout.leftMargin:16; Layout.rightMargin:12
                     Layout.preferredHeight:68
                     spacing:11
-                    Avatar { size:44; name:root.current?.name || ""; seed:root.peer }
+                    UserAvatar { visible:!root.news; size:44; person:root.current }
+                    Avatar { visible:root.news; size:44; name:qsTr("Admin news"); picture:root.newsSpace?.picture || "" }
                     ColumnLayout {
                         Layout.fillWidth:true
                         spacing:3
@@ -391,7 +397,7 @@ Rectangle {
                             Label {
                                 Layout.maximumWidth:Math.max(45,list.width-170-(tag.visible ? tag.implicitWidth : 0))
                                 elide:Text.ElideRight; textFormat:Text.PlainText
-                                text:root.current?.name || ""; color:root.theme.text; font.pixelSize:16; font.weight:Font.DemiBold
+                                text:(root.current?.name || "")+(root.current?.premium?"  ⭐":""); color:root.theme.text; font.pixelSize:16; font.weight:Font.DemiBold
                             }
                             RoleTag { id:tag; value:root.current?.roleName || "" }
                             Item { Layout.fillWidth:true }
@@ -468,7 +474,8 @@ Rectangle {
                             required property int index
                             required property var modelData
                             readonly property bool mine:!!modelData.mine
-                            readonly property string emojiImage:!modelData.file && !modelData.deleted ? Emoji.source((modelData.text||"").trim(),root.catalog) : ""
+                            readonly property bool visual:mediaItem.visual && !!modelData.file
+                            readonly property bool overlayTime:visual && !body.visible && !reactions.visible
                             readonly property var previous:root.shown[index-1]
                             readonly property bool first:!root.together(previous,modelData)
                             readonly property bool last:!root.together(modelData,root.shown[index+1])
@@ -489,23 +496,18 @@ Rectangle {
                                 leftPadding:13; rightPadding:13; topPadding:4; bottomPadding:4
                                 background:Rectangle { color:root.theme.surfaceHover; radius:15 }
                             }
-                            Rectangle {
+                            MessageBubble {
                                 id:bubble
                                 anchors.bottom:parent.bottom
                                 x:msg.mine ? msg.width-width-21 : 21
-                                width:Math.min(msg.width*0.79,Math.max(msg.modelData.file ? 246 : 92,body.implicitWidth+stamp.width+30,
+                                width:Math.min(msg.width*0.79,Math.max(msg.modelData.file ? 300 : body.singleEmoji ? 92 : stamp.width+24,body.implicitWidth+stamp.width+30,
                                     quote.visible ? 215 : 0,reactions.visible ? reactions.implicitWidth+stamp.width+31 : 0))
-                                height:Math.max(34,inside.implicitHeight+12)
-                                radius:root.theme.bubbleRadius
-                                topRightRadius:msg.mine && !msg.first ? 5 : radius
-                                topLeftRadius:!msg.mine && !msg.first ? 5 : radius
-                                bottomRightRadius:msg.mine ? (msg.last ? 0 : 5) : radius
-                                bottomLeftRadius:!msg.mine ? (msg.last ? 0 : 5) : radius
-                                color:msg.emojiImage ? "transparent" : msg.mine ? root.theme.bubbleOut : root.theme.bubbleIn
-                                MessageTail { visible:msg.last && !msg.emojiImage; outgoing:msg.mine; fill:bubble.color }
+                                height:msg.visual ? inside.implicitHeight : Math.max(34,inside.implicitHeight+12)
+                                theme:root.theme; outgoing:msg.mine; first:msg.first; last:msg.last
+                                visual:msg.visual; singleEmoji:body.singleEmoji
                                 Column {
                                     id:inside
-                                    x:10; y:6; width:parent.width-20; spacing:3
+                                    x:msg.visual ? 0 : 10; y:msg.visual ? 0 : 6; width:parent.width-2*x; spacing:msg.visual ? 0 : 3
                                     Label {
                                         id:quote
                                         visible:!!msg.modelData.replyId
@@ -516,38 +518,34 @@ Rectangle {
                                         background:Rectangle { radius:6; color:root.theme.accentSoft; Rectangle { width:3; height:parent.height; color:root.theme.accent } }
                                         TapHandler { onTapped:root.jump(msg.modelData.replyId) }
                                     }
-                                    Image {
-                                        visible:!!source.toString()
-                                        width:parent.width; height:visible ? Math.min(155,Math.max(54,implicitHeight*width/Math.max(1,implicitWidth))) : 0
-                                        source:msg.modelData.photo
-                                        sourceSize:Qt.size(480,320)
-                                        fillMode:Image.PreserveAspectFit; asynchronous:true; autoTransform:true
-                                        TapHandler { onTapped:root.download(msg.modelData) }
+                                    MessageAttachment {
+                                        id:mediaItem
+                                        width:parent.width; visible:!!msg.modelData.file
+                                        mediaChat:null
+                                        fileId:msg.modelData.fileId || ""
+                                        fileName:msg.modelData.file || ""
+                                        mime:msg.modelData.mime || ""
+                                        size:msg.modelData.fileSize || 0
+                                        localUrl:msg.modelData.mediaUrl || ""
+                                        selected:root.playingId===msg.modelData.id
+                                        inView:root.visible && !!root.Window.window?.visible && root.Window.window.visibility!==Window.Minimized && msg.y+msg.height>list.contentY && msg.y<list.contentY+list.height
+                                        onPlay:root.playingId=msg.modelData.id
+                                        onStop:root.playingId=0
+                                        onDownload:root.download(msg.modelData)
+                                        onOpen:movie=>{
+                                            if (localUrl.toString()) mediaWindow.createObject(root,{playlist:[{name:fileName,url:localUrl}],playlistIndex:0,video:movie,visible:true})
+                                        }
                                     }
-                                    ActionButton {
-                                        visible:!!msg.modelData.file; implicitHeight:34
-                                        width:parent.width; glyph:"download"; iconSize:17; font.pixelSize:13
-                                        text:msg.modelData.file; hint:qsTr("Save attachment")
-                                        onClicked:root.download(msg.modelData)
-                                    }
-                                    Image {
-                                        anchors.horizontalCenter:parent.horizontalCenter
-                                        width:68; height:68; smooth:true; mipmap:true
-                                        source:msg.emojiImage; visible:!!msg.emojiImage
-                                    }
-                                    TextEdit {
+                                    MessageText {
                                         id:body
-                                        font.family:Qt.platform.os==="windows" ? "Segoe UI" : Qt.application.font.family
-                                        width:parent.width
-                                        readOnly:true; selectByMouse:true
-                                        wrapMode:TextEdit.Wrap; font.pixelSize:14
-                                        readonly property string raw:msg.emojiImage ? "" : msg.modelData.deleted ? qsTr("Message deleted") : msg.modelData.text
-                                        readonly property var rendered:Emoji.inlineMessage(raw,root.catalog,20,Screen.devicePixelRatio)
-                                        textFormat:TextEdit.RichText
-                                        text:raw ? '<span style="white-space:pre-wrap">'+(rendered?.html || Emoji.escapeText(raw))+'</span>' : ""
-                                        visible:!!text
-                                        color:root.theme.text; font.italic:msg.modelData.deleted
-                                        Keys.onPressed:event=>Emoji.copySelection(event,body,Shell,rendered)
+                                        theme:root.theme; catalog:root.catalog
+                                        visible:!!raw
+                                        deleted:!!msg.modelData.deleted
+                                        raw:deleted ? qsTr("Message deleted") : msg.modelData.text || ""
+                                        onMention:handle=>{
+                                            const user=Admin.onlineUsers.find(u=>u.approved && u.username.toLowerCase()===handle.toLowerCase())
+                                            if (user) root.selectPeer(user.id)
+                                        }
                                     }
                                     Row {
                                         id:reactions
@@ -578,17 +576,18 @@ Rectangle {
                                     }
                                     Item {
                                         width:1
-                                        height:!reactions.visible && (!body.visible || body.lineCount>1 || body.contentWidth+stamp.width+8>body.width) ? stamp.height : 0
+                                        height:!msg.overlayTime && !reactions.visible && (!body.visible || body.singleEmoji || body.lastRight+stamp.width+8>body.width) ? stamp.height : 0
                                     }
                                 }
+                                Rectangle { visible:msg.overlayTime; anchors.fill:stamp; anchors.margins:-4; radius:9; color:"#a4091626" }
                                 Row {
                                     id:stamp
                                     anchors.right:parent.right; anchors.rightMargin:8
-                                    anchors.bottom:parent.bottom; anchors.bottomMargin:6
+                                    anchors.bottom:parent.bottom; anchors.bottomMargin:msg.overlayTime ? (mediaItem.video ? 48 : 10) : 6
                                     spacing:4
                                     Label {
                                         text:(msg.modelData.edited && !msg.modelData.deleted ? qsTr("edited ") : "")+Qt.formatTime(msg.sent,"h:mm AP")
-                                        color:root.theme.textMuted; font.pixelSize:11
+                                        color:msg.overlayTime ? "white" : root.theme.textMuted; font.pixelSize:13
                                     }
                                     Glyph {
                                         visible:msg.mine && !msg.modelData.deleted && !root.news

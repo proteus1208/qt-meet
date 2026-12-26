@@ -4,11 +4,11 @@ The Qt 6.11.1 kit and the packaged native libraries require 64-bit Windows. The 
 
 See the [Windows compatibility review](WindowsCompatibility.md) for the binary dependencies, hardware constraints and options for older PCs.
 
-## Upgrade or reinstall 1.0.19
+## Upgrade or reinstall 1.0.20
 
-1. Stop the server, exit both apps including their tray icons and take a restorable backup. Preserve the active `server.ini`, the entire configured data directory, any external TLS key and certificate, and files referenced by live channels. The normal profile is `%APPDATA%\QtMeet\QtMeetServer` with a `data` subfolder. Check for a custom `--config` path and `dataDir`. For PostgreSQL, take a database backup separately with the database administrator's usual tools. Keep the backup outside the installation and data folders.
-2. Install the server first. A verified earlier combined installation upgrades in place. Keep every previously installed component selected. Setup blocks duplicate copies, downgrades and changing the directory during an upgrade. If you already uninstalled the app, reinstall under the original Windows account and check its settings before starting the service. An older standalone installation must be removed separately after backup.
-3. Confirm the original database and data directory. Version 1.0.19 uses schema 18. See [the storage guide](Storage.md) before upgrading a server with existing uploads. If the data itself was deleted, restore the matching database, attachments and configuration first. An empty database creates a blank installation. Changing SQLite to PostgreSQL selects another database and does not transfer existing records.
+1. Stop the server, exit all three apps including their tray icons and take a restorable backup. Preserve the active `server.ini`, the entire configured data directory, any external TLS key and certificate, and files referenced by live channels. The normal profile is `%APPDATA%\QtMeet\QtMeetServer` with a `data` subfolder. Check for a custom `--config` path and `dataDir`. For PostgreSQL, take a database backup separately with the database administrator's usual tools. Keep the backup outside the installation and data folders.
+2. If the combined QtMeet package is installed, uninstall it after taking the backup. Install the server first. Add the client and Streaming Server on the computers that need them. Each standalone installer uses its own folder, upgrade check and uninstall entry. Future upgrades of the same standalone app reuse its installation folder.
+3. Confirm the original database and data directory. Version 1.0.20 applies pending migrations through schema 23. Use matching builds for all three apps. See [the storage guide](Storage.md) before upgrading a server with existing uploads. If the data itself was deleted, restore the matching database, attachments and configuration first. An empty database creates a blank installation. Changing SQLite to PostgreSQL selects another database and does not transfer existing records.
 4. Start the service to apply pending migrations before it opens network listeners. To do this separately while stopped, use **Settings → Database settings → Set up or migrate** and check the reported version. Save any intended connection changes. Schema 14 adds a gift-sender index. A system upgrading from before version 13 also clears the legacy role label `Member` on ordinary accounts, including explicitly assigned labels with that exact text.
 5. Verify that a known account, older messages, a file and channel settings are available. Update the clients before using separate presentation cards. Make a test call with both cameras active, share a window, turn the camera off and back on, then stop sharing. The screen should stay visible throughout the camera changes.
 
@@ -18,7 +18,7 @@ For an existing, older SQLite file, the server first writes a consistent databas
 
 For the next schema change, append a numbered, named step to `migrations(bool pg)` in [StorageManager.cpp](../server/storage/StorageManager.cpp). Keep the earlier statements and version numbers unchanged. Use transactional SQL on both engines and include any dialect-specific work in that step. The runner reads SQLite `PRAGMA user_version` or PostgreSQL `qtmeet.schema_version` and records each newly applied step in `schema_migrations`. Databases from older releases retain their version baseline without invented historical timestamps. Exercise fresh creation, an older version with real rows, a forced failure, retry, a second startup and refusal of a newer version. See `AdminTests::upgradeSafety` in [the server tests](../tests/tst_admin.cpp).
 
-### Release checks for 1.0.19
+### Previous release checks for 1.0.19
 
 Both staged apps opened with isolated profiles using the Qt offscreen platform. The server also started on loopback and created a fresh schema 18 SQLite database. Both executables contain the project's offline emoji bundle and the crown frame. The build checked the PostgreSQL payload, 121 client binaries and 124 server binaries. The combined setup passed the SHA-256 check. Installation, in-place upgrade and uninstall still need testing on a disposable Windows system.
 
@@ -40,9 +40,24 @@ Install the Qt 6.11.1 MinGW 64-bit **SDK** with Qt Quick, Quick Controls, Multim
 - Click the main window’s close button to hide it when the system tray is available. Hold **Ctrl** or **Shift** over the button to see a power icon and click to quit completely. Secondary media and call windows close independently.
 - In **Meetings**, select the camera and microphone before entering a code or creating a room. Turn each device on to check the local picture and input meter. The preview stops when you leave this page or connect. If another call is active, the next meeting starts muted with video off.
 
+## Quick checks after an update
+
+- **Settings → Frame** appears for Premium accounts with frames enabled. The original laurel is the default. Choose one of 12 designs or upload a transparent PNG. Drag over the preview to move it, use the wheel or slider to scale it, then choose **Save frame**. **Center** resets the position. **My frame** restores the last upload.
+- **Chat** supports emoji completion within a word. Type `hello:rocket`, select with the arrow keys and press Tab. Check that the prefix stays intact. A contact ID such as `@river` is underlined while typing. Click it in a sent message to open the profile.
+- **Player** uses Space to pause or resume. Left and Right seek five seconds. Up and Down change volume by five percentage points. Check that the pause symbol fades away when playback resumes.
+- **Live streams → Streaming servers** pairs another computer for publishing. See [the streaming guide](Streaming.md#publish-devices-from-another-computer) for startup and screen capture.
+
+- **Server → Home** opens the four activity graphs. Select an interval or double-click a graph to expand it. Refresh forces a new calculation before the one-hour cache expires. Active users are the peak number of foreground chat users in each interval. The most active user is ranked by authenticated request count. Network usage measures application traffic and can differ from the Windows network adapter totals.
+- **Server → Audit** has separate filters for message history, media, files and recorded call and meeting audio. See [retention and storage](Storage.md#upgrade-and-administration).
+- **Client → Settings → Privacy** sets the inactivity timeout in minutes for this account on this device. Zero disables it. Press Ctrl+L to lock immediately. Enter the account password to unlock. This requires a connection to the server. Locked notifications hide the sender and text.
+- **Client → Settings** lets you click your avatar to crop a picture with the wheel and pointer, or select an offline emoji. Profile changes are sent immediately. Use **Save** for the remaining preferences.
+- **Chats** lets you right-click a person, group or channel and choose **Mark important**. A red counter remains above other windows for unread alerts. Click the counter to open the newest one. Clicking an underlined @username opens the contact card.
+- **Huddle** in a group starts a voice meeting. The history card shows the participant count and activity. Leaving the meeting empty ends the huddle. The ended card stays in group history.
+- **Transfers** shows progress and cancellation controls across conversations.
+
 ## Credit transfers and gift history
 
-In the client, select a person in **People** and choose **Send credits** in the chat header or their profile. Check the recipient and amount before sending. A transfer subtracts and adds the same number of whole credits in a single database transaction. Both accounts receive a private confirmation. A blocked contact cannot send or receive transfers with you.
+In **Chats**, open a contact and select **Send credits**. Confirm the amount the contact will receive. The sender pays the entered amount. The server deducts the fee, rounds it to the nearest hundredth of a credit and credits the remainder to the recipient in one database transaction. The default fee is 2%, so sending 1 credit delivers 0.98. Administrators can choose 0–99% under **Settings → Credit transfer fee**. A transfer needs to deliver at least 0.01 credit. Changing the fee invalidates an open quote. Both accounts receive a private confirmation. A blocked contact cannot send or receive transfers with you.
 
 The contact sidebar shows owned editions, copy counts and the sender and date for gifts received since the upgrade. Other users who can open your contact information can see these gift details. Purchases and pre-upgrade copies have no sender record. The server tracks up to 500 recent receipts for display. When copies leave a collection, untracked copies leave first, followed by the oldest gifts. Reselling an item does not transfer your receipt history. The recipient of a gift sees the most recent sender.
 
@@ -114,12 +129,12 @@ The client keeps pending text, reply IDs and completed attachment references in 
 
 Right-click a message to see six quick reactions. Scroll over the strip for more, or use the chevron to expand the picker in place. Scroll horizontally through the category and face shortcuts with the wheel. Click the magnifier or type to search, then press Enter to send the first result. Selecting your current reaction again removes it. Recent choices stay in the current chat window until you sign out. All symbols and search terms come from the bundled offline catalog.
 
-## Publish 1.0.19 on the development PC
+## Publish 1.0.20 on the development PC
 
-From the folder containing `QtMeet.pro`, run the following in PowerShell. This uses the Qt kit at `D:\Background\Qt` and builds both applications before packaging them. Change the version for the next release.
+From the folder containing `QtMeet.pro`, run the following in PowerShell. This uses the Qt kit at `D:\Background\Qt` and builds all three applications before packaging them. Change the version for the next release.
 
 ```powershell
-.\packaging\Publish.ps1 -Version 1.0.19 -Jobs 6
+.\packaging\Publish.ps1 -Version 1.0.20 -Jobs 6
 Get-Content .\build\publish\SHA256SUMS.txt
 ```
 
@@ -130,21 +145,27 @@ For a quick check without installing, launch `build/release/stage/Server/QtMeetS
 Open PowerShell in the project root. Use the paths to your own Qt kit and compiler.
 
 ```powershell
-.\packaging\Publish.ps1 -QtRoot C:\Qt\6.11.1\mingw_64 -MinGW C:\Qt\Tools\mingw1310_64 -Version 1.0.19 -Jobs 6
+.\packaging\Publish.ps1 -QtRoot C:\Qt\6.11.1\mingw_64 -MinGW C:\Qt\Tools\mingw1310_64 -Version 1.0.20 -Jobs 6
 ```
 
-With the original D drive kit, running `.\packaging\Publish.ps1` uses the local defaults. Use a short project path without spaces. Use a fresh build directory if changing Qt kits. The script runs qmake and MinGW in production mode, checks the PostgreSQL payload hash, deploys the Qt and native runtimes separately for each application, compiles the combined setup and writes its SHA-256 checksum to `build/publish/SHA256SUMS.txt`.
+With the original D drive kit, running `.\packaging\Publish.ps1` uses the local defaults. Use a short project path without spaces. Use a fresh build directory if changing Qt kits. The script runs qmake and MinGW in production mode, checks the PostgreSQL payload hash, deploys the Qt and native runtimes separately for each application, compiles independent Server, Client and Streaming Server installers and writes all three SHA-256 checksums to `build/publish/SHA256SUMS.txt`.
 
 | Output | Purpose |
 | --- | --- |
-| `build/publish/QtMeet-Setup-1.0.19.exe` | Offline installation of Client, Server or both, including optional PostgreSQL |
-| `build/release/stage/Client` and `Server` | Self-contained application folders for pre-installation tests |
+| `build/publish/QtMeetClient-Setup-1.0.20.exe` | Client only |
+| `build/publish/QtMeetServer-Setup-1.0.20.exe` | Server with optional PostgreSQL |
+| `build/publish/QtMeetStreamingServer-Setup-1.0.20.exe` | Streaming Server for paired device and desktop feeds |
+| `build/release/stage/Client`, `Server` and `StreamingServer` | Self-contained application folders for pre-installation tests |
 
 Use `-StageOnly` to skip the installer compiler or `-SkipBuild` to redeploy an existing production build. Each run archives previous deployment folders under `build/release/previous-*`. Those folders can be removed after verification. Keep test databases, development certificates and sign-in data outside staging. The setup files are unsigned. Before external distribution, review the included dependency notices, sign the executables and installers with your organization's code-signing certificate, and test installation on a clean Windows machine.
 
 ## Setup behavior
 
-The single offline wizard requires administrator privileges. Select **Client only**, **Server only** or **Client and server**, a location and optional desktop shortcuts. Setup installs the apps in separate subfolders. It checks for the combined package and for previous standalone copies of the selected apps. Follow the [upgrade steps](#upgrade-or-reinstall-1019) for an existing installation.
+Run the offline wizard for the app you need with administrator privileges. Choose the location and optional shortcut. To run multiple apps on the same PC, use separate folders. Follow the [upgrade steps](#upgrade-or-reinstall-1020) for existing installations. Only the main server installer includes PostgreSQL.
+
+- Install the main server first. Schema 23 adds Premium avatar frames. Update clients after migration so custom frames are supported on both ends.
+- Open **Live streams → Streaming servers** to create a pairing code. On the publishing PC, connect with the server address, TCP port and pairing code. Select a camera or **Entire screen** for video and a microphone or **Computer audio — default output** for sound. Check the selections before publishing.
+- In the Streaming Server startup settings, **Start with Windows** launches the installed app at sign-in. **Resume live channels on launch** is a separate opt-in for saved connections. It reconnects and publishes only the channels left running at exit. Use **Disconnect** to turn off automatic publishing.
 
 - The client enables **Start with Windows** in Settings for the current account.
 - The server uses SQLite by default. PostgreSQL is optional and initially unchecked. Setup checks the PostgreSQL registry keys, installed services and listeners on TCP 5432. Detection or an inconclusive check disables the optional install. Setup checks again before starting the included PostgreSQL wizard. The database wizard has its own location and password prompts.
@@ -177,7 +198,7 @@ Keep `packaging/`, `config/`, `docs/`, `.gitattributes` and the complete `vendor
 ```powershell
 git status --short
 git ls-files --others --ignored --exclude-standard vendor/win64
-git check-ignore build/publish/QtMeet-Setup-1.0.19.exe data/channels.json accounts/example/index.sqlite
+git check-ignore build/publish/QtMeetClient-Setup-1.0.20.exe data/channels.json accounts/example/index.sqlite
 ```
 
 The vendor check should print nothing. The last command should print all three paths. Retrieve the installers and checksum manifest from `build/publish/` separately from the source checkout.

@@ -1,3 +1,4 @@
+#include <QCryptographicHash>
 #include "ServerApp.h"
 #include "admin/ActivityHistory.h"
 #include <QTimer>
@@ -26,6 +27,7 @@
 #include "rtc/RtcConfig.h"
 #include "streaming/HttpMediaServer.h"
 #include "streaming/Sfu.h"
+#include "streaming/AudioArchive.h"
 
 namespace qm {
 
@@ -48,17 +50,14 @@ ServerApp::~ServerApp()
     stop();
 }
 
-bool ServerApp::start()
+bool ServerApp::beginStart(QSslConfiguration &ssl)
 {
-    if (m_running)
-        return true;
-
     if (m_settings.dataDir.isEmpty())
         m_settings.dataDir = QDir::homePath() + QStringLiteral("/.qtmeet/data");
     QDir().mkpath(m_settings.dataDir);
     QDir().mkpath(m_settings.dataDir + QStringLiteral("/blobs"));
 
-    const QSslConfiguration ssl = loadSsl();
+    ssl = loadSsl();
     if (ssl.localCertificate().isNull() || ssl.privateKey().isNull()) {
         Q_EMIT errorOccurred(QStringLiteral("TLS certificate/key missing. Expected:\n%1\n%2")
                                  .arg(m_settings.certFile, m_settings.keyFile));
@@ -66,6 +65,51 @@ bool ServerApp::start()
     }
 
     buildComponents();
+    return true;
+}
+
+void ServerApp::failStart(const QString &error)
+{
+    Q_EMIT errorOccurred(error);
+    stop();
+}
+
+// Keep QObject ownership and listener setup on the application thread. The
+// storage worker completes each step before the next continuation is queued.
+void ServerApp::startAsync()
+{
+    if (m_running || m_starting) return;
+    m_starting=true;
+    Q_EMIT startingChanged();
+    QTimer::singleShot(0,this,[this] {
+        if (!m_starting) return;
+        QSslConfiguration ssl;
+        if (!beginStart(ssl)) { stop(); return; }
+        auto *store=m_storage.get();
+        store->start().then(this,[this,store,ssl](bool ok) {
+            if (!m_starting || store!=m_storage.get()) return;
+            if (!ok) return failStart(store->schemaStatus().isEmpty() ? tr("Could not open the server database.") : store->schemaStatus());
+            store->ensureNews().then(this,[this,store,ssl](const QPair<UserId,ConversationId> &news) {
+                if (!m_starting || store!=m_storage.get()) return;
+                m_news=news;
+                if (!news.second) return failStart(tr("Could not initialize Admin news."));
+                store->account(0,{{"op","TICK"}},true).then(this,[this,store,ssl](const QVariantMap &) {
+                    if (!m_starting || store!=m_storage.get() || !bindServices(ssl)) return;
+                    store->clearTemporaryMeetings().then(this,[this,store](bool cleared) {
+                        if (m_starting && store==m_storage.get()) finishStart(cleared);
+                    });
+                });
+            });
+        });
+    });
+}
+
+bool ServerApp::start()
+{
+    if (m_running) return true;
+    if (m_starting) return false;
+    QSslConfiguration ssl;
+    if (!beginStart(ssl)) return false;
     if (!m_storage->start().result()) {
         Q_EMIT errorOccurred(!m_storage->schemaStatus().isEmpty() ? m_storage->schemaStatus() : QStringLiteral("Cannot open database %1")
                                  .arg(m_settings.database.postgres ? m_settings.database.name : QDir::toNativeSeparators(databasePath())));
@@ -79,6 +123,11 @@ bool ServerApp::start()
         return false;
     }
     m_storage->account(0,{{"op","TICK"}},true).waitForFinished();
+    return bindServices(ssl) && finishStart(m_storage->clearTemporaryMeetings().result());
+}
+
+bool ServerApp::bindServices(const QSslConfiguration &ssl)
+{
     m_http->setAutomation(m_chat.get(),m_sessions.get());
     registerHandlers();
 
@@ -86,12 +135,22 @@ bool ServerApp::start()
                                ? m_settings.netThreads
                                : qMax(1, QThread::idealThreadCount() / 2);
 
+    m_channels->enableStations(ssl.localCertificate().digest(QCryptographicHash::Sha256));
     m_connections = std::make_unique<ConnectionManager>(netThreads, ssl, m_sessions.get());
     connect(m_connections.get(), &ConnectionManager::envelopeReceived, m_dispatcher.get(),
             [this](ConnId conn,const proto::Envelope &frame) {
-                m_activity->request();
+                m_activity->traffic(frame.ByteSizeLong());
+                // Keep station media ordered, outside the sign-in and chat worker pool.
+                if (m_channels->stationMessage(conn,frame)) return;
+                m_activity->request(m_sessions->username(m_sessions->userOf(conn)));
                 m_dispatcher->dispatch(conn,frame);
             });
+    const auto traffic=[this](qint64 bytes,bool error){ m_activity->traffic(bytes,error); };
+    connect(m_sessions.get(),&SessionRegistry::responseBytes,this,traffic);
+    connect(m_http.get(),&HttpMediaServer::traffic,this,traffic);
+    connect(m_sfu.get(),&Sfu::mediaUsage,this,[this](const QString &,quint64,const QString &,qint64 bytes) {
+        m_activity->traffic(bytes);
+    });
     connect(m_http.get(), &HttpMediaServer::requestReceived,this,[this] { m_activity->request(); });
     connect(m_connections.get(), &ConnectionManager::connectionOpened,
             m_dispatcher.get(), &Dispatcher::onConnectionOpened);
@@ -105,6 +164,8 @@ bool ServerApp::start()
     }
 
     connect(m_connections.get(), &ConnectionManager::connectionClosed, this, [this](ConnId conn) {
+        if (m_channels) m_channels->stationDisconnected(conn);
+        if (m_http) m_http->revokeConnection(conn);
         if (m_files)
             m_files->abortUploadsOf(conn);
     });
@@ -119,21 +180,39 @@ bool ServerApp::start()
         Q_EMIT errorOccurred(msg);
     }
 
+    return true;
+}
+
+bool ServerApp::finishStart(bool cleared)
+{
     // Only after binding the service port: another instance may own the data directory.
-    if (!m_storage->clearTemporaryMeetings().result()) {
+    if (!cleared) {
         Q_EMIT errorOccurred(tr("Could not clear interrupted meeting rooms."));
         stop();
         return false;
     }
-    m_channels->startConfigured();
+    if (m_starting) m_channels->startConfiguredAsync([this] { ready(); });
+    else { m_channels->startConfigured(); ready(); }
+    return true;
+}
+
+void ServerApp::ready()
+{
+    if (m_starting) {
+        m_starting=false;
+        Q_EMIT startingChanged();
+    }
     m_running = true;
     Q_EMIT runningChanged();
     qCInfo(lcApp) << "QtMeetServer started on port" << m_settings.tcpPort;
-    return true;
 }
 
 void ServerApp::stop()
 {
+    if (m_starting) {
+        m_starting=false;
+        Q_EMIT startingChanged();
+    }
     if (m_connections)
         m_connections->stop();
     if (m_dispatcher)
@@ -151,6 +230,7 @@ void ServerApp::stop()
     m_users.reset();
     m_auth.reset();
     m_sfu.reset();
+    m_archive.reset();
     m_http.reset();
     m_connections.reset();
     m_dispatcher.reset();
@@ -446,6 +526,8 @@ void ServerApp::buildComponents()
     m_sfu = std::make_unique<Sfu>(rtc);
     m_sfu->setMulticastVideo(m_settings.multicastVideo,m_settings.multicastTtl);
     m_meetings = std::make_unique<MeetingService>(m_storage.get(), m_sessions.get(), m_sfu.get());
+    m_archive=std::make_unique<AudioArchive>(m_settings.dataDir+"/audio-audit",m_sfu.get());
+    connect(m_archive.get(),&AudioArchive::speaking,m_meetings.get(),&MeetingService::speaking,Qt::QueuedConnection);
     m_channels = std::make_unique<ChannelService>(
         m_sessions.get(), m_sfu.get(), m_settings.dataDir + QStringLiteral("/channels.json"));
     m_channels->setTransportMode(m_settings.transportMode);
@@ -494,6 +576,7 @@ void ServerApp::registerHandlers()
     m_dispatcher->registerHandler(proto::Envelope::kCallHangup, m_meetings.get());
     m_dispatcher->registerHandler(proto::Envelope::kRtcSignal, m_meetings.get());
     m_dispatcher->registerHandler(proto::Envelope::kMediaState, m_meetings.get());
+    m_dispatcher->registerHandler(proto::Envelope::kHuddle,m_meetings.get());
     m_dispatcher->registerHandler(proto::Envelope::kMeetingCreate, m_meetings.get());
     m_dispatcher->registerHandler(proto::Envelope::kMeetingJoin, m_meetings.get());
     m_dispatcher->registerHandler(proto::Envelope::kMeetingLeave, m_meetings.get());

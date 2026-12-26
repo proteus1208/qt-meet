@@ -209,6 +209,25 @@ void fit(QSqlDatabase db,Changes &changes,const FileRecord &file,qint64 cap,qint
 }
 } // namespace
 
+QVariantList volumes(QSqlDatabase db,const QString &root)
+{
+    try {
+        QVariantList volumes;
+        for (const auto &folder:folders(db,root,true)) {
+            QStorageInfo disk(folder.path);
+            const bool ready=online(folder.path) && disk.isReady();
+            volumes.append(QVariantMap{{"path",folder.path},{"url",QUrl::fromLocalFile(folder.path)},
+                {"effective",ready ? (folder.cap<0 ? folder.used+disk.bytesAvailable()
+                     : qMin(folder.cap,folder.used+disk.bytesAvailable())) : folder.used},
+                {"constrained",!ready || folder.cap>folder.used+disk.bytesAvailable()},
+                {"defaultFolder",folder.key.isEmpty()},{"quota",folder.cap},{"used",folder.used},
+                {"disk",disk.rootPath()},{"available",ready?disk.bytesAvailable():-1},
+                {"capacity",ready?disk.bytesTotal():-1}});
+        }
+        return volumes;
+    } catch (const QString &) { return {}; }
+}
+
 QString selectFolder(QSqlDatabase db,const QString &root,qint64 size,const QString &hash)
 {
     if (size<=0 || (!hash.isEmpty() && !digest.match(hash).hasMatch())) return {};
@@ -502,16 +521,7 @@ QVariantMap report(QSqlDatabase db,const QString &root,StorageManager &store,Sto
         media.finish();
         result["images"]=images; result["videos"]=videos; result["audio"]=audio; result["other"]=other;
         result["total"]=images+videos+audio+other;
-        QVariantList volumes;
-        for (const auto &folder:folders(db,root,true)) {
-            QStorageInfo disk(folder.path);
-            const bool ready=online(folder.path) && disk.isReady();
-            volumes.append(QVariantMap{{"path",folder.path},{"url",QUrl::fromLocalFile(folder.path)},
-                {"defaultFolder",folder.key.isEmpty()},{"quota",folder.cap},{"used",folder.used},
-                {"disk",disk.rootPath()},{"available",ready?disk.bytesAvailable():-1},
-                {"capacity",ready?disk.bytesTotal():-1}});
-        }
-        result["folders"]=volumes;
+        result["folders"]=volumes(db,root);
         QStorageInfo volume(root);
         result["available"]=volume.isValid() ? volume.bytesAvailable() : -1;
         result["capacity"]=volume.isValid() ? volume.bytesTotal() : -1;

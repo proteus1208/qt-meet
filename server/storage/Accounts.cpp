@@ -2,7 +2,10 @@
 #include "ChatSearch.h"
 #include "ChatSpaces.h"
 #include <QUuid>
+#include <QRegularExpression>
 #include <QJsonDocument>
+#include <QImageReader>
+#include <QBuffer>
 #include <QSet>
 #include "common/Logger.h"
 #include <QSqlQuery>
@@ -80,6 +83,21 @@ qint64 number(const Map &r,const QString &name,qint64 low,qint64 high)
     const auto n=r.value(name).toString().toLongLong(&ok);
     if (!ok || n<low || n>high) throw QString("Invalid %1. Use a whole number from %2 to %3.").arg(name).arg(low).arg(high);
     return n;
+}
+// All balance and ledger operations are integral hundredths. Plan and
+// marketplace prices remain denominated in whole credits.
+qint64 hundredths(const Map &r)
+{
+    if (r.contains("hundredths")) return number(r,"hundredths",1,maxPrice*100);
+    const auto text=r.value("amount").toString();
+    static const QRegularExpression money("^[0-9]{1,10}([.][0-9]{1,2})?$");
+    if (!money.match(text).hasMatch()) throw QString("Use at most two decimal places.");
+    const auto n=text.section('.',0,0).toLongLong()*100+text.section('.',1,1).leftJustified(2,'0').toInt();
+    if (n<1 || n>maxPrice*100) throw QString("Invalid credit amount.");
+    return n;
+}
+QString coinText(qint64 n) {
+    return QString::number(n/100)+(n%100 ? QString(".%1").arg(n%100,2,10,QLatin1Char('0')) : QString());
 }
 void ensureWallet(QSqlDatabase db,qint64 uid)
 {
@@ -178,19 +196,109 @@ void trimReceipts(QSqlDatabase db,qint64 owner,qint64 item)
     }
 }
 
+// Only new, owner-created children inherit multi-group membership. Existing
+// directory links retain their original independent access controls.
+List collections(QSqlDatabase db,qint64 uid)
+{
+    auto q=run(db,R"(SELECT c.id,c.title,c.private,c.owner_id,u.display_name,m.uid,s.conversation_id,c.handle
+        FROM collections c JOIN users u ON u.id=c.owner_id AND u.service=''
+        LEFT JOIN collection_members m ON m.collection_id=c.id AND m.uid=?
+        LEFT JOIN collection_chats a ON a.collection_id=c.id
+        LEFT JOIN chat_spaces s ON s.conversation_id=a.chat_id AND s.archived=0 AND (s.hidden=0 OR EXISTS
+            (SELECT 1 FROM conversation_members x WHERE x.user_id=? AND x.conversation_id=s.conversation_id))
+        WHERE c.private=0 OR c.owner_id=? OR m.uid IS NOT NULL
+        ORDER BY c.id DESC,s.conversation_id)",{uid,uid,uid});
+    List result,ids;
+    Map group;
+    auto flush=[&] {
+        if (group.isEmpty()) return;
+        group["chats"]=ids;
+        if (group["mine"].toBool())
+            group["members"]=rows(db,"SELECT u.id,u.username,u.display_name FROM collection_members m JOIN users u ON u.id=m.uid WHERE m.collection_id=? AND u.service='' ORDER BY lower(u.display_name)",{group["id"]});
+        result.append(group);
+        ids.clear();
+    };
+    while (q.next()) {
+        if (group.value("id")!=q.value(0)) {
+            flush();
+            group={{"id",q.value(0)},{"title",q.value(1)},{"hidden",q.value(2).toBool()},{"handle",q.value(7)},
+                   {"mine",q.value(3).toLongLong()==uid},{"owner",q.value(4)},{"following",!q.value(5).isNull()}};
+        }
+        if (!q.value(6).isNull()) ids.append(q.value(6));
+    }
+    flush();
+    return result;
+}
+
+void editCollection(QSqlDatabase db,qint64 uid,const Map &request)
+{
+    auto id=request.value("id").toLongLong();
+    const auto action=request.value("action").toString();
+    const auto denied=QStringLiteral("This multi-group is unavailable.");
+    auto join=[&](qint64 peer) {
+        run(db,"INSERT INTO collection_members VALUES(?,?) ON CONFLICT DO NOTHING",{id,peer});
+        run(db,"INSERT INTO conversation_members(conversation_id,user_id) SELECT conversation_id,? FROM chat_spaces WHERE parent_group=? ON CONFLICT DO NOTHING",{peer,id});
+    };
+    auto leave=[&](qint64 peer) {
+        if (!value(db,"SELECT 1 FROM collection_members WHERE collection_id=? AND uid=?",{id,peer}).toBool()) throw denied;
+        for (const auto table:{"chat_writers","chat_reads","conversation_members"})
+            run(db,QString("DELETE FROM %1 WHERE user_id=? AND conversation_id IN (SELECT conversation_id FROM chat_spaces WHERE parent_group=?)").arg(table),{peer,id});
+        run(db,"DELETE FROM collection_members WHERE collection_id=? AND uid=?",{id,peer});
+    };
+    if (action=="follow") {
+        if (!value(db,"SELECT 1 FROM collections WHERE id=? AND private=0 AND owner_id<>?",{id,uid}).toBool()) throw denied;
+        return join(uid);
+    }
+    if (action=="leave" || action=="unfollow") return leave(uid);
+    if (id && value(db,"SELECT owner_id FROM collections WHERE id=?",{id}).toLongLong()!=uid) throw denied;
+    if (id && action=="remove") return leave(request.value("peer").toLongLong());
+    if (id && action=="delete") {
+        run(db,"DELETE FROM collections WHERE id=?",{id});
+        return;
+    }
+    const auto title=request.value("title").toString().simplified();
+    auto handle=request.value("handle").toString().trimmed().toLower();
+    if (handle.startsWith('@')) handle.remove(0,1);
+    if (handle.isEmpty()) handle=QStringLiteral("");
+    static const QRegularExpression valid("^[a-z][a-z0-9_]{2,31}$");
+    if (action!="save" || title.isEmpty() || title.size()>80) throw QString("Enter a name of 1–80 characters.");
+    if (!handle.isEmpty() && !valid.match(handle).hasMatch()) throw QString("Enter a valid ID.");
+    if (!request.value("chats").toList().isEmpty()) throw QString("Create new groups or channels inside the multi-group.");
+    const auto error=identityError(db,handle,title,0,id);
+    if (!error.isEmpty()) throw error;
+    const int hidden=request.value("hidden").toBool();
+    if (id)
+        run(db,"UPDATE collections SET title=?,private=?,handle=? WHERE id=?",{title,hidden,handle,id});
+    else {
+        if (value(db,"SELECT count(*) FROM collections WHERE owner_id=?",{uid}).toInt()>=100) throw QString("Multi-group limit reached.");
+        id=value(db,"INSERT INTO collections(owner_id,title,private,handle) VALUES(?,?,?,?) RETURNING id",{uid,title,hidden,handle}).toLongLong();
+    }
+    auto names=request.value("invitees").toStringList();
+    if (!request.value("invite").toString().isEmpty()) names.append(request["invite"].toString());
+    if (names.size()>50) throw QString("Select up to 50 people at a time.");
+    for (auto name:names) {
+        if (name.startsWith('@')) name.remove(0,1);
+        const auto peer=value(db,"SELECT id FROM users WHERE lower(username)=lower(?) AND approved=1 AND service='' AND id<>? "
+                              "AND NOT EXISTS(SELECT 1 FROM blocked_peers WHERE user_id=users.id AND peer=?)",{name,uid,uid});
+        if (!peer.isValid()) throw QString("Check the member username.");
+        join(peer.toLongLong());
+    }
+}
+
 Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
 {
     Map out;
     if (uid) {
         auto wallet=rows(db,"SELECT credits,until_ms,renewal,badge,tag FROM wallets WHERE uid=?",{uid});
-        if (!wallet.isEmpty()) out=wallet.first().toMap();
-        const auto rights=rows(db,"SELECT role_name,can_group,can_channel FROM users WHERE id=?",{uid});
+        if (!wallet.isEmpty()) { out=wallet.first().toMap(); out["credits"]=out["credits"].toLongLong()/100.; }
+        const auto rights=rows(db,"SELECT role_name,can_group,can_channel,organization,is_admin FROM users WHERE id=?",{uid});
         if (!rights.isEmpty()) out["permissions"]=rights.first();
         out["premium"]=out.value("until_ms").toLongLong()>now;
         out["receipts"]=receipts(db,uid);
-        out["history"]=rows(db,"SELECT delta,reason,stamp FROM credit_log WHERE uid=? ORDER BY id DESC LIMIT 30",{uid});
+        out["collections"]=collections(db,uid);
+        out["history"]=rows(db,"SELECT delta/100.0 AS delta,reason,stamp FROM credit_log WHERE uid=? ORDER BY id DESC LIMIT 30",{uid});
     }
-    const auto plan=rows(db,"SELECT price,monthly_bytes,shared_mode,reset_price,free_mask,storage_free,storage_premium,meeting_days,grace_hours,cleanup_auto,pins_free,pins_premium,net_premium,badge_free,badge_premium,frame_premium,announcement FROM plan_price WHERE id=1").first().toMap();
+    const auto plan=rows(db,"SELECT price,monthly_bytes,shared_mode,reset_price,free_mask,storage_free,storage_premium,meeting_days,grace_hours,cleanup_auto,pins_free,pins_premium,net_premium,badge_free,badge_premium,frame_premium,announcement,credit_fee FROM plan_price WHERE id=1").first().toMap();
     auto board=rows(db,"SELECT id,title,body,attachments,updated_ms FROM notices ORDER BY updated_ms DESC,id DESC");
     for (auto &entry:board) {
         auto notice=entry.toMap();
@@ -200,6 +308,7 @@ Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
     out["notices"]=board;
     // Keep the title available to clients with the original single-line header.
     out["announcement"]=board.isEmpty() ? QStringLiteral("") : board.first().toMap()["title"].toString();
+    out["creditFee"]=plan["credit_fee"];
     out["resetPrice"]=plan["reset_price"];
     const int mask=plan["free_mask"].toInt();
     out["freeMask"]=mask & 15;
@@ -237,7 +346,7 @@ Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
         "LEFT JOIN monthly_usage m ON m.kind=l.kind AND m.uid=? AND m.period=? ORDER BY l.kind",{uid,key});
     Map badges;
     Map avatars;
-    for (const auto &entry:rows(db,"SELECT id,avatar_rev FROM users WHERE service='' AND avatar<>'' AND approved=1")) {
+    for (const auto &entry:rows(db,"SELECT id,avatar_rev FROM users WHERE service='' AND (avatar<>'' OR avatar_frame<>'' OR avatar_custom<>'') AND approved=1")) {
         const auto row=entry.toMap();
         avatars.insert(row["id"].toString(),row["avatar_rev"]);
     }
@@ -250,15 +359,17 @@ Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
         if (!plan[active?"badge_premium":"badge_free"].toBool()) b.remove("badge");
         if (active || !b["badge"].toString().isEmpty() || !b["tag"].toString().isEmpty()) badges.insert(b["uid"].toString(),b);
     }
-    for (const auto &entry:rows(db,"SELECT id,role_name FROM users WHERE role_name<>'' AND approved=1 AND service=''")) {
+    for (const auto &entry:rows(db,"SELECT id,role_name,is_admin FROM users WHERE (role_name<>'' OR is_admin=1) AND approved=1 AND service=''")) {
         const auto row=entry.toMap();
         const auto key=row["id"].toString();
         auto b=badges[key].toMap();
         b["role"]=row["role_name"];
+        if (row["is_admin"].toBool()) b["authority"]="Admin";
         badges[key]=b;
     }
     if (out["adminId"].toLongLong()>0)
-        badges[out["adminId"].toString()]=Map{{"role",QStringLiteral("Admin")}};
+        badges[out["adminId"].toString()]=Map{{"authority",QStringLiteral("Super Admin")}};
+    out["newsId"]=value(db,"SELECT coalesce((SELECT conversation_id FROM chat_spaces WHERE owner_id=? LIMIT 1),0)",{out["adminId"]});
     out["badges"]=badges;
     out["emoji"]=rows(db,"SELECT pattern,glyph,picture FROM custom_emoji ORDER BY pattern");
     out["items"]=rows(db,"SELECT c.id,c.title,c.asset,c.media,c.supply,c.original_price,coalesce(i.owned,0) AS owned,coalesce(i.listed,0) AS listed,coalesce(i.price,0) AS price "
@@ -334,17 +445,28 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
         if (!uid && !admin) throw failure;
         // A status request with a peer returns only that public portrait. Never
         // include every user's image in each wallet and metering refresh.
-        if (!admin && op=="STATUS" && r.value("recipient").toLongLong()>0) {
-            result.state["picture"]=value(db,"SELECT coalesce((SELECT avatar FROM users WHERE id=? AND service='' AND approved=1),'')",
-                                           {r.value("recipient").toLongLong()});
+        if (op=="STATUS" && r.value("recipient").toLongLong()>0) {
+            const auto peer=r.value("recipient").toLongLong();
+            auto q=run(db,"SELECT avatar,avatar_frame,avatar_custom FROM users WHERE id=? AND service='' AND approved=1",{peer});
+            if (q.next()) {
+                result.state["picture"]=q.value(0).toString();
+                auto overlay=QJsonDocument::fromJson(q.value(1).toByteArray()).toVariant().toMap();
+                const auto custom=QJsonDocument::fromJson(q.value(2).toByteArray()).toVariant().toMap();
+                if (overlay.value("preset").toInt()==12) overlay=custom;
+                result.state["overlay"]=overlay;
+                if (uid==peer && overlay.value("preset").toInt()!=12 && !custom.isEmpty())
+                    result.state["savedFrame"]=custom;
+            }
+            q.finish();
             if (!db.commit()) throw failure;
             return result;
         }
         if (uid) ensureWallet(db,uid);
         const auto price=value(db,"SELECT price FROM plan_price WHERE id=1").toLongLong();
-        auto changeCredits=[&](qint64 id,qint64 delta,const QString &reason) {
+        auto changeCredits=[&](qint64 id,qint64 delta,const QString &reason,bool fractional=false) {
+            if (!fractional) delta*=100;
             if (run(db,"UPDATE wallets SET credits=credits+? WHERE uid=? AND credits>=? AND credits<=?",
-                    {delta,id,qMax<qint64>(0,-delta),9000000000000000LL-qMax<qint64>(0,delta)}).numRowsAffected()!=1)
+                    {delta,id,qMax<qint64>(0,-delta),900000000000000000LL-qMax<qint64>(0,delta)}).numRowsAffected()!=1)
                 throw QString("Insufficient credits or balance limit reached.");
             run(db,"INSERT INTO credit_log(uid,delta,reason,stamp) VALUES(?,?,?,?)",{id,delta,reason,now});
         };
@@ -398,7 +520,7 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 if (run(db,"UPDATE wallets SET until_ms=0 WHERE uid=? AND until_ms=?",
                         {target,wallet["until_ms"]}).numRowsAffected()!=1) continue;
                 const auto agreed=wallet["renewal"].toLongLong();
-                if (agreed>=price && wallet["credits"].toLongLong()>=price) {
+                if (agreed>=price && wallet["credits"].toLongLong()>=price*100) {
                     changeCredits(target,-price,"Premium renewal");
                     extend(target,now+month,agreed);
                 } else {
@@ -480,7 +602,7 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 else if (price>agreed) text+=QString("The new price is %1 credits. Review it in Wallet to continue.").arg(price);
                 else {
                     text+=QString("Auto-renewal costs %1 credits for 30 days. ").arg(price);
-                    if (w["credits"].toLongLong()<price) text+="Your balance is too low to renew. ";
+                    if (w["credits"].toLongLong()<price*100) text+="Your balance is too low to renew. ";
                     text+="Manage renewal in Wallet.";
                 }
                 const auto sender=value(db,"SELECT id FROM users WHERE service='news'").toLongLong();
@@ -537,6 +659,9 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                     {id,title,body.isEmpty()?QStringLiteral(""):body,QString::fromUtf8(data),now});
             }
             result.broadcast=true;
+        } else if (admin && !uid && op=="FEE") {
+            run(db,"UPDATE plan_price SET credit_fee=? WHERE id=1",{number(r,"percent",0,99)});
+            result.broadcast=true;
         } else if (admin && op=="PLANS") {
             constexpr qint64 maxBytes=9000000000000000LL;
             run(db,"UPDATE plan_price SET price=?,reset_price=?,monthly_bytes=?,net_premium=?,storage_free=?,storage_premium=?,"
@@ -547,8 +672,49 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                  number(r,"freePins",-1,1000000),number(r,"premiumPins",-1,1000000),
                  number(r,"freeBadge",0,1),number(r,"premiumBadge",0,1),number(r,"premiumFrame",0,1)});
             result.broadcast=true;
+        } else if (!admin && op=="COLLECTION") {
+            editCollection(db,uid,r.value("collection").toMap());
+            result.broadcast=true;
+        } else if (!admin && op=="OVERLAY") {
+            if (!value(db,"SELECT 1 FROM wallets w JOIN plan_price p ON p.id=1 WHERE w.uid=? AND w.until_ms>? AND p.frame_premium=1",{uid,now}).toBool())
+                throw QString("Avatar frames require an active Premium plan.");
+            const int preset=int(number(r,"preset",0,12));
+            const auto raw=r.value("photo").toByteArray();
+            if (preset!=12 && !raw.isEmpty()) throw QString("Choose a custom frame to upload a picture.");
+            Map overlay{{"preset",preset}};
+            if (preset==12) {
+                const auto scale=r.value("scale").toDouble(), x=r.value("x").toDouble(), y=r.value("y").toDouble();
+                if (!(scale>=0.5 && scale<=2.5 && qAbs(x)<=0.75 && qAbs(y)<=0.75))
+                    throw QString("Invalid frame position.");
+                QString src;
+                if (raw.isEmpty()) {
+                    const auto stored=value(db,"SELECT avatar_custom FROM users WHERE id=?",{uid});
+                    src=QJsonDocument::fromJson(stored.toByteArray()).toVariant().toMap().value("image").toString();
+                } else {
+                    QBuffer input;
+                    input.setData(raw);
+                    input.open(QIODevice::ReadOnly);
+                    QImageReader reader(&input,"PNG");
+                    reader.setAutoDetectImageFormat(false);
+                    const auto size=reader.size();
+                    if (raw.size()>290000 || size.isEmpty() || size.width()>256 || size.height()>256)
+                        throw QString("Invalid frame image size.");
+                    const auto image=reader.read();
+                    QBuffer output;
+                    output.open(QIODevice::WriteOnly);
+                    if (image.isNull() || !image.save(&output,"PNG") || output.size()>290000)
+                        throw QString("Invalid frame image.");
+                    src="data:image/png;base64,"+QString::fromLatin1(output.data().toBase64());
+                }
+                if (src.isEmpty()) throw QString("Choose a frame image first.");
+                const Map custom{{"image",src},{"preset",12},{"scale",scale},{"x",x},{"y",y}};
+                run(db,"UPDATE users SET avatar_custom=? WHERE id=?",{QString::fromUtf8(QJsonDocument::fromVariant(custom).toJson(QJsonDocument::Compact)),uid});
+            }
+            run(db,"UPDATE users SET avatar_frame=?,avatar_rev=avatar_rev+1 WHERE id=? AND service=''",
+                {QString::fromUtf8(QJsonDocument::fromVariant(overlay).toJson(QJsonDocument::Compact)),uid});
+            result.broadcast=true;
         } else if (!admin && op=="AVATAR") {
-            const auto picture=profilePicture(r.value("photo").toByteArray().toStdString());
+            const auto picture=profilePicture(r.value("photo").toByteArray().toStdString(),r.value("enabled").toBool());
             if (picture.isNull()) throw QString("Choose a valid profile image.");
             run(db,"UPDATE users SET avatar=?,avatar_rev=avatar_rev+1 WHERE id=? AND service=''",{picture,uid});
             result.broadcast=true;
@@ -610,9 +776,9 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
             result.broadcast=true;
         } else if (!uid) throw QString("Select a user.");
         else if (admin && op=="CREDIT") {
-            const auto amount=number(r,"amount",1,maxPrice);
-            changeCredits(uid,amount,"Administrator credit");
-            notify(uid,QString("Your account received %1 credits.").arg(amount),"credit");
+            const auto amount=hundredths(r);
+            changeCredits(uid,amount,"Administrator credit",true);
+            notify(uid,QString("Your account received %1 credits.").arg(coinText(amount)),"credit");
         } else if (admin && op=="TAG") {
             const auto tag=r.value("tag").toString().simplified();
             if (tag.size()>24) throw QString("Tags may have up to 24 characters.");
@@ -674,11 +840,17 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 const auto recipient=value(db,"SELECT display_name FROM users WHERE id=?",{target}).toString();
                 QString description;
                 if (op=="SEND_CREDITS") {
-                    const auto amount=number(r,"amount",1,maxPrice);
+                    const auto amount=hundredths(r);
+                    const auto percent=value(db,"SELECT credit_fee FROM plan_price WHERE id=1").toLongLong();
+                    if (r.contains("expectedFee") && r["expectedFee"].toLongLong()!=percent)
+                        throw QString("Transfer fee changed. Check the updated amount before sending.");
+                    const auto fee=(amount*percent+50)/100;
+                    if (fee>=amount) throw QString("Increase the amount so at least 0.01 credit is received.");
                     ensureWallet(db,target);
-                    changeCredits(uid,-amount,"Sent to "+recipient);
-                    changeCredits(target,amount,"Received from "+sender);
-                    description=QString("%1 credits").arg(amount);
+                    changeCredits(uid,-(amount-fee),"Sent to "+recipient,true);
+                    if (fee) changeCredits(uid,-fee,"Transfer fee",true);
+                    changeCredits(target,amount-fee,"Received from "+sender,true);
+                    description=QString("%1 credits").arg(coinText(amount-fee));
                 } else {
                     const auto item=number(r,"item",1,9000000000000000LL);
                     const auto qty=number(r,"quantity",1,1000000);

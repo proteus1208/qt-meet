@@ -1,4 +1,9 @@
+#include <QSortFilterProxyModel>
+#include <QTimeZone>
+#include <QRegularExpression>
 #include "ChatController.h"
+#include "core/ComposerHighlighter.h"
+#include <QQuickTextDocument>
 
 #include <QFutureWatcher>
 #include <QDate>
@@ -116,6 +121,11 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
     birthdayCheck->start();
     m_refreshSpaces = new QTimer(this);
     m_refreshSpaces->setSingleShot(true);
+    connect(m_session,&SessionController::accountChanged,this,[this] {
+        const bool writer=m_session->account().value("permissions").toMap().value("is_admin").toBool();
+        if (writer!=m_newsWriter && !m_primary) m_refreshSpaces->start(100);
+        m_newsWriter=writer;
+    });
     connect(m_refreshSpaces,&QTimer::timeout,this,[this] { spaceAction("LIST"); });
     connect(m_session, &SessionController::sessionChanged, this, [this] {
         if (m_primary) return;
@@ -126,6 +136,8 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
             m_outgoing=m_files->store()->outgoing();
             Q_EMIT outboxChanged();
             if (!m_outgoing.isEmpty()) m_resend->start(0);
+            m_important=m_files->store()->preferences("important").value("chats").toStringList();
+            m_mentioned=m_files->store()->preferences("mentions").value("rooms").toStringList();
             m_contacts=m_files->store()->preferences("contacts");
             m_pins=m_files->store()->preferences("pins").value("order").toStringList();
             enforcePinLimit();
@@ -147,6 +159,10 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
         m_resend->stop();
         m_outgoing.clear();
         Q_EMIT outboxChanged();
+        m_mentioned.clear();
+        m_important.clear();
+        m_huddles.clear();
+        Q_EMIT huddlesChanged();
         m_contacts.clear();
         m_pins.clear();
         m_blocked.clear();
@@ -190,6 +206,13 @@ ChatController::ChatController(NetworkClient *network, SessionController *sessio
             });
 }
 
+void ChatController::styleComposer(QObject *document,const QVariantList &tiles,const QColor &link)
+{
+    const auto quick=qobject_cast<QQuickTextDocument *>(document);
+    if (!quick || !quick->textDocument()) return;
+    ComposerHighlighter::apply(quick->textDocument(),tiles,link);
+}
+
 QObject *ChatController::createPanel(QObject *window)
 {
     if (!window) return nullptr;
@@ -206,7 +229,7 @@ QObject *ChatController::createPanel(QObject *window)
     connect(window,&QObject::destroyed,panel,&QObject::deleteLater);
     connect(panel,&ChatController::visibleThreadChanged,this,[panel,this] {
         if (panel->m_thread && panel->m_activeConversation) {
-            m_conversations->markRead(panel->m_activeConversation);
+            markRead(panel->m_activeConversation);
             Q_EMIT unreadChanged();
         }
     });
@@ -216,6 +239,21 @@ QObject *ChatController::createPanel(QObject *window)
 QAbstractItemModel *ChatController::searchResults() const
 {
     return m_searchResults;
+}
+
+QAbstractItemModel *ChatController::folderChats(const QVariantList &ids)
+{
+    auto *proxy=findChild<QSortFilterProxyModel *>("chatFolder",Qt::FindDirectChildrenOnly);
+    if (!proxy) {
+        proxy=new QSortFilterProxyModel(this);
+        proxy->setObjectName("chatFolder");
+        proxy->setFilterRole(ConversationModel::ConversationIdRole);
+        proxy->setSourceModel(m_conversations);
+    }
+    QStringList keys;
+    for (const auto &id:ids) keys.append(QString::number(id.toULongLong()));
+    proxy->setFilterRegularExpression("^(?:"+keys.join('|')+")$");
+    return proxy;
 }
 
 QAbstractItemModel *ChatController::conversations() const
@@ -266,7 +304,7 @@ QVariantMap ChatController::space(ConversationId id) const
 }
 
 void ChatController::spaceAction(const QString &action, qint64 id, qint64 target,
-                                 const QString &title, bool channel,const QString &handle,bool hidden)
+                                 const QString &title, bool channel,const QString &handle,bool hidden, const QStringList &invitees,qint64 parentGroup)
 {
     if (m_primary || !m_session->loggedIn()) return;
     auto env = EnvelopeFactory::request();
@@ -274,8 +312,61 @@ void ChatController::spaceAction(const QString &action, qint64 id, qint64 target
     auto *req=env.mutable_space_request();
     req->set_handle(handle.toStdString());
     req->set_private_space(hidden);
+    req->set_parent_group(parentGroup);
+    for (const auto &name:invitees) req->add_invitees(name.toStdString());
     if (action=="INVITE") req->set_invite_username(title.toStdString());
     sendSpaceRequest(env);
+}
+
+int ChatController::checkIdentity(const QString &title,const QString &handle,qint64 id,bool multi)
+{
+    const int ticket=++m_lookupTicket;
+    auto env=EnvelopeFactory::request();
+    auto *req=env.mutable_space_request();
+    req->set_action(proto::SpaceRequest::CHECK_ID);
+    req->set_title(title.toStdString());
+    req->set_handle(handle.toStdString());
+    req->set_id(id);
+    req->set_check_multi_group(multi);
+    auto *w=new QFutureWatcher<proto::Envelope>(this);
+    connect(w,&QFutureWatcherBase::finished,this,[this,w,ticket,session=m_spaceSession] {
+        w->deleteLater();
+        if (session!=m_spaceSession) return;
+        QString problem=tr("Unable to check availability.");
+        try {
+            const auto reply=w->result();
+            if (reply.has_space_list()) problem.clear();
+            else if (reply.has_error()) problem=QString::fromStdString(reply.error().message());
+        } catch (const std::exception &) {}
+        Q_EMIT identityChecked(ticket,problem);
+    });
+    w->setFuture(m_network->request(env));
+    return ticket;
+}
+
+int ChatController::findInvitees(const QString &query)
+{
+    const int ticket=++m_lookupTicket;
+    auto env=EnvelopeFactory::request();
+    env.mutable_user_search_req()->set_query(query.left(80).toStdString());
+    env.mutable_user_search_req()->set_limit(16);
+    auto *w=new QFutureWatcher<proto::Envelope>(this);
+    connect(w,&QFutureWatcherBase::finished,this,[this,w,ticket,session=m_spaceSession] {
+        w->deleteLater();
+        if (session!=m_spaceSession) return;
+        QVariantList rows;
+        try {
+            const auto reply=w->result();
+            for (const auto &u:reply.user_search_res().users()) {
+                if (u.id()==m_session->userId() || u.id()==m_session->account().value("adminId").toULongLong()) continue;
+                rows.append(QVariantMap{{"id",qulonglong(u.id())},{"name",QString::fromStdString(u.display_name())},
+                                        {"username",QString::fromStdString(u.username())}});
+            }
+        } catch (const std::exception &) {}
+        Q_EMIT inviteesFound(ticket,rows);
+    });
+    w->setFuture(m_network->request(env));
+    return ticket;
 }
 
 void ChatController::spacePhoto(qint64 id, const QUrl &file)
@@ -350,13 +441,22 @@ int ChatController::activeUnread() const
     return m_conversations->unread(m_activeConversation);
 }
 
+void ChatController::markRead(ConversationId id)
+{
+    if (!id) return;
+    m_conversations->markRead(id);
+    // Direct chats receive their conversation id asynchronously in the history reply.
+    if (m_mentioned.removeAll(QString::number(id)))
+        m_files->store()->savePreferences("mentions",{{"rooms",m_mentioned}});
+}
+
 void ChatController::setVisibleThread(QObject *thread)
 {
     if (thread == m_thread) return;
     if (!thread) setTyping(false);
     m_thread = thread;
     acknowledge();
-    if (m_thread && !m_searchAnchor) m_conversations->markRead(m_activeConversation);
+    if (m_thread && !m_searchAnchor) markRead(m_activeConversation);
     Q_EMIT visibleThreadChanged();
     Q_EMIT unreadChanged();
 }
@@ -601,8 +701,10 @@ void ChatController::applyPersonal(const proto::PersonalState &state)
     QStringList names;
     for (auto user : state.birthdays_today()) {
         const auto key=QString::number(user);
-        if (reminded.contains(key) || !m_names.contains(user)) continue;
-        names.append(nameForUser(user));
+        if (reminded.contains(key)) continue;
+        const auto found=state.birthday_names().find(user);
+        if (!m_names.contains(user) && found==state.birthday_names().end()) continue;
+        names.append(m_names.contains(user) ? nameForUser(user) : QString::fromStdString(found->second));
         reminded.insert(key,true);
     }
     if (!names.isEmpty()) {
@@ -852,6 +954,15 @@ void ChatController::openHistory(ConversationId conversation, const QString &tit
     if (!anchor) m_matchTerm.clear();
     m_activePeerName = title;
     m_activeConversation = conversation;
+    if (conversation && !space(conversation).isEmpty() && !space(conversation)["channel"].toBool()) {
+        auto query=EnvelopeFactory::event();
+        query.mutable_huddle()->set_group_id(conversation);
+        m_network->post(query);
+    }
+    if (m_mentioned.removeAll(QString::number(conversation))) {
+        m_files->store()->savePreferences("mentions",{{"rooms",m_mentioned}});
+        Q_EMIT unreadChanged();
+    }
     ++m_pinRequest;
     m_messagePins.clear();
     Q_EMIT messagePinsChanged();
@@ -863,6 +974,42 @@ void ChatController::openHistory(ConversationId conversation, const QString &tit
         showPending();
         requestHistory(0);
     }
+}
+
+void ChatController::toggleImportant(const QString &key)
+{
+    if (!QRegularExpression("^[pc][1-9][0-9]*$").match(key).hasMatch()) return;
+    auto next=m_important;
+    if (!next.removeAll(key)) next.append(key);
+    if (!m_files->store()->savePreferences("important",{{"chats",next}})) return;
+    m_important=next;
+    Q_EMIT personalChanged();
+}
+
+int ChatController::roomUnread(qint64 id) const { return m_conversations->unread(id); }
+
+void ChatController::resolveMention(const QString &name)
+{
+    if (name.isEmpty() || name.size()>64) return;
+    auto env=EnvelopeFactory::request();
+    env.mutable_user_search_req()->set_query(name.toStdString());
+    env.mutable_user_search_req()->set_limit(100);
+    auto *job=new QFutureWatcher<proto::Envelope>(this);
+    connect(job,&QFutureWatcherBase::finished,this,[this,job,name,session=m_spaceSession] {
+        job->deleteLater();
+        if (!m_session->loggedIn() || session!=m_spaceSession || m_session->locked()) return;
+        try {
+            const auto result=job->result();
+            for (const auto &u:result.user_search_res().users()) {
+                if (!QString::fromStdString(u.username()).compare(name,Qt::CaseInsensitive)) {
+                    Q_EMIT mentionFound(u.id(),QString::fromStdString(u.display_name()),int(u.presence()));
+                    return;
+                }
+            }
+        } catch (const std::exception &) {}
+        Q_EMIT errorOccurred(tr("This account is unavailable."));
+    });
+    job->setFuture(m_network->request(env));
 }
 
 void ChatController::findMentions(const QString &query)
@@ -1221,6 +1368,55 @@ void ChatController::loadNewer()
     if (last) requestHistory(0,last);
 }
 
+void ChatController::browseHistory(qint64 root,qint64 before)
+{
+    if (!m_activeConversation || root<0 || before<0) return;
+    auto env=EnvelopeFactory::request();
+    auto *req=env.mutable_chat_history_req();
+    req->set_conversation_id(m_activeConversation);
+    req->set_thread_root(root);
+    req->set_before_message_id(before);
+    req->set_limit(100);
+    req->set_calendar(!root);
+    if (!root) {
+        // New Windows zone names can precede Qt's IANA mapping. In that case
+        // preserve the local day instead of letting the server group by UTC.
+        auto zone=QTimeZone::systemTimeZoneId();
+        const auto now=QDateTime::currentDateTime();
+        const QTimeZone local(zone);
+        if (!local.isValid() || local.offsetFromUtc(now)!=now.offsetFromUtc())
+            zone=QTimeZone(now.offsetFromUtc()).id();
+        req->set_timezone(zone.toStdString());
+    }
+    auto *watcher=new QFutureWatcher<proto::Envelope>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,root,before,room=m_activeConversation,generation=++m_browseRequest] {
+        watcher->deleteLater();
+        if (generation!=m_browseRequest || room!=m_activeConversation) return;
+        try {
+            const auto reply=watcher->result();
+            if (reply.has_chat_history_res()) {
+                const auto &res=reply.chat_history_res();
+                if (!root) {
+                    QVariantMap dates;
+                    for (const auto &date:res.dates()) dates[QString::fromStdString(date.first)]=qint64(date.second);
+                    Q_EMIT calendarReady(dates);
+                } else {
+                    QVariantList rows;
+                    for (const auto &m:res.messages())
+                        rows.append(QVariantMap{{"id",qint64(m.message_id())},{"author",QString::fromStdString(m.from_display_name())},
+                            {"body",QString::fromStdString(m.text())},{"attachment",QString::fromStdString(m.attachment().name())},
+                            {"deleted",m.deleted()},{"sent",qint64(m.timestamp_ms())},{"parentId",qint64(m.reply_to_id())}});
+                    Q_EMIT threadReady(root,rows,res.has_more(),before);
+                }
+                return;
+            }
+        } catch (const std::exception &) {}
+        if (root) Q_EMIT threadReady(root,{},false,before);
+        Q_EMIT errorOccurred(tr("Could not load the conversation."));
+    });
+    watcher->setFuture(m_network->request(env));
+}
+
 void ChatController::requestHistory(MessageId before, MessageId after)
 {
     if (m_loadingHistory && (before || after)) return;
@@ -1280,7 +1476,7 @@ void ChatController::requestHistory(MessageId before, MessageId after)
             m_messages->prependHistory(messages, res.has_more());
             showPending();
             if (m_thread && !m_searchAnchor) {
-                m_conversations->markRead(m_activeConversation);
+                markRead(m_activeConversation);
                 if (!before) acknowledge();
                 Q_EMIT unreadChanged();
             }
@@ -1323,6 +1519,16 @@ void ChatController::onEvent(const proto::Envelope &envelope)
     if (!m_session->loggedIn())
         return;
     switch (envelope.body_case()) {
+    case proto::Envelope::kHuddle: {
+        if (m_primary) break;
+        const auto &h=envelope.huddle();
+        const auto key=QString::number(h.message_id());
+        if (!h.members()) m_huddles.remove(key);
+        else m_huddles[key]=QVariantMap{{"code",QString::fromStdString(h.code())},
+            {"count",int(h.members())},{"level",int(h.level())},{"tick",++m_pulse}};
+        Q_EMIT huddlesChanged();
+        break;
+    }
     case proto::Envelope::kPersonalState:
         applyPersonal(envelope.personal_state());
         break;
@@ -1333,6 +1539,7 @@ void ChatController::onEvent(const proto::Envelope &envelope)
         const auto &a = envelope.chat_action();
         using A = proto::ChatAction;
         if (a.kind()==A::EDIT || a.kind() == A::DELETE_MESSAGE || a.kind()==A::ATTACHMENT_EXPIRED) {
+            if (a.conversation_id()==m_activeConversation) Q_EMIT threadChanged();
             proto::ChatEvt deleted;
             deleted.set_message_id(a.message_id());
             deleted.set_conversation_id(a.conversation_id());
@@ -1383,6 +1590,7 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
     const UserId from = message.from_user_id();
     const bool fromMe = from == me;
     if (fromMe) confirmed(message);
+    if (message.reply_to_id() && message.conversation_id()==m_activeConversation) Q_EMIT threadChanged();
     const ConversationId conv = message.conversation_id();
     if (m_meetings.contains(conv) && m_meetings.value(conv).isNull()) return;
 
@@ -1408,7 +1616,7 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
         m_messages->appendOrConfirm(message);
         if (!fromMe) acknowledge();
         if (m_thread && conv != 0)
-            m_conversations->markRead(conv);
+            markRead(conv);
     }
 
     const bool temporary=m_meetings.contains(conv);
@@ -1426,7 +1634,17 @@ void ChatController::onChatEvent(const proto::ChatEvt &message)
     if (m_primary || !temporary)
         m_conversations->upsertFromMessage(message, peer ? m_names.value(peer,title) : title, peer, unread);
 
-    if (inActive) Q_EMIT unreadChanged();
+    if (unread && !m_primary && !temporary && !m_session->loginName().isEmpty()) {
+        const auto body=QString::fromStdString(message.text());
+        const auto key=QString::number(conv);
+        if (body.contains('@') && !m_mentioned.contains(key) &&
+            QRegularExpression("(?<![\\w.])@"+QRegularExpression::escape(m_session->loginName())+"(?![\\w-])",
+                               QRegularExpression::CaseInsensitiveOption).match(body).hasMatch()) {
+            m_mentioned.append(key);
+            m_files->store()->savePreferences("mentions",{{"rooms",m_mentioned}});
+        }
+    }
+    if (inActive || unread) Q_EMIT unreadChanged();
     if (unread) {
         const auto body = message.has_attachment() ? tr("Attachment · %1").arg(
             QString::fromStdString(message.attachment().name())) : QString::fromStdString(message.text());

@@ -9,7 +9,7 @@ Rectangle {
     objectName: "ImageView"
     required property url sourceUrl
     required property string mediaName
-    readonly property var pdf: /\.pdf$/i.test(mediaName) ? Explorer.openPdf(page,sourceUrl) : null
+    readonly property var pdf: typeof Explorer!=="undefined" && /\.pdf$/i.test(mediaName) ? Explorer.openPdf(page,sourceUrl) : null
     property real zoom: 1
     readonly property var host: Window.window
     color: "#101216"
@@ -98,6 +98,9 @@ Rectangle {
             id: tools
             anchors.centerIn: parent
             spacing: 4
+            Tool { visible:page.host?.playlist?.length>1; glyph:"back"; hint:qsTr("Previous image"); onClicked:page.host.playAt(page.host.playlistIndex-1) }
+            Label { visible:page.host?.playlist?.length>1; color:"white"; text: visible ? (page.host.playlistIndex+1)+" / "+page.host.playlist.length : "" }
+            Tool { objectName:"nextImage"; visible:page.host?.playlist?.length>1; glyph:"next"; hint:qsTr("Next image"); onClicked:page.host.playAt(page.host.playlistIndex+1) }
             Tool { visible: !!page.pdf; glyph:"back"; hint: qsTr("Previous page"); enabled: !!page.pdf && !page.pdf.busy && page.pdf.number>1; onClicked: page.pdf.goTo(page.pdf.number-1) }
             Label { visible: !!page.pdf; color:"white"; text: page.pdf ? page.pdf.number+" / "+page.pdf.pages : "" }
             Tool { objectName:"nextPdfPage"; visible: !!page.pdf; glyph:"next"; hint: qsTr("Next page"); enabled: !!page.pdf && !page.pdf.busy && page.pdf.number<page.pdf.pages; onClicked: page.pdf.goTo(page.pdf.number+1) }

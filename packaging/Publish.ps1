@@ -5,7 +5,7 @@ param(
     [ValidateRange(1,64)] [int]$Jobs = 6,
     [switch]$SkipBuild,
     [switch]$StageOnly,
-    [string]$Version = '1.0.19'
+    [string]$Version = '1.0.20'
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected major.minor.patch' }
@@ -55,7 +55,9 @@ try {
     } finally { $output.Dispose() }
     if ((Get-FileHash $pg).Hash -ne $expected) { throw 'PostgreSQL installer checksum mismatch' }
     $archive = Join-Path $out ("previous-" + [guid]::NewGuid().ToString('N'))
-    foreach ($role in 'Client','Server') {
+    $roles = @('Server','StreamingServer','Client')
+    foreach ($role in $roles) {
+        $module = if ($role -eq 'StreamingServer') { 'streamer' } else { $role }
         $name = "QtMeet$role"
         $stage = "$out\stage\$role"
         # Never distribute stale libraries or extra files from a previous deployment.
@@ -72,17 +74,23 @@ try {
         Set-Content -Encoding Ascii -LiteralPath "$stage\qtmeet-$($role.ToLowerInvariant()).installed" -Value $Version
         $exe = "$stage\$name.exe"
         Copy-Item -LiteralPath "$out\bin\$name.exe" -Destination $exe
-        if (!(Select-String -Path "$out\$role\Makefile" -SimpleMatch 'QM_FORCE_PRODUCTION' -Quiet)) {
+        if (!(Select-String -Path "$out\$module\Makefile" -SimpleMatch 'QM_FORCE_PRODUCTION' -Quiet)) {
             throw "Build $name with CONFIG+=qtmeet_publish before packaging"
         }
-        Invoke-MeetBuildTool 'windeployqt.exe' @('--release','--no-translations','--compiler-runtime','--qmldir',"$root\client\qml",$exe)
+        $qmlRoot = if ($role -eq 'StreamingServer') { "$root\streamer\qml" } else { "$root\client\qml" }
+        Invoke-MeetBuildTool 'windeployqt.exe' @('--release','--no-translations','--compiler-runtime','--qmldir',$qmlRoot,$exe)
+        $tls = "$QtRoot\plugins\tls\qopensslbackend.dll"
+        if (Test-Path -LiteralPath $tls) {
+            $null = New-Item -ItemType Directory -Force -Path "$stage\tls"
+            Copy-Item -LiteralPath $tls -Destination "$stage\tls" -Force
+        }
         Copy-Item -Path "$vendor\ffmpeg\bin\*.dll","$vendor\rtc\bin\*.dll" -Destination $stage
         Copy-Item -LiteralPath "$vendor\runtime\licenses" -Destination $stage -Recurse -Force
         Copy-Item -LiteralPath "$root\client\emoji\LICENSE.txt" -Destination "$stage\licenses\Noto-Emoji.txt"
         if ($role -eq 'Server') {
             Copy-Item -LiteralPath "$vendor\runtime\libpq.dll","$vendor\runtime\libintl-9.dll","$vendor\runtime\libiconv-2.dll","$vendor\rtc\bin\openssl.exe","$PSScriptRoot\qtmeet.cnf" -Destination $stage
             if (!(Test-Path "$stage\sqldrivers\qsqlpsql.dll")) { throw 'Missing QPSQL driver' }
-        } else {
+        } elseif ($role -eq 'Client') {
             Copy-Item -LiteralPath "$vendor\runtime\pdfium.dll" -Destination $stage
         }
         Set-Content -Encoding Ascii -LiteralPath "$stage\qt.conf" -Value "[Paths]`nPrefix=.`nPlugins=.`nQmlImports=qml"
@@ -92,8 +100,14 @@ try {
         Assert-MeetX64Stage $stage
     }
     if (!$StageOnly) {
-        Invoke-MeetBuildTool "$vendor\inno\ISCC.exe" @('/Q',"/DVersion=$Version","/O$publish","$PSScriptRoot\QtMeet.iss")
-        Get-Item -LiteralPath "$publish\QtMeet-Setup-$Version.exe" |
+        $installers = foreach ($role in $roles) {
+            $options = @('/Q',"/DVersion=$Version","/O$publish")
+            if ($role -eq 'Server') { $options += '/DServerBuild=1' }
+            if ($role -eq 'StreamingServer') { $options += '/DStreamingBuild=1' }
+            Invoke-MeetBuildTool "$vendor\inno\ISCC.exe" ($options + "$PSScriptRoot\QtMeet.iss") | Out-Host
+            Get-Item -LiteralPath "$publish\QtMeet$role-Setup-$Version.exe"
+        }
+        $installers |
             Sort-Object Name | Get-FileHash -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } |
             Set-Content -Encoding Ascii -LiteralPath "$publish\SHA256SUMS.txt"

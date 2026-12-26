@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtMultimedia
 import QtQuick.Layouts
 import QtMeet.Server
 import "theme"
@@ -8,8 +9,27 @@ import "components/Emoji.js" as Emoji
 
 Item {
     id: page
+    objectName:"auditPage"
     readonly property Theme theme: Theme {}
     property var catalog: []
+    property int category:4
+    property double fromMs:0
+    property double untilMs:0
+    function inRange(t) { return (!fromMs || t>=fromMs) && (!untilMs || t<untilMs) }
+    property var recordings:[]
+    property string focusRecording
+    readonly property var allRows: {
+        if (category!==4 || !recordings.length) return results
+        const term=keyword.text.trim().toLowerCase().replace(/^#/,"")
+        const cutoff=next && results.length ? Number(results[results.length-1].sent) : Infinity
+        const voices=recordings.filter(r=>inRange(Number(r.date)) && Number(r.date)<=cutoff &&
+              (!term || (r.user+" "+r.kind+" "+r.room).toLowerCase().includes(term)))
+          .map(r=>({record:r,author:qsTr("User #%1").arg(r.user),authorId:r.user,sent:r.date,
+                    body:(r.kind==="calls"?qsTr("Call audio"):qsTr("Meeting audio"))+"   ·   #"+r.room}))
+        return results.concat(voices).sort((a,b)=>Number(a.sent)-Number(b.sent))
+    }
+    function stopAudio() { player.stop(); player.source="" }
+    onCategoryChanged: { stopAudio(); if (category===4) chatId=0; refresh(false) }
     property var rooms: []
     property var lookup: ({})
     property var results: []
@@ -25,9 +45,11 @@ Item {
         if (!visible || !Admin.running) return
         busy = true
         error = ""
+        if (category===3) { Admin.requestAudioAudit(); return }
+        if (category===4 && !more) Admin.requestAudioAudit()
         appending = !!more
         if (!more) { next = 0; results = [] }
-        Admin.searchAudit(chatId,keyword.text.trim(),removed.checked,more ? next : 0)
+        Admin.searchAudit(chatId,keyword.text.trim(),false,more ? next : 0,category,fromMs,untilMs,removed.checked)
     }
     function selectRoom(id) {
         chatId = id
@@ -35,6 +57,8 @@ Item {
     }
     function reset() {
         delay.stop()
+        stopAudio()
+        recordings=[]
         rooms = []
         lookup = ({})
         results = []
@@ -72,7 +96,18 @@ Item {
             page.reset()
             if (Admin.running && page.visible) page.refresh(false)
         }
+        function onAudioAuditReady(rows) {
+            if (!page.visible || !Admin.running || (page.category!==3 && page.category!==4)) return
+            page.recordings=rows
+            if (page.category===3) {
+                page.busy=false
+                const at=rows.findIndex(r=>String(r.url)===page.focusRecording)
+                if (at>=0) Qt.callLater(()=>recordList.positionViewAtIndex(at,ListView.Center))
+                page.focusRecording=""
+            }
+        }
         function onAuditReady(data) {
+            if (page.category===3) return
             if (!page.visible || !Admin.running || delay.running) return
             page.busy = false
             page.error = data.error || ""
@@ -96,11 +131,162 @@ Item {
         color: page.theme.textMuted
     }
     RowLayout {
+        visible:Admin.running
+        width:parent.width; spacing:4
+        Repeater {
+            model:[qsTr("All"),qsTr("Chat"),qsTr("Media & files"),qsTr("Meetings & calls")]
+            ActionButton {
+                required property int index
+                required property string modelData
+                objectName:"auditTab"+index
+                readonly property int sectionId:[4,0,5,3][index]
+                kind:page.category===sectionId?"selected":"quiet"
+                text:modelData
+                onClicked:page.category=sectionId
+            }
+        }
+        Item { Layout.fillWidth:true }
+        ActionButton {
+            objectName:"auditDates"
+            glyph:"clock"; kind:page.fromMs?"selected":"normal"
+            text:!page.fromMs ? qsTr("All dates") : Qt.formatDate(new Date(page.fromMs),"dd MMM yy")+" – "+Qt.formatDate(new Date(page.untilMs-1),"dd MMM yy")
+            onClicked:dates.open()
+        }
+    }
+    AppDialog {
+        id:dates; parent:Overlay.overlay; anchors.centerIn:parent; width:410; modal:true
+        title:qsTr("Filter by date"); padding:20; background:PanelSurface {}
+        function day(t) { return Qt.formatDate(new Date(t),"yyyy-MM-dd") }
+        function parse(s) {
+            if(!/^\d{4}-\d\d-\d\d$/.test(s)) return 0
+            const d=new Date(s+"T00:00:00")
+            return !isNaN(d.getTime()) && day(d)===s ? d.getTime() : 0
+        }
+        function preset(days) {
+            const today=new Date()
+            through.text=day(today)
+            today.setDate(today.getDate()+1-days)
+            since.text=day(today)
+        }
+        onOpened:{
+            if (!page.fromMs) preset(7)
+            else { since.text=day(page.fromMs); through.text=day(page.untilMs-1) }
+        }
+        contentItem:ColumnLayout {
+            spacing:12
+            RowLayout {
+                Repeater {
+                    model:[1,7,30]
+                    ActionButton { required property int modelData; text:modelData===1?qsTr("Today"):qsTr("Last %1 days").arg(modelData); onClicked:dates.preset(modelData) }
+                }
+            }
+            GridLayout {
+                columns:2
+                Label { text:qsTr("From") }
+                Label { text:qsTr("Through") }
+                Field { id:since; Layout.fillWidth:true; placeholderText:"YYYY-MM-DD"; maximumLength:10 }
+                Field { id:through; Layout.fillWidth:true; placeholderText:"YYYY-MM-DD"; maximumLength:10 }
+            }
+            Label { text:qsTr("Use YYYY-MM-DD. Both dates are included."); color:page.theme.textMuted }
+            RowLayout {
+                ActionButton { text:qsTr("All dates"); kind:"quiet"; onClicked:{ page.fromMs=page.untilMs=0; dates.close(); page.refresh(false) } }
+                Item { Layout.fillWidth:true }
+                ActionButton { text:qsTr("Cancel"); kind:"quiet"; onClicked:dates.close() }
+                ActionButton {
+                    text:qsTr("Apply"); kind:"primary"
+                    enabled:dates.parse(since.text)>0 && dates.parse(through.text)>=dates.parse(since.text)
+                    onClicked:{
+                        page.fromMs=dates.parse(since.text)
+                        const end=new Date(dates.parse(through.text))
+                        end.setDate(end.getDate()+1)
+                        page.untilMs=end.getTime()
+                        dates.close()
+                        page.refresh(false)
+                    }
+                }
+            }
+        }
+    }
+    MediaPlayer {
+        id:player
+        audioOutput:AudioOutput {}
+    }
+    ColumnLayout {
+        anchors.fill:parent; anchors.topMargin:54; spacing:12
+        visible:Admin.running && page.category===3
+        RowLayout {
+            Field { id:recordSearch; placeholderText:qsTr("Search user ID, session ID or type"); Layout.fillWidth:true }
+            ActionButton { text:qsTr("Refresh"); glyph:"refresh"; enabled:!page.busy; onClicked:page.refresh(false) }
+        }
+        Label {
+            text:qsTr("One track per speaker · Available after the session or every 30 minutes · Kept for 30 days")
+            color:page.theme.textMuted; Layout.fillWidth:true; wrapMode:Text.Wrap
+        }
+        ListView {
+            id:recordList
+            Layout.fillHeight:true; Layout.fillWidth:true; spacing:6; clip:true
+            ScrollBar.vertical:ChatScrollBar {}
+            model:{
+                const query=recordSearch.text.trim().toLowerCase().replace(/^#/,"")
+                return page.recordings.filter(r=>page.inRange(Number(r.date)) && (!query || (r.user+" "+r.kind+" "+r.room).toLowerCase().includes(query)))
+            }
+            delegate:Rectangle {
+                id:track
+                required property var modelData
+                width:recordList.width-14; height:72; radius:page.theme.radius
+                readonly property bool current:String(player.source)===String(modelData.url)
+                readonly property bool playing:current && player.playbackState===MediaPlayer.PlayingState
+                color:current?page.theme.accentSoft:page.theme.surface
+                RowLayout {
+                    anchors.fill:parent; anchors.margins:12; spacing:14
+                    ActionButton {
+                        text:track.playing?qsTr("Pause"):qsTr("Play"); kind:"selected"
+                        onClicked:{
+                            if (!track.current) player.source=track.modelData.url
+                            if (track.playing) player.pause()
+                            else player.play()
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth:true
+                        Label {
+                            text:(track.modelData.kind==="calls"?qsTr("Call"):qsTr("Meeting"))+" · "+qsTr("User #%1").arg(track.modelData.user)
+                            font.weight:Font.DemiBold
+                        }
+                        Label { text:"#"+track.modelData.room+" · "+Math.ceil(track.modelData.bytes/1024)+" KB"; color:page.theme.textMuted; font.pixelSize:12 }
+                    }
+                    Label { text:Qt.formatDateTime(new Date(Number(track.modelData.date)),"dd MMM yyyy  hh:mm:ss"); color:page.theme.textMuted }
+                }
+            }
+            Label {
+                anchors.centerIn:parent
+                visible:!recordList.count
+                text:page.busy?qsTr("Loading audio…"):qsTr("No recordings found")
+                color:page.theme.textMuted
+            }
+        }
+        RowLayout {
+            visible:!!String(player.source)
+            function time(ms) { const s=Math.floor(ms/1000);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0") }
+            id:controls
+            Label { text:controls.time(player.position) }
+            ValueSlider {
+                Layout.fillWidth:true; from:0; to:Math.max(1,player.duration); value:player.position
+                enabled:player.seekable; onMoved:player.position=value
+            }
+            Label { text:controls.time(player.duration) }
+            ActionButton { text:qsTr("Stop"); kind:"quiet"; onClicked:page.stopAudio() }
+        }
+        Label { visible:!!text; text:player.errorString; color:page.theme.danger }
+    }
+    RowLayout {
         anchors.fill: parent
-        visible: Admin.running
+        anchors.topMargin:54
+        visible: Admin.running && page.category!==3
         spacing: 16
         Rectangle {
             Layout.fillHeight: true
+            visible:page.category!==4
             Layout.preferredWidth: Math.max(236,Math.min(page.width*0.32,340))
             radius: page.theme.radius
             color: page.theme.surface
@@ -130,6 +316,7 @@ Item {
                     clip: true
                     reuseItems: true
                     spacing: 3
+                    Layout.rightMargin:-10
                     ScrollBar.vertical: ChatScrollBar {}
                     model: {
                         const query=roomSearch.text.trim().toLowerCase()
@@ -139,7 +326,7 @@ Item {
                     delegate: ItemDelegate {
                         required property var modelData
                         id: room
-                        width: ListView.view.width
+                        width: ListView.view.width-10
                         height: 62
                         background: Rectangle {
                             radius: page.theme.radiusSm
@@ -209,21 +396,21 @@ Item {
                 onAccepted: page.refresh(false)
             }
             RowLayout {
-                Toggle { id: removed; text: qsTr("Deleted or cleared only"); onToggled: page.refresh(false) }
+                Toggle { id: removed; text: qsTr("Hide deleted"); onToggled: page.refresh(false) }
                 Item { Layout.fillWidth: true }
-                Label { text: qsTr("%1 shown").arg(page.results.length); color: page.theme.textMuted }
+                Label { text: qsTr("%1 shown").arg(page.allRows.length); color: page.theme.textMuted }
             }
             Rectangle {
                 Layout.fillWidth: true; Layout.fillHeight: true
                 color: page.theme.chatBg
-                Image { anchors.fill: parent; fillMode: Image.Tile; source: "theme/ChatPattern.svg"; opacity: page.theme.dark ? 0.12 : 0.2 }
+                Image { anchors.fill: parent; fillMode: Image.Tile; visible:page.category===0; source: "theme/ChatPattern.svg"; opacity: page.theme.dark ? 0.12 : 0.2 }
                 ListView {
                     id: entries
                     MiddleScroll { view:entries }
                     objectName: "auditEntries"
                     anchors.fill: parent
                     anchors.leftMargin: 10
-                    model: page.results
+                    model: page.allRows
                     clip: true
                     spacing: 2
                     reuseItems: true
@@ -231,7 +418,41 @@ Item {
                     boundsBehavior: Flickable.StopAtBounds
                     topMargin: 12
                     bottomMargin: 12
-                    delegate: Item {
+                    delegate: page.category===4 || page.category===5 ? auditRow : bubble
+                    Component {
+                        id:auditRow
+                        Rectangle {
+                            required property var modelData
+                            width:entries.width-16; height:70
+                            radius:8; color: hover.hovered ? page.theme.accentSoft : page.theme.surface
+                            HoverHandler { id:hover; cursorShape:Qt.PointingHandCursor }
+                            TapHandler {
+                                onTapped: {
+                                    if (!modelData.record) { details.entry=modelData; details.open(); return }
+                                    recordSearch.clear()
+                                    page.focusRecording=String(modelData.record.url)
+                                    page.category=3
+                                    player.source=modelData.record.url
+                                }
+                            }
+                            RowLayout {
+                                anchors.fill:parent; anchors.margins:10; spacing:12
+                                Avatar { seed:Number(modelData.authorId); name:modelData.author; size:40 }
+                                ColumnLayout {
+                                    Layout.fillWidth:true; spacing:4
+                                    Label { Layout.fillWidth:true; elide:Text.ElideRight; textFormat:Text.PlainText; font.weight:Font.DemiBold
+                                        text:modelData.author+"   ·   "+(modelData.record?qsTr("Audio recording"):page.title(modelData.chat)) }
+                                    Label { Layout.fillWidth:true; elide:Text.ElideRight; textFormat:Text.PlainText
+                                        color:page.theme.textMuted; text:page.message(modelData).replace(/\s+/g," ") }
+                                }
+                                ColumnLayout {
+                                    Label { Layout.alignment:Qt.AlignRight; color:page.theme.textMuted; text:Qt.formatDateTime(new Date(Number(modelData.sent)),"d MMM yyyy  hh:mm") }
+                                    Label { Layout.alignment:Qt.AlignRight; color:"#f0717b"; text:page.status(modelData); visible:!!text }
+                                }
+                            }
+                        }
+                    }
+                    property Component bubble: Component { Item {
                         id: entry
                         required property var modelData
                         required property int index
@@ -266,12 +487,19 @@ Item {
                             anchors.bottom: parent.bottom
                             x: entry.outgoing ? parent.width-width : 0
                         }
+                        // Measure unwrapped text independently of the bubble. Its children
+                        // wrap and elide to the chosen width and cannot size their parent.
+                        TextMetrics { id: nameMeasure; font: author.font; text: entry.first ? author.text : "" }
+                        TextMetrics { id: textMeasure; font: body.font; text: entry.emojiImage ? "" : body.raw }
                         Rectangle {
                             id: bubble
                             anchors.bottom: parent.bottom
                             x: entry.outgoing ? parent.width-width-42 : 42
-                            width: Math.min(entry.width*0.77,entry.width-56,Math.max(entry.modelData.photo.toString() ? 300 : 56,
-                                        entry.emojiImage ? Math.max(100,stamp.width+24) : body.implicitWidth+stamp.width+34, author.visible ? author.implicitWidth+24 : 0))
+                            width: Math.max(0, Math.min(entry.width*0.77, entry.width-56,
+                                    Math.max(String(entry.modelData.photo || "") ? 300 : 56,
+                                             entry.emojiImage ? Math.max(100,stamp.implicitWidth+24)
+                                                              : Math.ceil(textMeasure.advanceWidth)+stamp.implicitWidth+34,
+                                             Math.ceil(nameMeasure.advanceWidth)+24)))
                             height: content.implicitHeight+14
                             radius: 15
                             bottomLeftRadius: entry.outgoing ? radius : entry.last ? 2 : 6
@@ -332,6 +560,7 @@ Item {
                                 Item { width:1; height:entry.emojiImage || body.contentWidth+stamp.width+10>body.width ? stamp.height : 0 }
                             }
                         }
+                    }
                     }
                     onContentYChanged: if (!fetchNext.running) fetchNext.start()
                     Timer {
@@ -395,7 +624,7 @@ Item {
                 }
             }
             RowLayout {
-                ActionButton { text: qsTr("Show this chat"); onClicked: { page.selectRoom(details.entry.chat); details.close() } }
+                ActionButton { text: qsTr("Show this chat"); onClicked: { page.category=0; page.selectRoom(details.entry.chat); details.close() } }
                 Item { Layout.fillWidth: true }
                 ActionButton { text: qsTr("Close"); kind: "primary"; onClicked: details.close() }
             }

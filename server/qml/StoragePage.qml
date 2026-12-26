@@ -12,6 +12,12 @@ Item {
     signal policyRequested()
     readonly property Theme theme:Theme {}
     property var stats:({})
+    readonly property bool warning:(stats.folders||[]).some(v=>v.constrained || v.available<=0)
+    Timer { interval:30000; running:Admin.running; repeat:true; triggeredOnStart:true; onTriggered:Admin.refreshVolumes() }
+    Connections {
+        target:Admin
+        function onVolumesReady(folders) { page.stats=Object.assign({},page.stats,{folders:folders}) }
+    }
     property bool busy:false
     property bool byOwner:false
     function diskLabel(data) {
@@ -55,6 +61,15 @@ Item {
                 Label { text:qsTr("GB") }
             }
             Toggle { id:unlimited; text:qsTr("Use all available disk space") }
+            RowLayout {
+                readonly property double room:Math.max(0,Number(folderEditor.disk.available||0)+Number(folderEditor.item?.used||0))
+                visible:!unlimited.checked && gb.acceptableInput && Number(gb.text)*1e9>room
+                Glyph { name:"warning"; size:18; color:"#f6aa42" }
+                Note {
+                    Layout.fillWidth:true; wrapMode:Text.Wrap; color:"#f6aa42"
+                    text:qsTr("The disk currently limits this folder to %1. The limit will rise as space becomes available.").arg(page.bytes(parent.room))
+                }
+            }
             Note {
                 Layout.fillWidth:true; wrapMode:Text.Wrap
                 text:qsTr("Set 0 GB to pause new uploads. Lowering a limit keeps existing files. The disk’s free space always applies.")
@@ -223,11 +238,11 @@ Item {
                     id:volume
                     required property var modelData
                     width:folders.width-10; height:104; radius:11; color:page.theme.surfaceAlt
-                    readonly property real cap:modelData.quota<0 ? modelData.available+modelData.used : modelData.quota
+                    readonly property real cap:modelData.effective
                     readonly property bool full:modelData.available<=0 || cap<=modelData.used
                     RowLayout {
                         anchors.fill:parent; anchors.margins:14; spacing:15
-                        Glyph { name:"storage"; color:volume.full ? page.theme.danger : page.theme.accent; size:25 }
+                        Glyph { name:volume.modelData.constrained?"warning":"storage"; color:volume.modelData.constrained ? "#f6aa42" : volume.full ? page.theme.danger : page.theme.accent; size:25 }
                         ColumnLayout {
                             Layout.fillWidth:true; spacing:8
                             RowLayout {
@@ -240,7 +255,7 @@ Item {
                                 }
                                 Label {
                                     font.weight:Font.DemiBold; color:volume.full ? page.theme.danger : page.theme.text
-                                    text:page.bytes(volume.modelData.used)+" / "+(volume.modelData.quota<0 ? qsTr("Disk limit") : volume.cap ? page.bytes(volume.cap) : qsTr("Paused"))
+                                    text:page.bytes(volume.modelData.used)+" / "+(volume.modelData.quota===0 ? qsTr("Paused") : page.bytes(volume.cap))
                                 }
                             }
                             Rectangle {
@@ -250,7 +265,7 @@ Item {
                                     color:volume.full ? page.theme.danger : page.theme.accent
                                 }
                             }
-                            Note { Layout.fillWidth:true; elide:Text.ElideRight; text:page.diskLabel(volume.modelData) }
+                            Note { Layout.fillWidth:true; elide:Text.ElideRight; text:(volume.modelData.constrained ? qsTr("Disk limit applied · Requested %1 · ").arg(volume.modelData.quota<0?qsTr("unlimited"):page.bytes(volume.modelData.quota)) : "")+page.diskLabel(volume.modelData) }
                         }
                         ActionButton {
                             text:qsTr("Edit limit"); glyph:"edit"; enabled:!page.busy

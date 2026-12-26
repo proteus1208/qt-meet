@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Orbit</title>
+<defs>
+<linearGradient id="metal" x1="0%" x2="85%" y1="0%" y2="100%">
+<stop stop-color="#fcbaff"/><stop offset=".4" stop-color="#f0ccff"/><stop offset=".65" stop-color="#7667ff"/><stop offset="1" stop-color="#fcbaff"/>
+</linearGradient>
+<linearGradient id="gem" x1="0%" x2="70%" y1="0%" y2="100%">
+<stop stop-color="white"/><stop offset=".43" stop-color="#f0ccff"/><stop offset="1" stop-color="#fcbaff"/>
+</linearGradient>
+</defs>
+<circle cx="128" cy="128" r="98" stroke="url(#metal)" stroke-width="5" fill="none" stroke-dasharray="none"/><ellipse cx="128" cy="128" rx="126" ry="38" transform="rotate(-30 128 128)" fill="none" stroke="url(#metal)" stroke-width="6"/><circle cx="214" cy="55" r="13" fill="url(#gem)"/><circle cx="38" cy="203" r="8" fill="#ffeeab"/>
+</svg>

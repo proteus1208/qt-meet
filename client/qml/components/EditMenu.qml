@@ -20,7 +20,9 @@ AppMenu {
     AppMenuItem { glyph:"copy"; text:qsTr("Copy"); enabled:menu.selected && !menu.protectedText; onTriggered:menu.copySelection(false) }
     AppMenuItem {
         glyph:"paste"; text:qsTr("Paste")
-        enabled:!menu.editor.readOnly && (menu.editor.canPaste || !!menu.pasteAction)
+        // Reading canPaste subscribes every hidden editor to clipboard changes.
+        // Let the focused editor request data only on an explicit paste.
+        enabled:!menu.editor.readOnly
         onTriggered:if(menu.pasteAction) menu.pasteAction(); else menu.editor.paste()
     }
     AppMenuItem {

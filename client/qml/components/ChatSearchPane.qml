@@ -232,7 +232,7 @@ ColumnLayout {
                 readonly property bool channel: modelData.kind === "channel"
                 readonly property bool group: modelData.kind === "group"
                 readonly property string title: pane.scoped ? modelData.author : modelData.title
-                width: ListView.view.width
+                width: ListView.view.width-12
                 Label {
                     visible: row.index === 0 || row.index === pane.chats.length
                     height: 26

@@ -11,10 +11,11 @@ ColumnLayout {
     property bool busy: false
     readonly property bool narrow: width<560
     property string selectedId: ""
-    readonly property var current: notices.find(n=>n.id===selectedId) || notices[0] || null
+    readonly property var current: notices.find(n=>n.id===selectedId) || null
     readonly property var pictures: (current?.attachments || []).filter(a=>a.image)
     readonly property var files: (current?.attachments || []).filter(a=>!a.image)
     readonly property Theme theme: Theme {}
+    signal gallery(var items,int index)
     signal edit(var entry)
     signal download(var entry)
     spacing: 14
@@ -22,10 +23,12 @@ ColumnLayout {
         selectedId=id
         article.positionViewAtBeginning()
         const index=notices.findIndex(n=>n.id===id)
-        if (index>=0) menu.positionViewAtIndex(index,ListView.Contain)
+        if (index>=0) menu.positionViewAtIndex(index,GridView.Contain)
     }
+    onVisibleChanged: if (!visible) selectedId=""
     RowLayout {
         Layout.fillWidth: true
+        ActionButton { visible:!!board.current; glyph:"back"; kind:"quiet"; hint:qsTr("All notices"); onClicked:board.selectedId="" }
         Label {
             Layout.fillWidth: true
             text: board.admin ? qsTr("Published notices · %1").arg(board.notices.length) : qsTr("Notice board")
@@ -48,50 +51,185 @@ ColumnLayout {
             text: board.busy ? qsTr("Loading notices…") : qsTr("No notices yet")
         }
     }
-    GridLayout {
-        visible: !!board.current
-        columns: board.narrow ? 1 : 3
-        Layout.fillWidth: true; Layout.fillHeight: true; columnSpacing: 16; rowSpacing: 8
-        ListView {
-            id: menu
-            Layout.preferredWidth: board.narrow ? 0 : Math.max(200,Math.min(310,board.width*0.32))
-            Layout.preferredHeight: board.narrow ? Math.min(142,contentHeight) : 0
-            Layout.fillWidth: board.narrow; Layout.fillHeight: !board.narrow
-            clip: true; spacing: 4
-            model: board.notices
-            ScrollBar.vertical: ChatScrollBar { visible: size<1 }
-            delegate: ItemDelegate {
-                id: row
-                required property var modelData
-                width: menu.width; height: 80; padding: 12
-                onClicked: board.select(modelData.id)
-                background: Rectangle {
-                    radius: 10
-                    color: row.modelData.id===board.current?.id ? board.theme.accentSoft :
-                           row.hovered ? board.theme.surfaceHover : board.theme.surface
-                }
-                contentItem: Column {
-                    spacing: 4
-                    Label {
-                        width: parent.width; text: row.modelData.title; textFormat: Text.PlainText
-                        font.weight: Font.DemiBold; maximumLineCount: 2; wrapMode: Text.Wrap
-                        elide: Text.ElideRight; color: board.theme.text
+    component Slide: Item {
+        id:layer
+        required property var deck
+        property int index:-1
+        readonly property url link: index>=0 && layer.deck.pictures[index] ? board.provider.noticeUrl(layer.deck.pictures[index].asset) : ""
+        readonly property bool showing:layer.deck.front===layer
+        readonly property bool ready:main.status===Image.Ready && backdrop.status===Image.Ready
+        readonly property bool failed:main.status===Image.Error || backdrop.status===Image.Error
+        onReadyChanged:if (ready) Qt.callLater(layer.deck.commit)
+        onFailedChanged:if (failed) Qt.callLater(layer.deck.commit)
+        width:layer.deck.width; height:layer.deck.height
+        opacity:showing ? 1 : 0
+        x:showing ? 0 : -width*0.12
+        Behavior on opacity { NumberAnimation { duration:235 } }
+        Behavior on x { NumberAnimation { duration:250; easing.type:Easing.OutCubic } }
+        Image {
+            id:backdrop; anchors.fill:parent; source:layer.link; sourceSize:Qt.size(18,18)
+            asynchronous:true; smooth:true; fillMode:Image.PreserveAspectCrop; opacity:0.52; autoTransform:true
+        }
+        Image {
+            id:main; anchors.fill:parent; source:layer.link; fillMode:Image.PreserveAspectFit
+            sourceSize:layer.deck.full?Qt.size(1920,1200):Qt.size(800,500)
+            asynchronous:true; smooth:true; autoTransform:true
+        }
+    }
+    component Carousel: Item {
+        id:carousel
+        required property var pictures
+        property bool full:false
+        property string noticeId
+        property bool active:true
+        property int slide:-1
+        property int requested:-1
+        property var front:null
+        readonly property var spare:front===first ? second : first
+        clip:true
+        onActiveChanged:Qt.callLater(reset)
+        onPicturesChanged:Qt.callLater(reset)
+        function reset() {
+            advance.stop()
+            prepare.stop()
+            requested=-1
+            slide=-1
+            front=null
+            first.index=second.index=-1
+            if (active && pictures.length) show(0)
+        }
+        function show(index) {
+            if (!active || index<0 || index>=pictures.length) return
+            requested=index
+            if (slide===index) { requested=-1; return }
+            spare.index=index
+            Qt.callLater(commit)
+        }
+        function commit() {
+            if (!active || requested<0 || spare.index!==requested) return
+            if (spare.failed) {
+                requested=-1
+                if (pictures.length>1) advance.restart()
+                return
+            }
+            if (!spare.ready) return
+            slide=requested
+            requested=-1
+            front=spare
+            prepare.restart()
+            advance.restart()
+        }
+        Rectangle { anchors.fill:parent; color:"#172236" }
+        // Keep the previous pair intact until both representations of its successor are ready.
+        Slide { id:first; deck:carousel }
+        Slide { id:second; deck:carousel }
+        HoverHandler { id:over; cursorShape:Qt.PointingHandCursor }
+        Timer {
+            id:prepare; interval:290
+            onTriggered:if (carousel.active && carousel.requested<0 && carousel.pictures.length>1)
+                carousel.spare.index=(carousel.slide+1)%carousel.pictures.length
+        }
+        Timer {
+            id:advance; interval:4500; repeat:true
+            onTriggered:{
+                if (!carousel.active || carousel.pictures.length<2) { stop(); return }
+                if (!over.hovered && carousel.requested<0)
+                    carousel.show((carousel.spare.failed ? carousel.spare.index+1 : carousel.slide+1)%carousel.pictures.length)
+            }
+        }
+        MouseArea {
+            anchors.fill:parent
+            onClicked:if (!carousel.full) openArticle.restart()
+            onDoubleClicked:{
+                openArticle.stop()
+                if (carousel.slide>=0) board.gallery(carousel.pictures.map(p=>({name:p.name||qsTr("Notice image"),url:board.provider.noticeUrl(p.asset)})),carousel.slide)
+            }
+            Timer { id:openArticle; interval:Qt.styleHints.mouseDoubleClickInterval; onTriggered:if (carousel.active) board.select(carousel.noticeId) }
+        }
+        Row {
+            anchors.bottom:parent.bottom; anchors.bottomMargin:6; anchors.horizontalCenter:parent.horizontalCenter
+            visible:carousel.pictures.length>1
+            Repeater {
+                model:carousel.pictures.length
+                MouseArea {
+                    required property int index
+                    width:Math.min(21,carousel.width/Math.max(1,carousel.pictures.length)); height:24
+                    hoverEnabled:true; cursorShape:Qt.PointingHandCursor
+                    onClicked:carousel.show(index)
+                    Rectangle {
+                        anchors.centerIn:parent; width:dot.width+4; height:width; radius:width/2
+                        color:"#40000000"; anchors.verticalCenterOffset:1
                     }
-                    Label {
-                        text: row.modelData.updated_ms ? Qt.formatDateTime(new Date(Number(row.modelData.updated_ms)),"MMM d, yyyy  hh:mm") : qsTr("Announcement")
-                        font.pixelSize: 12; color: board.theme.textMuted
+                    Rectangle {
+                        id:dot; anchors.centerIn:parent; width:parent.index===carousel.slide?10:7; height:width; radius:width/2
+                        color:"white"; opacity:parent.index===carousel.slide || parent.containsMouse ? 1 : .64
+                        Behavior on width { NumberAnimation { duration:140 } }
                     }
                 }
             }
         }
-        Rectangle {
-            Layout.fillHeight: !board.narrow; Layout.fillWidth: board.narrow
-            implicitWidth: 1; implicitHeight: 1; color: board.theme.border
+    }
+    GridView {
+        id:menu
+        objectName:"noticeGrid"
+        visible:!board.current && count>0
+        Layout.fillWidth:true; Layout.fillHeight:true; clip:true
+        cellWidth:Math.floor((width-6)/Math.max(1,Math.floor(width/320)))
+        cellHeight:Math.min(408,Math.max(310,cellWidth*.55+169))
+        model:board.notices
+        ScrollBar.vertical:ChatScrollBar {}
+        delegate:Item {
+            id:tile
+            required property var modelData
+            readonly property var photos:(modelData.attachments||[]).filter(a=>a.image)
+            readonly property int fileCount:(modelData.attachments||[]).length-photos.length
+            width:menu.cellWidth; height:menu.cellHeight
+            Rectangle {
+                anchors.fill:parent; anchors.rightMargin:14; anchors.bottomMargin:14
+                color:board.theme.surface; radius:16; border.color:cardHover.hovered?board.theme.accent:board.theme.border
+                HoverHandler { id:cardHover; cursorShape:Qt.PointingHandCursor }
+                MouseArea { anchors.fill:parent; onClicked:board.select(tile.modelData.id) }
+                ColumnLayout {
+                    anchors.fill:parent; anchors.margins:13; spacing:9
+                    Carousel {
+                        noticeId:tile.modelData.id; pictures:tile.photos; visible:pictures.length>0
+                        active:menu.visible && tile.y+tile.height>menu.contentY && tile.y<menu.contentY+menu.height
+                        Layout.fillWidth:true; Layout.preferredHeight:tile.height-169
+                    }
+                    RowLayout {
+                        spacing:6
+                        Glyph { name:"announce"; color:board.theme.accent; size:16 }
+                        Label {
+                            Layout.fillWidth:true; color:board.theme.textMuted; font.pixelSize:12
+                            text:Qt.formatDateTime(new Date(Number(tile.modelData.updated_ms)),"MMM d, yyyy  hh:mm")
+                        }
+                        Glyph { visible:tile.fileCount>0; name:"clip"; size:16; color:board.theme.textMuted }
+                        Label { visible:tile.fileCount>0; text:tile.fileCount; color:board.theme.textMuted }
+                        ActionButton {
+                            visible:board.admin; enabled:!board.busy; glyph:"edit"; kind:"quiet"
+                            implicitHeight:30; hint:qsTr("Edit notice"); onClicked:board.edit(tile.modelData)
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth:true; text:tile.modelData.title; textFormat:Text.PlainText; color:board.theme.text
+                        font.weight:Font.DemiBold; font.pixelSize:18; elide:Text.ElideRight; maximumLineCount:2; wrapMode:Text.Wrap
+                    }
+                    Label {
+                        Layout.fillWidth:true; Layout.fillHeight:true; Layout.minimumHeight:0; clip:true
+                        text:tile.modelData.body || ""; textFormat:Text.PlainText; color:board.theme.textMuted
+                        elide:Text.ElideRight; wrapMode:Text.Wrap; lineHeight:1.2
+                    }
+                }
+            }
         }
+    }
+    Item {
+        visible:!!board.current
+        Layout.fillWidth:true; Layout.fillHeight:true
         ListView {
+            anchors.fill:parent
             id: article
             objectName: "noticeArticle"
-            Layout.fillWidth: true; Layout.fillHeight: true
             clip: true
             ScrollBar.vertical: ChatScrollBar { visible: size<1 }
             header: ColumnLayout {
@@ -111,49 +249,10 @@ ColumnLayout {
                         onClicked: board.edit(board.current)
                     }
                 }
-                Rectangle {
-                    id: gallery
-                    Layout.fillWidth: true; Layout.preferredHeight: Math.min(350,Math.max(175,width*0.54))
-                    visible: board.pictures.length>0
-                    radius: 12; color: "#121824"; clip: true
-                    ListView {
-                        id: carousel; objectName: "noticeCarousel"
-                        anchors.fill: parent; orientation: ListView.Horizontal
-                        snapMode: ListView.SnapOneItem; boundsBehavior: Flickable.StopAtBounds
-                        model: board.visible ? board.pictures : []
-                        highlightRangeMode: ListView.StrictlyEnforceRange
-                        highlightMoveDuration: 380; highlightMoveVelocity: -1
-                        onModelChanged: currentIndex=0
-                        delegate: Image {
-                            required property var modelData
-                            width: carousel.width; height: carousel.height
-                            asynchronous: true; sourceSize: Qt.size(1920,1200)
-                            fillMode: Image.PreserveAspectFit
-                            source: board.provider.noticeUrl(modelData.asset)
-                        }
-                    }
-                    HoverHandler { id: over }
-                    Timer {
-                        running: gallery.visible && carousel.count>1 && !carousel.moving && !over.hovered
-                        interval: 4500; repeat: true
-                        onTriggered: carousel.currentIndex=(carousel.currentIndex+1)%carousel.count
-                    }
-                    Row {
-                        anchors.bottom: parent.bottom; anchors.bottomMargin: 8; anchors.horizontalCenter: parent.horizontalCenter
-                        visible: carousel.count>1; spacing: 10
-                        ActionButton {
-                            glyph: "back"; hint: qsTr("Previous picture"); implicitHeight: 32
-                            onClicked: carousel.currentIndex=(carousel.currentIndex+carousel.count-1)%carousel.count
-                        }
-                        Label {
-                            anchors.verticalCenter: parent.verticalCenter; text: (carousel.currentIndex+1)+" / "+carousel.count
-                            color: "white"; style: Text.Outline; styleColor: "#202630"
-                        }
-                        ActionButton {
-                            glyph: "next"; hint: qsTr("Next picture"); implicitHeight: 32
-                            onClicked: carousel.currentIndex=(carousel.currentIndex+1)%carousel.count
-                        }
-                    }
+                Carousel {
+                    objectName:"noticeCarousel"; full:true; pictures:board.pictures
+                    visible:pictures.length>0; active:visible
+                    Layout.fillWidth:true; Layout.preferredHeight:Math.min(475,Math.max(175,width*.54))
                 }
                 TextEdit {
                     Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap

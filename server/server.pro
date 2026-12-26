@@ -33,6 +33,7 @@ HEADERS += \
     dispatch/IHandler.h \
     dispatch/RequestContext.h \
     streaming/HttpMediaServer.h \
+    streaming/AudioArchive.h \
     streaming/Sfu.h \
     streaming/NetworkFeed.h \
     streaming/ChannelPublisher.h \
@@ -65,6 +66,7 @@ SOURCES += \
     dispatch/Dispatcher.cpp \
     streaming/HttpMediaServer.cpp \
     streaming/BotApi.cpp \
+    streaming/AudioArchive.cpp \
     streaming/Sfu.cpp \
     streaming/NetworkFeed.cpp \
     streaming/ChannelPublisher.cpp \
@@ -77,6 +79,7 @@ SOURCES += \
     services/FileService.cpp \
     services/FolderService.cpp \
     services/ChannelService.cpp \
+    services/StationIngest.cpp \
     services/MeetingService.cpp \
     services/UserService.cpp \
     storage/AttachmentStore.cpp \

@@ -1,5 +1,21 @@
 # Network inputs and LAN capacity
 
+## Publish devices from another computer
+
+Use **QtMeet Streaming Server** on the computer with the capture devices. The main server remains the only address that viewers use. The streaming computer needs an outbound TLS connection to the main server's TCP port, normally 7400.
+
+1. Start the updated main server. Open **Live streams → Streaming servers**, enter a unique computer name, choose **Create code** and copy the code. Treat it as a private publishing credential. It is displayed once and remains valid until revoked.
+2. On the capture computer, run **QtMeetStreamingServer.exe**. Enter the main server host, TCP port and pairing code. **Remember on this computer** uses the Windows sign-in protection for the current Windows user. The code also pins the main server certificate. If the main server certificate changes, revoke and pair again.
+3. Choose **Add channel** and enter a name. Under **Devices**, choose a camera or capture card and a microphone or computer audio. Select **None** for either source to publish only the other. For screen capture, select **Share screen → Choose screen**. Choose **Area**, **Window**, **Display** or **All displays**, set the priority to Quality, Balanced or Responsive, then select **Publish screen**. **Share computer sound** captures the system default speaker. Restart capture after changing the output device. Stop a channel before editing its sources.
+4. In the client, open **Live channels** and use **Streaming servers** to select a computer. The admin can filter the Live streams grid using **Channels** alongside the computer name. The main server controls the shareable ID, recording permission and stream bitrate.
+5. **Stop** releases a channel's devices. **Disconnect** stops all its channels and leaves their entries offline. On Windows, closing the window hides the app in the tray when available. Use **Quit** in the tray menu to exit. **Revoke** on the main server disconnects the computer and removes all of its channels.
+
+Each active channel uploads one H.264 and/or Opus stream. The main server forwards encoded packets using the existing channel delivery and usage accounting. In on-demand mode the publisher checks for media first, then releases the capture pipeline until someone joins. An unexpected connection loss triggers retries at five-second intervals. If a selected input stops sending for 15 seconds while required, the channel goes offline. Check whether the device is present or already in use before restarting it.
+
+Install **QtMeetStreamingServer-Setup** on the publishing PC. Use **Startup settings → Start with Windows** for launch at sign-in. With a saved pairing, **Resume live channels on launch** also reconnects and republishes the channels left running when you quit, including all displays and computer audio if selected. A specific window, area or individual display requires a fresh selection after restarting. A closed window can never expand into a desktop share. Stop individual channels to exclude them. Disconnect disables automatic publishing for that pairing.
+
+Build the root **QtMeet.pro** with the usual Qt kit. For a Windows development test run `streamer/Stage.ps1 -Build build/check` from a Qt kit PowerShell session and copy the resulting **StreamingServer** directory to the capture computer. Use `-Destination` to select a new output directory for a subsequent run. This folder includes Qt and media libraries. Keep the main server's private key and data directory on the main server.
+
 ## Check a provider feed
 
 Open **Server → Channels → Add endpoint**. Channel configuration and analysis work while the service is stopped. Enter the source, leave **Auto detect** selected and click **Analyze**. A successful probe lists the container, decodable tracks, codecs, resolution or sample rate, and any program and language metadata. Analysis looks for decoder support. Sustained decode speed still depends on the feed and PC.
@@ -149,3 +165,10 @@ For multicast tests, set `QTMEET_TEST_MULTICAST=1` in the environment and run `A
 For a local channel test, set `QTMEET_TEST_TS` to a short transport stream with two video/audio pairs in alternating order and `QTMEET_FFMPEG` to the executable under `vendor/win64/ffmpeg/bin`. Run `AdminTests.exe channelGroups networkInput networkHistory service`. With `QTMEET_TEST_CHANNELS=1`, `ClientTests.exe channelAudioSwitch` checks a real UDP join, video decode and two audio track changes using a temporary server account.
 
 For the optional PostgreSQL test supply `QTMEET_TEST_PG` with the port of a **disposable** localhost instance with a qtmeet database and role. Configure its password via libpq. The test initializes the schema and writes sample records.
+
+## Checking audio on two Windows computers
+
+1. Use the updated server and clients. Select the desired output in Windows before connecting. The client follows the default output for calls, meetings and live channels, including after a headset change.
+2. Start a meeting and mute the microphone on the sharing PC. Share a window with **Share computer sound** on. Play a test clip and confirm the second client hears it. The default output mix includes QtMeet playback and notifications. To avoid feeding the meeting back into itself, mute the meeting speaker on the sharing PC or choose **Exclude QtMeet audio** on supported Windows versions. That option also excludes QtMeet live channels and videos.
+3. Watch a looping channel for at least two passes on the second PC. Then open an endpoint channel, switch between the audio tracks and confirm that playback continues after reconnecting a headset. Check the player volume and the Windows app volume mixer if a stream is silent.
+4. Check the server's **Audit → Call & meeting audio** after leaving the room. Channel viewing alone should produce no entry.

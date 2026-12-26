@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Glacier</title>
+<defs>
+<linearGradient id="metal" x1="0%" x2="85%" y1="0%" y2="100%">
+<stop stop-color="#d6ffff"/><stop offset=".4" stop-color="#8ee4ff"/><stop offset=".65" stop-color="#4889ed"/><stop offset="1" stop-color="#d6ffff"/>
+</linearGradient>
+<linearGradient id="gem" x1="0%" x2="70%" y1="0%" y2="100%">
+<stop stop-color="white"/><stop offset=".43" stop-color="#8ee4ff"/><stop offset="1" stop-color="#d6ffff"/>
+</linearGradient>
+</defs>
+<circle cx="128" cy="128" r="100" stroke="url(#metal)" stroke-width="4" fill="none" stroke-dasharray="none"/><g transform="rotate(22.5 128 128)" fill="url(#gem)"><path d="M128 8L143 22L128 37L113 22Z" stroke="#e6feff" stroke-width="2"/><path fill="#fff" d="M128 9L128 23L115 22Z"/></g>
+<g transform="rotate(67.5 128 128)" fill="url(#gem)"><path d="M128 8L143 22L128 37L113 22Z" stroke="#e6feff" stroke-width="2"/><path fill="#fff" d="M128 9L128 23L115 22Z"/></g>
+<g transform="rotate(112.5 128 128)" fill="url(#gem)"><path d="M128 8L143 22L128 37L113 22Z" stroke="#e6feff" stroke-width="2"/><path fill="#fff" d="M128 9L128 23L115 22Z"/></g>
+<g transform="rotate(157.5 128 128)" fill="url(#gem)"><path d="M128 8L143 22L128 37L113 22Z" stroke="#e6feff" stroke-width="2"/><path fill="#fff" d="M128 9L128 23L115 22Z"/></g>
+<g transform="rotate(202.5 128 128)" fill="url(#gem)"><path d="M128 8L143 22L128 37L113 22Z" stroke="#e6feff" stroke-width="2"/><path fill="#fff" d="M128 9L128 23L115 22Z"/></g>
+<g transform="rotate(247.5 128 128)" fill="url(#gem)"><path d="M128 8L143 22L128 37L113 22Z" stroke="#e6feff" stroke-width="2"/><path fill="#fff" d="M128 9L128 23L115 22Z"/></g>
+<g transform="rotate(292.5 128 128)" fill="url(#gem)"><path d="M128 8L143 22L128 37L113 22Z" stroke="#e6feff" stroke-width="2"/><path fill="#fff" d="M128 9L128 23L115 22Z"/></g>
+<g transform="rotate(337.5 128 128)" fill="url(#gem)"><path d="M128 8L143 22L128 37L113 22Z" stroke="#e6feff" stroke-width="2"/><path fill="#fff" d="M128 9L128 23L115 22Z"/></g>
+</svg>

@@ -84,6 +84,16 @@ CallEngine::CallEngine(NetworkClient *network, ResourceMonitor *monitor, const R
     connect(&m_shareTick,&QTimer::timeout,this,[this] {
         if (m_shareMixer) sendAudio(m_shareMixer->take());
     });
+    auto *devices=new QMediaDevices(this);
+    connect(devices,&QMediaDevices::audioOutputsChanged,this,[this] {
+        if (m_audioOutput) reopenOutput();
+        // Endpoint loopback is bound to a device for its lifetime. Follow Windows
+        // when the default output moves between speakers and a headset.
+        if (shareAudio() && !excludesCallAudio()) {
+            setShareAudio(false);
+            setShareAudio(true);
+        }
+    });
     m_mixTimer.setInterval(10);
     m_mixTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_mixTimer, &QTimer::timeout, this, &CallEngine::mixAndPlayAudio);
@@ -185,19 +195,7 @@ bool CallEngine::startSession(const QString &sessionId, bool audio, bool video)
     }
 
     m_audioOutput = std::make_unique<AudioOutput>(this);
-    QAudioDevice outDev;
-    if (!m_speakerId.isEmpty()) {
-        const auto outputs = QMediaDevices::audioOutputs();
-        for (const QAudioDevice &dev : outputs) {
-            if (dev.id() == m_speakerId.toUtf8()) {
-                outDev = dev;
-                break;
-            }
-        }
-    }
-    if (m_audioOutput->open(m_profile.audioSampleRate, m_profile.audioChannels, outDev))
-        m_mixTimer.start();
-    applySpeakerMute();
+    reopenOutput();
 
     m_reportClock.start();
     m_qualityTimer.start();
@@ -240,6 +238,7 @@ void CallEngine::stopSession()
     m_screenSsrcs.clear();
     m_screenSinks.clear();
     m_audioTrack = m_videoTrack = m_screenTrack = -1;
+    m_excludeCallAudio=canExcludeCallAudio();
     m_wantAudio = m_wantVideo = false;
     m_sessionId.clear();
     m_screen = {};
@@ -525,22 +524,21 @@ void CallEngine::setSpeakerId(const QString &deviceId)
     if (m_speakerId == deviceId)
         return;
     m_speakerId = deviceId;
+    reopenOutput();
+}
+
+void CallEngine::reopenOutput()
+{
     if (!m_audioOutput)
         return;
 
-    QAudioDevice outDev;
-    if (!m_speakerId.isEmpty()) {
-        const auto outputs = QMediaDevices::audioOutputs();
-        for (const QAudioDevice &dev : outputs) {
-            if (dev.id() == m_speakerId.toUtf8()) {
-                outDev = dev;
-                break;
-            }
-        }
-    }
     m_mixTimer.stop();
-    if (m_audioOutput->open(48000, 1, outDev))
+    if (m_audioOutput->open(48000,1)) {
         m_mixTimer.start();
+    } else {
+        qCWarning(lcRtc)<<"Cannot open speakers, waiting for output device change";
+        Q_EMIT errorOccurred(tr("Cannot start audio playback. Check your speaker output."));
+    }
     for (auto *stream : std::as_const(m_remoteByTrack)) {
         stream->pcm.clear();
         stream->resampler.configure(m_audioOutput->sampleRate(), m_audioOutput->channels(), AV_SAMPLE_FMT_S16);
@@ -653,13 +651,23 @@ FrameRef ShareAudioMixer::take()
     return frame;
 }
 
-bool CallEngine::excludesCallAudio()
+bool CallEngine::canExcludeCallAudio()
 {
 #ifdef Q_OS_WIN
     return QOperatingSystemVersion::current().microVersion()>=20348;
 #else
     return false;
 #endif
+}
+
+void CallEngine::setExcludeCallAudio(bool enabled)
+{
+    enabled=enabled && canExcludeCallAudio();
+    if (m_excludeCallAudio==enabled) return;
+    const bool restart=shareAudio();
+    if (restart) setShareAudio(false);
+    m_excludeCallAudio=enabled;
+    if (restart) setShareAudio(true);
 }
 
 void CallEngine::setShareAudio(bool enabled)
@@ -682,10 +690,11 @@ void CallEngine::setShareAudio(bool enabled)
     m_shareCapture->setVideoEnabled(false);
     m_shareCapture->open({},output);
     m_shareMixer=std::make_unique<ShareAudioMixer>();
-    connect(m_shareCapture.get(),&CaptureSource::audioFrame,this,[this](const FrameRef &frame) {
-        if (m_shareMixer && frame) m_shareMixer->append(true,frame.get());
-    });
     const QPointer<CaptureSource> source(m_shareCapture.get());
+    connect(source.data(),&CaptureSource::audioFrame,this,[this,source](const FrameRef &frame) {
+        if (source && source==m_shareCapture.get() && m_shareMixer && frame)
+            m_shareMixer->append(true,frame.get());
+    });
     connect(source.data(),&CaptureSource::errorOccurred,this,[this,source](const QString &message) {
         if (!source || source!=m_shareCapture.get()) return;
         setShareAudio(false);
@@ -1146,7 +1155,7 @@ void CallEngine::mixAndPlayAudio()
     const int channels = m_audioOutput->channels();
     const int available = int(m_audioOutput->freeBytes() / (2 * channels));
     const int count = qMin(available, m_audioOutput->sampleRate() / 100) * channels;
-    if (!count)
+    if (count<=0)
         return;
     QVector<int> mix(count, 0);
     int used = 0;
@@ -1157,7 +1166,6 @@ void CallEngine::mixAndPlayAudio()
         const auto *samples = reinterpret_cast<const qint16 *>(stream->pcm.constData());
         for (int i = 0; i < n; ++i)
             mix[i] += samples[i];
-        stream->pcm.remove(0, n * 2);
         used = qMax(used, n);
     }
     if (!used)
@@ -1166,7 +1174,10 @@ void CallEngine::mixAndPlayAudio()
     auto *out = reinterpret_cast<qint16 *>(pcm.data());
     for (int i = 0; i < used; ++i)
         out[i] = qint16(qBound(-32768, mix[i], 32767));
-    m_audioOutput->write(pcm);
+    const auto written=m_audioOutput->write(pcm);
+    if (written<0) { reopenOutput(); return; }
+    for (auto *stream:std::as_const(m_remoteByTrack))
+        stream->pcm.remove(0,written);
 }
 
 } // namespace qm

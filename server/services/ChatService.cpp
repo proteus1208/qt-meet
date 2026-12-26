@@ -1,4 +1,6 @@
 #include "ChatService.h"
+#include "AuthService.h"
+#include <QDateTime>
 #include <QFile>
 #include <QSet>
 #include <QJsonDocument>
@@ -79,13 +81,45 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
         const auto &r=envelope.account_request();
         auto reply=EnvelopeFactory::reply(envelope);
         auto *out=reply.mutable_account_result();
-        if (r.ByteSizeLong()>(r.action()==proto::AccountRequest::AVATAR ? 66048 : 512) || !proto::AccountRequest::Action_IsValid(r.action())) {
+        if (r.ByteSizeLong()>(r.action()==proto::AccountRequest::OVERLAY ? 300000 : r.action()==proto::AccountRequest::AVATAR ? 66048 : r.action()==proto::AccountRequest::COLLECTION ? 16384 : 512) || !proto::AccountRequest::Action_IsValid(r.action())) {
             out->set_error("Invalid account command.");
+        } else if (r.action()==proto::AccountRequest::UNLOCK) {
+            const auto now=QDateTime::currentMSecsSinceEpoch();
+            {
+                QMutexLocker guard(&m_unlockMutex);
+                if (m_unlockAfter.value(context.user)>now) out->set_error("Please wait a few seconds before trying again.");
+                else m_unlockAfter[context.user]=now+3000;
+            }
+            if (out->error().empty()) {
+                const auto user=m_storage->userById(context.user).result();
+                if (user && AuthService::verify(QString::fromStdString(r.unlock_password()),user->salt,user->passwordHash)) {
+                    out->set_state_json(R"({"unlocked":true})");
+                    QMutexLocker guard(&m_unlockMutex);
+                    m_unlockAfter.remove(context.user);
+                } else out->set_error("Incorrect login password.");
+            }
         } else {
-            const QVariantMap command{{"op",QString::fromStdString(proto::AccountRequest::Action_Name(r.action()))},
+            QVariantMap command{{"op",QString::fromStdString(proto::AccountRequest::Action_Name(r.action()))},
                 {"price",qint64(r.price())},{"quantity",r.quantity()},{"item",qint64(r.item())},{"seller",qint64(r.seller())},
                 {"recipient",qint64(r.recipient())},{"photo",QByteArray::fromStdString(r.photo())},{"amount",qint64(r.amount())},{"enabled",r.enabled()},{"badge",QString::fromStdString(r.badge())},{"key",QString::fromStdString(r.request_id())}};
+            if (r.action()==proto::AccountRequest::OVERLAY) {
+                command["preset"]=r.overlay_id();
+                command["scale"]=r.overlay_scale();
+                command["x"]=r.overlay_x();
+                command["y"]=r.overlay_y();
+            }
+            if (r.action()==proto::AccountRequest::COLLECTION)
+                command["collection"]=QJsonDocument::fromJson(QByteArray::fromStdString(r.collection_json())).toVariant().toMap();
+            if (r.action()==proto::AccountRequest::SEND_CREDITS && r.amount_hundredths())
+                command["hundredths"]=qint64(r.amount_hundredths());
+            if (r.action()==proto::AccountRequest::SEND_CREDITS && r.price()>0)
+                command["expectedFee"]=qint64(r.price()-1);
             const auto state=m_storage->account(context.user,command).result();
+            if (r.action()==proto::AccountRequest::COLLECTION && !state.isEmpty() && !state.contains("error")) {
+                auto changed=EnvelopeFactory::event();
+                changed.mutable_spaces_changed();
+                m_sessions->broadcastAll(changed);
+            }
             if (state.isEmpty() || state.contains("error"))
                 out->set_error(state.value("error","Account unavailable.").toString().toStdString());
             else out->set_state_json(QJsonDocument::fromVariant(state).toJson(QJsonDocument::Compact).toStdString());
@@ -141,7 +175,7 @@ void ChatService::handle(const RequestContext &context, const proto::Envelope &e
         }
         reply.mutable_space_list()->Swap(&result);
         m_sessions->sendToConn(context.conn,reply);
-        if (request.action() != proto::SpaceRequest::LIST) {
+        if (request.action() != proto::SpaceRequest::LIST && request.action()!=proto::SpaceRequest::CHECK_ID) {
             auto event = EnvelopeFactory::event();
             event.mutable_spaces_changed();
             m_sessions->broadcastAll(event);
@@ -361,7 +395,13 @@ void ChatService::onHistory(const RequestContext &context, const proto::Envelope
     proto::Envelope reply = EnvelopeFactory::reply(envelope);
     auto *res = reply.mutable_chat_history_res();
     res->set_conversation_id(conversation);
-    if (req.pins_only() || (!req.before_message_id() && !req.after_message_id())) {
+    if (req.calendar()) {
+        const auto days=m_storage->messageDates(conversation,context.user,QByteArray::fromStdString(req.timezone()).left(128)).result();
+        for (auto i=days.cbegin();i!=days.cend();++i) (*res->mutable_dates())[i.key().toStdString()]=i.value().toULongLong();
+        m_sessions->sendToConn(context.conn,reply);
+        return;
+    }
+    if (!req.thread_root() && (req.pins_only() || (!req.before_message_id() && !req.after_message_id()))) {
         auto pins=m_storage->pins(conversation,context.user,req.before_message_id()).result();
         if (pins.size()>100) { pins.removeLast(); res->set_more_pins(true); }
         for (const auto &pin:pins) *res->add_pins()=pin;
@@ -380,13 +420,13 @@ void ChatService::onHistory(const RequestContext &context, const proto::Envelope
     bool hasMore=false,hasNewer=false;
     if (!after) {
         const int count=anchor ? limit/2+1 : limit;
-        page=m_storage->history(conversation,anchor ? anchor+1 : req.before_message_id(),count+1,context.user).result();
+        page=m_storage->history(conversation,anchor ? anchor+1 : req.before_message_id(),count+1,context.user,false,req.thread_root()).result();
         hasMore=page.size()>count;
         if (hasMore) page.removeFirst();
     }
     if (after || anchor) {
         const int count=limit-int(page.size());
-        auto later=m_storage->history(conversation,after ? after : anchor,count+1,context.user,true).result();
+        auto later=m_storage->history(conversation,after ? after : anchor,count+1,context.user,true,req.thread_root()).result();
         hasNewer=later.size()>count;
         if (hasNewer) later.removeLast();
         page.append(later);

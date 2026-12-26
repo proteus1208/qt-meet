@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Evergreen</title>
+<defs>
+<linearGradient id="metal" x1="0%" x2="85%" y1="0%" y2="100%">
+<stop stop-color="#11cb99"/><stop offset=".4" stop-color="#ceff9f"/><stop offset=".65" stop-color="#076651"/><stop offset="1" stop-color="#11cb99"/>
+</linearGradient>
+<linearGradient id="gem" x1="0%" x2="70%" y1="0%" y2="100%">
+<stop stop-color="white"/><stop offset=".43" stop-color="#ceff9f"/><stop offset="1" stop-color="#11cb99"/>
+</linearGradient>
+</defs>
+<circle cx="128" cy="128" r="100" stroke="url(#metal)" stroke-width="4" fill="none" stroke-dasharray="none"/><g transform="rotate(0 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(15 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(30 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(45 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(60 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(75 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(90 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(105 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(120 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(135 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(150 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(165 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(180 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(195 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(210 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(225 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(240 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(255 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(270 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(285 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(300 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(315 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(330 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+<g transform="rotate(345 128 128)" fill="url(#gem)"><path d="M113 31 Q121 7 142 14 Q138 28 113 31"/><path d="M115 30L134 19" stroke="#fffda8" stroke-width="1.5"/></g>
+</svg>

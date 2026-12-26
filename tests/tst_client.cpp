@@ -41,6 +41,8 @@
 #include <QMediaPlayer>
 #include "core/VoiceWriter.h"
 #include <QMediaDevices>
+#include <cmath>
+#include "media/AudioOutput.h"
 #include <QAudioDevice>
 #include <QVideoFrame>
 #include <QNetworkAccessManager>
@@ -68,6 +70,8 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 }
 #include "controllers/CallController.h"
+#include "streamer/StationController.h"
+#include <QSslCertificate>
 #include "controllers/ChatController.h"
 #include "controllers/ExplorerController.h"
 #include "controllers/SessionController.h"
@@ -207,7 +211,27 @@ private Q_SLOTS:
                             {"recordingAllowed",true}};
             QFile store(temp.filePath("db/channels.json"));
             QVERIFY(store.open(QIODevice::WriteOnly));
-            QVERIFY(store.write(QJsonDocument::fromVariant(QVariantList{row}).toJson()) > 0);
+            QVariantList channels{row};
+            if (args.contains("channelAudioSwitch")) {
+                auto fileTrack=[&](int id) {
+                    auto spec=track(id);
+                    spec["kind"]="file";
+                    spec["format"]="";
+                    spec["location"]=qEnvironmentVariable("QTMEET_TEST_TS");
+                    return spec;
+                };
+                channels.append(QVariantMap{{"name","Loop test"},{"id","program-loop"},
+                                            {"video",fileTrack(258)},{"audio",fileTrack(257)}});
+            }
+            QVERIFY(store.write(QJsonDocument::fromVariant(channels).toJson()) > 0);
+        }
+        if (args.contains("streamingServer")) {
+            QVERIFY(QDir().mkpath(temp.filePath("db")));
+            QFile keys(temp.filePath("db/streaming-servers.json"));
+            QVERIFY(keys.open(QIODevice::WriteOnly));
+            const auto digest=QCryptographicHash::hash(QByteArray(64,'a'),QCryptographicHash::Sha256).toHex();
+            const QVariantMap s{{"id","test-studio"},{"name","Studio A"},{"digest",QString::fromLatin1(digest)}};
+            QVERIFY(keys.write(QJsonDocument::fromVariant(QVariantList{s}).toJson())>0);
         }
         settings.setValue("multicastVideo",qEnvironmentVariableIsSet("QTMEET_TEST_MULTICAST"));
         settings.endGroup();
@@ -237,6 +261,141 @@ private:
     }
 
 private Q_SLOTS:
+    void streamingServer() {
+#ifdef QM_HAVE_DATACHANNEL
+        if (!QCoreApplication::arguments().contains("streamingServer") || inputUrl.isEmpty())
+            QSKIP("Run streamingServer explicitly with QTMEET_TEST_CHANNELS and QTMEET_TEST_TS");
+        // Pacing the test inputs over loopback exercises the real capture, codecs,
+        // pinned TLS connection, SFU and subscriber without opening any host devices.
+        struct Studio : StationController {
+            QString videoUrl,audioUrl;
+            QList<SourceSpec> inputs(bool video) const override {
+                SourceSpec spec;
+                spec.kind=SourceKind::Url;
+                spec.location=video ? videoUrl : audioUrl;
+                spec.format="mpegts";
+                spec.displayName=video ? "Camera A" : "Microphone A";
+                spec.options["reuse"]="1";
+                return {spec};
+            }
+        } station;
+        QCOMPARE(station.port(),7400);
+        QUdpSocket videoPort,audioPort;
+        QVERIFY(videoPort.bind(QHostAddress::LocalHost,0));
+        QVERIFY(audioPort.bind(QHostAddress::LocalHost,0));
+        station.videoUrl=QString("udp://127.0.0.1:%1").arg(videoPort.localPort());
+        station.audioUrl=QString("udp://127.0.0.1:%1").arg(audioPort.localPort());
+        videoPort.close(); audioPort.close();
+        QFile crt(QCoreApplication::applicationDirPath()+"/certs/server.crt");
+        QVERIFY(crt.open(QIODevice::ReadOnly));
+        auto pin=QSslCertificate(crt.readAll()).digest(QCryptographicHash::Sha256).toHex();
+        const auto code="QMS1."+QString::fromLatin1(pin)+"."+QString(64,'a');
+        const auto host=QStringLiteral("127.0.0.1");
+        station.connectStation(host,port,"QMS1."+QString(64,'0')+"."+QString(64,'a'),false);
+        QTRY_VERIFY(station.status().contains("mismatch"));
+        station.connectStation(host,port,code.left(70)+QString(64,'b'),false);
+        QTRY_VERIFY(station.status().contains("revoked"));
+        Client viewer(port,true);
+        viewer.session.registerUser("studioviewer","Studio viewer","test");
+        QTRY_VERIFY(viewer.session.loggedIn());
+        viewer.call.refreshChannels();
+        QTRY_COMPARE(viewer.call.streamingServers().size(),1);
+        QVERIFY(!viewer.call.streamingServers().first().toMap()["online"].toBool());
+        station.connectStation(host,port,code,false);
+        QTRY_VERIFY(station.online());
+        QCOMPARE(station.name(),"Studio A");
+        QTRY_VERIFY(viewer.call.streamingServers().first().toMap()["online"].toBool());
+        QVERIFY(!station.publish("","Desk",0,0).isEmpty());
+        QProcess stream;
+        stream.start(qEnvironmentVariable("QTMEET_FFMPEG","ffmpeg"),
+            {"-loglevel","error","-re","-stream_loop","-1","-i",qEnvironmentVariable("QTMEET_TEST_TS"),
+             "-map","0:v:0","-c","copy","-f","mpegts",station.videoUrl,
+             "-map","0:a:0","-c","copy","-f","mpegts",station.audioUrl});
+        QVERIFY(stream.waitForStarted());
+        const auto cleanup=qScopeGuard([&] { stream.kill(); stream.waitForFinished(); });
+        QCOMPARE(station.publish("","Desk",1,1),QString());
+        auto info=[&] {
+            for (const auto &row:viewer.call.channels())
+                if (row.toMap()["stationId"]=="test-studio") return row.toMap();
+            return QVariantMap{};
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(info()["running"].toBool(),15000);
+        QCOMPARE(info()["stationName"],"Studio A");
+        QCOMPARE(info()["videoLabel"],"H.264");
+        QCOMPARE(info()["audioLabel"],"Opus");
+        const auto channel=info()["id"].toString();
+        QVERIFY(!channel.isEmpty());
+        viewer.call.setSpeakerVolume(0);
+        viewer.call.joinChannel(channel);
+        QTRY_COMPARE(viewer.call.state(),CallController::State::Watching);
+        QVideoSink output;
+        const auto uid=viewer.participants.index(0).data(ParticipantModel::UserIdRole).toLongLong();
+        viewer.call.attachVideoSink(uid,&output);
+        int decodedPeak=0;
+        connect(viewer.media.get(),&CallEngine::voiceLevel,&output,[&](UserId,int level,bool local) {
+            if (!local) decodedPeak=qMax(decodedPeak,level);
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(output.videoFrame().isValid(),18000);
+        QTRY_VERIFY(decodedPeak>0);
+        QTRY_COMPARE(station.channels().first().toMap()["viewers"].toInt(),1);
+        QTRY_VERIFY(!station.channels().first().toMap()["poster"].toString().isEmpty());
+        viewer.call.hangup();
+        QTRY_COMPARE(station.channels().first().toMap()["viewers"].toInt(),0);
+        station.disconnectStation();
+        QTRY_VERIFY(!info()["running"].toBool());
+        QTRY_VERIFY(!viewer.call.streamingServers().first().toMap()["online"].toBool());
+        station.connectStation(host,port,code,false);
+        QTRY_VERIFY(station.online());
+        QCOMPARE(station.channels().size(),1);
+        const auto id=station.channels().first().toMap()["id"].toString();
+        QCOMPARE(station.publish(id,"Audio desk",0,1),QString());
+        QTRY_VERIFY_WITH_TIMEOUT(info()["running"].toBool(),15000);
+        QCOMPARE(info()["id"].toString(),channel);
+        QVERIFY(!info()["hasVideo"].toBool());
+        station.stop(id);
+        QTRY_VERIFY(!info()["running"].toBool() && !station.channels().first().toMap()["busy"].toBool());
+        station.remove(id);
+        QTRY_VERIFY(station.channels().isEmpty() && info().isEmpty());
+        station.disconnectStation();
+#ifdef Q_OS_WIN
+        // Test opt-in publishing against the temporary DPAPI profile. No
+        // desktop capture and no changes to the Windows Run key are needed.
+        QTRY_VERIFY(!viewer.call.streamingServers().first().toMap()["online"].toBool());
+        {
+            Studio publisher;
+            publisher.audioUrl=station.audioUrl;
+            publisher.videoUrl=station.videoUrl;
+            publisher.connectStation(host,port,code,true);
+            QTRY_VERIFY(publisher.online() && publisher.remembered());
+            QVERIFY(!publisher.resumeOnLaunch());
+            publisher.setResumeOnLaunch(true);
+            QVERIFY(publisher.resumeOnLaunch());
+            QCOMPARE(publisher.publish("","On startup",0,1),QString());
+            QTRY_VERIFY_WITH_TIMEOUT(info()["running"].toBool(),15000);
+        }
+        QTRY_VERIFY(!viewer.call.streamingServers().first().toMap()["online"].toBool());
+        Studio resumed;
+        resumed.audioUrl=station.audioUrl;
+        resumed.videoUrl=station.videoUrl;
+        QVERIFY(resumed.resumeOnLaunch());
+        resumed.restoreSession();
+        QTRY_VERIFY(resumed.online());
+        QTRY_VERIFY_WITH_TIMEOUT(info()["running"].toBool(),15000);
+        QCOMPARE(resumed.channels().size(),1);
+        // Remove the published fixture before the next test inspects the server catalog.
+        const auto resumedId=resumed.channels().first().toMap()["id"].toString();
+        resumed.stop(resumedId);
+        QTRY_VERIFY(!info()["running"].toBool() && !resumed.channels().first().toMap()["busy"].toBool());
+        resumed.remove(resumedId);
+        QTRY_VERIFY(resumed.channels().isEmpty() && info().isEmpty());
+        resumed.disconnectStation();
+        Studio disabled;
+        QVERIFY(!disabled.resumeOnLaunch());
+        disabled.forget();
+#endif
+#endif
+    }
+
     void channelAudioSwitch() {
 #ifdef QM_HAVE_DATACHANNEL
         if (inputUrl.isEmpty()) QSKIP("Set QTMEET_TEST_CHANNELS with QTMEET_TEST_TS for UDP playback");
@@ -249,21 +408,36 @@ private Q_SLOTS:
         viewer.session.registerUser("programviewer","programviewer","test");
         QTRY_VERIFY(viewer.session.loggedIn());
         viewer.call.refreshChannels();
-        QTRY_COMPARE(viewer.call.channels().size(),1);
-        const auto info=viewer.call.channels().first().toMap();
+        const bool loop=QCoreApplication::arguments().contains("channelAudioSwitch");
+        QTRY_COMPARE(viewer.call.channels().size(),loop?2:1);
+        QVariantMap info;
+        for (const auto &c:viewer.call.channels())
+            if (c.toMap()["id"]=="program-a") info=c.toMap();
+        QVERIFY(!info.isEmpty());
         QCOMPARE(info["videoLabel"].toString(),QString("H.264"));
         QVERIFY(!info["audioLabel"].toString().contains(inputUrl));
         QVERIFY(!viewer.call.startRecording(nullptr,temp.path()));
-        viewer.call.joinChannel("program-a");
+        viewer.call.setSpeakerVolume(0);
+        QVERIFY(info["handle"].toString().startsWith("live-"));
+        viewer.call.refreshChannels(info["handle"].toString());
         QTRY_COMPARE(viewer.call.state(),CallController::State::Watching);
-        viewer.call.setSpeakerEnabled(false);
+        auto watching=[&] {
+            for (const auto &channel:viewer.call.channels())
+                if(channel.toMap()["id"]==viewer.call.channelId()) return channel.toMap()["viewers"].toInt();
+            return 0;
+        };
+        QTRY_VERIFY(watching()>0);
+        QVERIFY(!viewer.call.channels().first().toMap().contains("viewerNames"));
         QCOMPARE(viewer.call.property("channelAudioChoices").toStringList(),QStringList({"First","Second"}));
         QVideoSink output;
         const auto uid = viewer.participants.index(0).data(ParticipantModel::UserIdRole).toLongLong();
         viewer.call.attachVideoSink(uid,&output);
         auto *peer = viewer.media->findChild<RtcPeer *>();
         QVERIFY(peer);
-        int audio = 0;
+        int audio = 0, decodedPeak=0;
+        connect(viewer.media.get(),&CallEngine::voiceLevel,&output,[&](UserId,int level,bool local) {
+            if (!local) decodedPeak=qMax(decodedPeak,level);
+        });
         connect(peer,&RtcPeer::rtpReceived,&output,[&](int,const QByteArray &packet) {
             RtpInfo info;
             if (RtpUtil::parse(packet,info) && !info.isRtcp && info.payloadType == RtpPacketizer::OpusPayloadType)
@@ -271,6 +445,13 @@ private Q_SLOTS:
         });
         QTRY_VERIFY_WITH_TIMEOUT(output.videoFrame().isValid(),15000);
         QTRY_VERIFY(audio > 10);
+        auto checkOutput=[&] {
+            if (QMediaDevices::defaultAudioOutput().isNull()) return;
+            auto *out=viewer.media->findChild<AudioOutput *>();
+            QVERIFY(out);
+            QTRY_VERIFY(out->bufferedUs()>0);
+        };
+        checkOutput();
         QVERIFY(viewer.call.recordingAllowed());
         QSignalSpy saved(&viewer.call,&CallController::recordingSaved);
         QSignalSpy errors(&viewer.call,&CallController::errorOccurred);
@@ -299,12 +480,24 @@ private Q_SLOTS:
             QCOMPARE(viewer.call.property("channelAudioIndex").toInt(),track);
             QSignalSpy received(&output,&QVideoSink::videoFrameChanged);
             QTest::qWait(300);
-            audio = 0;
+            audio = decodedPeak = 0;
             QTRY_VERIFY_WITH_TIMEOUT(audio > 20 && received.size() >= 3,5500);
+            QTRY_VERIFY(decodedPeak>0);
         }
         viewer.call.leaveChannel();
         stream.write("q");
         QVERIFY(stream.waitForFinished(4000));
+        if (loop) {
+            QTRY_COMPARE(viewer.call.state(),CallController::State::Idle);
+            decodedPeak=0;
+            viewer.call.joinChannel("program-loop");
+            QTRY_COMPARE(viewer.call.state(),CallController::State::Watching);
+            QTRY_VERIFY(watching()>0);
+        QVERIFY(!viewer.call.channels().first().toMap().contains("viewerNames"));
+            QTRY_VERIFY_WITH_TIMEOUT(decodedPeak>0,8000);
+            checkOutput();
+            viewer.call.leaveChannel();
+        }
 #else
         QSKIP("Requires libdatachannel");
 #endif
@@ -357,8 +550,46 @@ private Q_SLOTS:
         received.clear();
         QTRY_VERIFY(received.size() >= 3);
         tick.stop();
+
+        // Send synthetic shared stereo through the Opus encoder, SFU and
+        // second client's decoder without activating a real input device.
+        SourceSpec generated;
+        generated.kind=SourceKind::Microphone;
+        generated.displayName="Synthetic";
+        a.media->setMicrophone(generated);
+        a.media->setMicEnabled(true);
+        auto samples=makeFrame();
+        samples->format=AV_SAMPLE_FMT_FLT;
+        samples->sample_rate=48000;
+        samples->nb_samples=960;
+        av_channel_layout_default(&samples->ch_layout,2);
+        QVERIFY(av_frame_get_buffer(samples.get(),0)>=0);
+        auto *signal=reinterpret_cast<float *>(samples->data[0]);
+        for (int i=0;i<960;++i) signal[2*i]=signal[2*i+1]=float(std::sin(i*0.06544984695)*0.3);
+        int remotePeak=0;
+        QTimer audio;
+        ShareAudioMixer mixer;
+        connect(b.media.get(),&CallEngine::voiceLevel,&audio,[&](UserId,int level,bool local) {
+            if (!local) remotePeak=qMax(remotePeak,level);
+        });
+        connect(&audio,&QTimer::timeout,&audio,[&] {
+            mixer.append(true,samples.get());
+            capture->audioFrame(mixer.take());
+        });
+        audio.start(20);
+        QTRY_VERIFY_WITH_TIMEOUT(remotePeak>0,6000);
+        QTest::qWait(350);
+        audio.stop();
         b.call.leaveMeeting();
         a.call.leaveMeeting();
+        QDir audit(temp.filePath("db/audio-audit"));
+        const QStringList filter{QString("*_meetings_*_%1_*.opus").arg(a.session.userId())};
+        QTRY_VERIFY(!audit.entryList(filter,QDir::Files).isEmpty());
+        const auto path=audit.filePath(audit.entryList(filter,QDir::Files).last());
+        QVERIFY(QFileInfo(path).size()>200);
+        if (qEnvironmentVariableIsSet("QTMEET_FFMPEG"))
+            QCOMPARE(QProcess::execute(qEnvironmentVariable("QTMEET_FFMPEG"),
+                {"-nostdin","-v","error","-xerror","-i",path,"-f","null","-"}),0);
 #else
         QSKIP("Requires libSRTP and libdatachannel");
 #endif
@@ -847,15 +1078,30 @@ private Q_SLOTS:
         QVERIFY(QTest::qWaitForWindowExposed(&source));
         DesktopShare desktop;
         QVERIFY(!desktop.displays().isEmpty());
-        const HWND handle = reinterpret_cast<HWND>(source.winId());
-        RECT client{};
-        POINT origin{};
-        QVERIFY(GetClientRect(handle,&client));
-        QVERIFY(ClientToScreen(handle,&origin));
-        QVERIFY(client.right > 240 && client.bottom > 165);
-        const QRect rect(origin.x+40,origin.y+40,180,96);
+        // Screen capture samples the visible desktop. Check our synthetic
+        // target before starting capture on a locked or occluded desktop.
+        QRect rect;
+        for (auto *screen : QGuiApplication::screens()) {
+            source.setScreen(screen);
+            source.setPosition(screen->availableGeometry().center() - QPoint(190,120));
+            source.raise();
+            const HWND handle = reinterpret_cast<HWND>(source.winId());
+            auto unobscured = [&] {
+                POINT origin{};
+                if (!ClientToScreen(handle,&origin)) return false;
+                const QRect area(origin.x+40,origin.y+40,180,96);
+                for (auto point : {area.center(), area.topLeft(), area.topRight(), area.bottomLeft(), area.bottomRight()}) {
+                    if (WindowFromPoint(POINT{point.x(), point.y()}) != handle) return false;
+                }
+                rect = area;
+                return true;
+            };
+            if (QTest::qWaitFor(unobscured, 1000)) break;
+        }
+        if (rect.isEmpty()) QSKIP("Screen-area test needs its colored window visible on an unlocked desktop");
         auto spec = DesktopShare::boundedSource(desktop.source("all",-1),rect,desktop.bounds());
         spec.displayName = "Synthetic area";
+        spec.options["draw_mouse"] = "0";
         QVERIFY(!spec.location.isEmpty());
         CallEngine engine(nullptr,nullptr,{});
         engine.setCameraEnabled(false);
@@ -939,8 +1185,12 @@ private Q_SLOTS:
             return img.pixelColor(img.width()/2,img.height()/2);
         };
         QTRY_VERIFY(center().green() > 180 && center().red() < 50);
+        // Quality tracks the captured pixels, including any non-client frame,
+        // at even 4:2:0 dimensions. 1080p is only the pre-capture fallback.
+        const auto pixels = preview.videoFrame().size();
         engine.setScreenMode(BandwidthProfile::ScreenMode::Quality);
-        QCOMPARE(engine.bandwidthProfile().height,1080);
+        QCOMPARE(engine.bandwidthProfile().width, pixels.width() & ~1);
+        QCOMPARE(engine.bandwidthProfile().height, pixels.height() & ~1);
         source.setColor(Qt::red);
         QTRY_VERIFY(center().red() > 180 && center().green() < 50);
         engine.setScreenMode(BandwidthProfile::ScreenMode::Responsive);
@@ -997,6 +1247,38 @@ private Q_SLOTS:
         sender.requestKeyFrame();
         sender.submit(changed, true);
         QTRY_VERIFY_WITH_TIMEOUT(!sent.isEmpty(), 800);
+    }
+
+    void lateVideoJoin() {
+        const auto sets = QByteArray::fromHex("000000016742c01f00000168ce06");
+        const auto idr = QByteArray::fromHex("0000000165aabbcc");
+        const auto delta = QByteArray::fromHex("00000141ddff");
+        H264Headers sender;
+        auto unit = sets + idr;
+        QVERIFY(sender.prepare(unit));
+        QCOMPARE(unit, sets + idr);
+        unit = delta;
+        QVERIFY(!sender.prepare(unit));
+        QCOMPARE(unit, delta);
+        unit = idr;
+        QVERIFY(sender.prepare(unit));
+        H264Headers newViewer;
+        QVERIFY(newViewer.prepare(unit)); // second IDR includes both headers
+        unit = QByteArray::fromHex("0000016742c020") + idr;
+        QVERIFY(!sender.prepare(unit)); // never pair changed SPS with stale PPS
+
+        VideoReceiver receiver;
+        receiver.submit(delta, 3000, false);
+        QVERIFY(receiver.takeKeyFrameRequest());
+        receiver.submit(idr, 6000, true);
+        QVERIFY(receiver.takeKeyFrameRequest());
+        QVERIFY(receiver.decoderName().isEmpty());
+        if (keyframes.contains(480)) {
+            QSignalSpy frames(&receiver, &VideoReceiver::frameReady);
+            receiver.submit(keyframes.value(480), 9000, true);
+            QTRY_COMPARE(frames.size(), 1);
+            QVERIFY(!receiver.takeKeyFrameRequest());
+        }
     }
 
     void boundedVideoReceiver() {
@@ -1375,6 +1657,139 @@ private Q_SLOTS:
         QCOMPARE(group["users"].toList().last().toMap()["name"].toString(),"Reactor4");
     }
 
+    void navigationAndFiles() {
+        Client owner(port),reader(port),other(port);
+        owner.session.registerUser("fileowner","File Owner","test","02-29","Team Atlas");
+        reader.session.registerUser("filereader","File Reader","test");
+        QTRY_VERIFY(owner.session.loggedIn() && reader.session.loggedIn());
+        QTRY_COMPARE(owner.session.account()["permissions"].toMap()["organization"].toString(),"Team Atlas");
+        QTRY_COMPARE(owner.chat.birthday(),"02-29");
+        other.session.login("fileowner","test");
+        QTRY_VERIFY(other.session.loggedIn());
+        QFile sample(temp.filePath("library/session-check.txt"));
+        QVERIFY(sample.open(QIODevice::WriteOnly));
+        QCOMPARE(sample.write("available"),9);
+        sample.close();
+        owner.explorer.openPath("/");
+        QTRY_VERIFY(owner.files.rowCount()>=2);
+        QUrl url;
+        for (int i=0;i<owner.files.rowCount();++i)
+            if (owner.files.nameOf(i)=="session-check.txt") url=owner.files.urlOf(i);
+        QVERIFY(!url.isEmpty());
+        QNetworkAccessManager network;
+        for (int iteration=0;iteration<3;++iteration) {
+            if (iteration==1) {
+                other.session.logout();
+                QTRY_VERIFY(!other.session.loggedIn());
+                QTest::qWait(200);
+            }
+            auto *fetch=network.get(QNetworkRequest(url));
+            QTRY_VERIFY(fetch->isFinished());
+            QCOMPARE(fetch->error(),QNetworkReply::NoError);
+            QCOMPARE(fetch->readAll(),"available");
+        }
+        QVERIFY(sample.remove());
+        owner.chat.openConversationWith(reader.session.userId(),"File Reader");
+        QTRY_VERIFY(owner.chat.activeConversationId());
+        owner.chat.sendText("Root");
+        QTRY_VERIFY(owner.messages.latestEditable()["id"].toLongLong()>0);
+        const auto root=owner.messages.latestEditable()["id"].toLongLong();
+        owner.chat.sendText("Reply",root);
+        QTRY_VERIFY(owner.messages.latestEditable()["id"].toLongLong()>root);
+        const auto reply=owner.messages.latestEditable()["id"].toLongLong();
+        owner.chat.sendText("Nested",reply);
+        QTRY_VERIFY(owner.messages.latestEditable()["id"].toLongLong()>reply);
+        owner.chat.sendText("Unrelated");
+        QTRY_COMPARE(owner.messages.rowCount(),4);
+        QSignalSpy thread(&owner.chat,&ChatController::threadReady);
+        owner.chat.browseHistory(root);
+        QTRY_COMPARE(thread.count(),1);
+        const auto rows=thread.first()[1].toList();
+        QCOMPARE(rows.size(),3);
+        QCOMPARE(rows.last().toMap()["body"].toString(),"Nested");
+        QSignalSpy calendar(&owner.chat,&ChatController::calendarReady);
+        owner.chat.browseHistory();
+        QTRY_COMPARE(calendar.count(),1);
+        QCOMPARE(calendar.first().first().toMap().first().toLongLong(),root);
+    }
+
+    void sessionPrivacy() {
+        Client a(port);
+        a.session.registerUser("privacycheck","Privacy","password");
+        QTRY_VERIFY(a.session.loggedIn());
+        a.session.setIdleMinutes(5);
+        a.session.lock();
+        QVERIFY(a.session.locked());
+        QSignalSpy failed(&a.session,&SessionController::unlockFailed);
+        a.session.unlock("wrong");
+        QTRY_COMPARE(failed.size(),1);
+        QVERIFY(a.session.locked());
+        QTest::qWait(3100);
+        a.session.unlock("password");
+        QTRY_VERIFY(!a.session.locked());
+        a.session.setIdleMinutes(0);
+    }
+
+    void huddles() {
+        Client a(port),b(port),outsider(port);
+        a.session.registerUser("creatoruser","Creator","test");
+        b.session.registerUser("teamuser","Member","test");
+        outsider.session.registerUser("nonmember","Nonmember","test");
+        QTRY_VERIFY(a.session.loggedIn() && b.session.loggedIn() && outsider.session.loggedIn());
+        QSignalSpy created(&a.chat,&ChatController::spaceCreated);
+        a.chat.spaceAction("CREATE",0,0,"Team room",false);
+        QTRY_COMPARE(created.size(),1);
+        const auto group=created.first().first().toLongLong();
+        const auto key=QString::number(group);
+        b.chat.spaceAction("APPLY",group);
+        auto applied=[&] {
+            for (const auto &r:a.chat.spaces())
+                if(r.toMap()["id"].toLongLong()==group && r.toMap()["applicants"].toList().size()) return true;
+            return false;
+        };
+        QTRY_VERIFY(applied());
+        a.chat.spaceAction("APPROVE",group,b.session.userId());
+        auto joined=[&] {
+            for (const auto &r:b.chat.spaces())
+                if (r.toMap()["id"].toLongLong()==group && r.toMap()["member"].toBool()) return true;
+            return false;
+        };
+        QTRY_VERIFY(joined());
+        a.chat.openConversation(group,"Team room");
+        b.chat.toggleImportant("c"+key);
+        QVERIFY(b.chat.important().contains("c"+key));
+        a.chat.sendText("Hi @teamuser, please join");
+        QTRY_VERIFY(b.chat.mentioned().contains(key));
+        QSignalSpy found(&b.chat,&ChatController::mentionFound);
+        b.chat.resolveMention("creatoruser");
+        QTRY_COMPARE(found.size(),1);
+        QCOMPARE(found.first().first().toLongLong(),a.session.userId());
+        b.chat.openConversation(group,"Team room");
+        QVERIFY(!b.chat.mentioned().contains(key));
+        a.call.createMeeting("Team huddle",false,false,group);
+        QTRY_COMPARE(a.call.state(),CallController::State::InMeeting);
+        QTRY_COMPARE(b.chat.huddles().size(),1);
+        const auto card=b.chat.huddles().firstKey();
+        const auto code=b.chat.huddles()[card].toMap()["code"].toString();
+        QVERIFY(!code.isEmpty());
+        QSignalSpy denied(&outsider.call,&CallController::errorOccurred);
+        outsider.call.joinMeeting(code,false,false);
+        QTRY_VERIFY(!denied.isEmpty());
+        QCOMPARE(outsider.call.state(),CallController::State::Idle);
+        b.call.joinMeeting(code,false,false);
+        QTRY_COMPARE(b.call.state(),CallController::State::InMeeting);
+        QTRY_COMPARE(a.chat.huddles()[card].toMap()["count"].toInt(),2);
+        a.call.leaveMeeting();
+        QTRY_COMPARE(b.chat.huddles()[card].toMap()["count"].toInt(),1);
+        b.call.leaveMeeting();
+        QTRY_VERIFY(a.chat.huddles().isEmpty() && b.chat.huddles().isEmpty());
+        QSignalSpy expired(&a.call,&CallController::errorOccurred);
+        a.call.joinMeeting(code,false,false);
+        QTRY_VERIFY(!expired.isEmpty());
+        b.chat.toggleImportant("c"+key);
+        QVERIFY(!b.chat.important().contains("c"+key));
+    }
+
     void chatSpaces() {
         Client a(port), b(port), c(port);
         a.session.registerUser("moderator", "Morgan Lee", "test");
@@ -1557,12 +1972,13 @@ private Q_SLOTS:
             }
         }
         for (const auto &effect:{"msg_incoming","call_incoming","call_outgoing"})
-            QVERIFY(QFile::exists(QString(":/sounds/%1.mp3").arg(effect)));
+            QVERIFY(QFile::exists(QString(":/sounds/%1.wav").arg(effect)));
         engine.load(QUrl("qrc:/qml/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
         checkDesktopFrame(window);
+        shell.attachWindow(window);
         if (qEnvironmentVariableIsSet("QTMEET_CHROME_TEST")) {
             QCOMPARE(warnings.count(),0);
             return;
@@ -1687,7 +2103,7 @@ private Q_SLOTS:
             db.setDatabaseName(temp.filePath("db/qtmeet.db"));
             QVERIFY(db.open());
             QSqlQuery seed(db);
-            QVERIFY(seed.exec(QString("UPDATE wallets SET credits=500 WHERE uid=%1").arg(a.session.userId())));
+            QVERIFY(seed.exec(QString("UPDATE wallets SET credits=50000 WHERE uid=%1").arg(a.session.userId())));
             QVERIFY(seed.exec(QString("INSERT INTO collectibles(title,asset,media,supply,original_price) VALUES('Night sky','%1','image',10,25)").arg(asset)));
             QVERIFY(seed.exec("INSERT INTO inventory(item,seller,owned,listed,price) VALUES(1,0,10,10,25)"));
             QVERIFY(seed.exec("INSERT INTO custom_emoji(pattern,glyph,picture) VALUES('myrocket','🚀','')"));
@@ -1702,6 +2118,17 @@ private Q_SLOTS:
         a.session.accountAction({});
         QTRY_COMPARE(a.session.account()["credits"].toInt(),500);
         QVERIFY(QMetaObject::invokeMethod(item("walletTab-1"),"click"));
+        QTRY_VERIFY(item("giftCard-0"));
+        snapshot("gift-grid");
+        auto *card=qobject_cast<QQuickItem *>(item("giftCard-0"));
+        QVERIFY(card);
+        QTest::mouseClick(window,Qt::RightButton,{},card->mapToScene({48,48}).toPoint());
+        QTRY_VERIFY(item("giftActions")->property("visible").toBool());
+        snapshot("gift-actions");
+        QVERIFY(QMetaObject::invokeMethod(item("giftActions"),"close"));
+        QTRY_VERIFY(!item("giftActions")->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(item("giftCard-0"),"click"));
+        QTRY_VERIFY(item("giftDetails")->property("visible").toBool());
         QTRY_VERIFY(item("giftPreview") && item("giftPreview")->property("imageStatus").toInt()==1);
         snapshot("market");
         QTRY_VERIFY(item("buyQty-0"));
@@ -1712,6 +2139,11 @@ private Q_SLOTS:
         QTRY_COMPARE(a.session.account()["credits"].toInt(),450);
         QTRY_VERIFY(!a.session.accountBusy());
         QVERIFY(QMetaObject::invokeMethod(item("walletTab-2"),"click"));
+        QTRY_VERIFY(item("giftCard-0"));
+        QTRY_VERIFY(item("giftCard-1"));
+        snapshot("gift-grid");
+        QVERIFY(QMetaObject::invokeMethod(item("giftCard-0"),"click"));
+        QTRY_VERIFY(item("giftDetails")->property("visible").toBool());
         QVERIFY(QMetaObject::invokeMethod(item("listGift"),"click"));
         QTRY_VERIFY(item("listPrice") && item("listPrice")->property("visible").toBool());
         item("listPrice")->setProperty("text","45");
@@ -1720,7 +2152,26 @@ private Q_SLOTS:
         QTRY_COMPARE(a.session.account()["items"].toList().first().toMap()["listed"].toInt(),1);
         QTRY_VERIFY(!a.session.accountBusy());
         snapshot("collection");
+        QTRY_VERIFY(item("giftCard-0")->property("listed").toBool());
+        QVERIFY(!item("giftCard-1")->property("listed").toBool());
+        QTRY_VERIFY(!b.session.accountBusy());
+        b.session.accountAction({});
+        const auto seesListing=[&] {
+            for (const auto &offer:b.session.account()["offers"].toList()) {
+                const auto row=offer.toMap();
+                if (row["seller"].toULongLong()==a.session.userId() && row["price"].toInt()==45) return true;
+            }
+            return false;
+        };
+        QTRY_VERIFY(seesListing());
         QVERIFY(QMetaObject::invokeMethod(item("walletTab-1"),"click"));
+        QTRY_VERIFY(item("giftCard-1"));
+        QTRY_COMPARE(item("giftCard-1")->property("seller").toULongLong(),a.session.userId());
+        item("giftPriceOrder")->setProperty("currentIndex",1);
+        QTRY_COMPARE(item("giftCard-0")->property("seller").toULongLong(),a.session.userId());
+        snapshot("gift-grid");
+        QVERIFY(QMetaObject::invokeMethod(item("giftCard-0"),"click"));
+        QTRY_VERIFY(item("giftDetails")->property("visible").toBool());
         QTRY_VERIFY(item("buyGift-"+QString::number(a.session.userId())));
         snapshot("market-resale");
         QVERIFY(QMetaObject::invokeMethod(item("walletTab-0"),"click"));
@@ -1739,8 +2190,7 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(item("walletTab-0"),"click"));
         QTRY_COMPARE(item("walletBalance")->property("text").toString(),QStringLiteral("350 credits"));
         snapshot("premium");
-        // The gold crown is asymmetric. The portrait must line up with the
-        // opening of the ring at chat, profile and video tile sizes.
+        // Keep both laurel branches centered even with odd pixel widths.
         QQmlComponent profile(&engine,QUrl("qrc:/qml/components/Avatar.qml"));
         std::unique_ptr<QObject> portrait(profile.createWithInitialProperties({{"userId",a.session.userId()}}));
         QVERIFY2(portrait,qPrintable(profile.errorString()));
@@ -1751,13 +2201,35 @@ private Q_SLOTS:
         for (int edge : {32,42,52,82,128}) {
             face->setProperty("size",edge);
             QTRY_COMPARE(crown->property("status").toInt(),1);
-            const auto center=crown->mapToItem(face,{crown->width()*615/1254,crown->height()*675/1254});
+            const auto center=crown->mapToItem(face,{crown->width()/2,crown->height()/2});
             QVERIFY(qAbs(center.x()-edge/2.0)<0.5 && qAbs(center.y()-edge/2.0)<0.5);
         }
+        QTRY_VERIFY(!a.session.accountBusy());
+        const auto frameFile=temp.filePath("frame.png");
+        QVERIFY(QFile::copy(":/qml/theme/Laurel.png",frameFile));
+        a.session.accountAction({{"op","OVERLAY"},{"preset",12},{"source",QUrl::fromLocalFile(frameFile)},
+                                  {"scale",1.1},{"x",0.12},{"y",-0.1}});
+        QTRY_VERIFY(crown->property("source").toString().startsWith("data:image/png;base64,"));
+        QTRY_VERIFY(qAbs(crown->width()-128*1.1)<0.1);
+        const auto mapped=crown->mapToItem(face,{crown->width()/2,crown->height()/2});
+        QVERIFY(qAbs(mapped.x()-128*0.62)<0.1 && qAbs(mapped.y()-128*0.4)<0.1);
+        QTRY_VERIFY(!a.session.accountBusy());
+        a.session.accountAction({{"op","OVERLAY"},{"preset",6}});
+        QTRY_VERIFY(crown->property("source").toString().endsWith("frames/6.svg"));
+        QTRY_COMPARE(crown->property("status").toInt(),1);
+        QTRY_VERIFY(!a.session.accountBusy());
+        a.session.accountAction({{"op","OVERLAY"},{"preset",0}});
+        QTRY_VERIFY(crown->property("source").toString().endsWith("Laurel.png"));
         portrait.reset();
         QVERIFY(QMetaObject::invokeMethod(item("nav0"),"click"));
         QVERIFY(QMetaObject::invokeMethod(item("openSettings"), "click"));
         QTRY_VERIFY(item("settingsDialog")->property("visible").toBool());
+        QVERIFY(item("chooseFrame"));
+        QVERIFY(QMetaObject::invokeMethod(item("chooseFrame"),"click"));
+        QTRY_VERIFY(item("framePicker")->property("visible").toBool());
+        QTest::qWait(260);
+        snapshot("avatar-frames");
+        QVERIFY(QMetaObject::invokeMethod(item("framePicker"),"close"));
         QVERIFY(item("startAtLogin"));
         QVERIFY(!item("startAtLogin")->property("enabled").toBool());
         auto *shortcut=qobject_cast<QQuickItem *>(item("showShortcut"));
@@ -1768,11 +2240,37 @@ private Q_SLOTS:
         QTest::keyClick(window,Qt::Key_Backspace);
         QVERIFY(shortcut->property("text").toString().isEmpty());
         snapshot("preferences");
+        QVERIFY(item("chooseBirthday"));
+        QVERIFY(QMetaObject::invokeMethod(item("chooseBirthday"),"click"));
+        QTRY_VERIFY(item("birthdayCalendar")->property("visible").toBool());
+        snapshot("birthday-calendar");
+        QVERIFY(QMetaObject::invokeMethod(item("birthdayCalendar"),"close"));
         QVERIFY(QMetaObject::invokeMethod(item("settingsDialog"), "close"));
         QVERIFY(QMetaObject::invokeMethod(item("spacesPopup"),"createNew",Q_ARG(QVariant,QVariant(false))));
         QTRY_VERIFY(item("spacesPopup")->property("visible").toBool());
+        QVERIFY(item("newSpaceIdentity"));
+        item("newSpaceName")->setProperty("text","Design team");
+        item("newSpaceIdentity")->setProperty("text","@River");
+        QTRY_VERIFY(item("newSpaceIdentity")->property("checked").toBool());
+        QVERIFY(!item("newSpaceIdentity")->property("valid").toBool());
+        item("newSpaceIdentity")->setProperty("text","@Design_team");
+        QTRY_VERIFY(item("newSpaceIdentity")->property("valid").toBool());
+        auto *members=qobject_cast<QQuickItem *>(item("initialMembersSearch"));
+        QVERIFY(members && members->isVisible());
+        members->forceActiveFocus();
+        members->setProperty("text","@riv");
+        QTRY_VERIFY(item("initialMembersResults") && item("initialMembersResults")->property("count").toInt()==1);
+        snapshot("invite-search");
+        QTest::keyClick(window,Qt::Key_Return);
+        QTRY_COMPARE(item("initialMembers")->property("text").toString(),"river");
+        QVERIFY(QMetaObject::invokeMethod(item("spacePrivacy"),"click"));
+        QTRY_VERIFY(item("spacePrivacy")->property("text").toString().startsWith("Private"));
         snapshot("new-group");
         QVERIFY(QMetaObject::invokeMethod(item("spacesPopup"),"close"));
+        QVERIFY(QMetaObject::invokeMethod(item("multiGroups"),"createNew"));
+        QTRY_VERIFY(item("multiGroups")->property("editing").toBool());
+        snapshot("new-multi-group");
+        QVERIFY(QMetaObject::invokeMethod(item("multiGroups"),"close"));
         a.chat.openConversationWith(b.session.userId(), b.session.displayName());
         QTRY_VERIFY(a.chat.activeConversationId());
         QVERIFY(QMetaObject::invokeMethod(item("nav1"),"click"));
@@ -1783,6 +2281,10 @@ private Q_SLOTS:
         b.session.accountAction({{"op","AVATAR"},{"source",QUrl::fromLocalFile(temp.filePath("db/blobs/collectibles/"+asset))}});
         QTRY_VERIFY(avatar->property("picture").toString().startsWith("data:image/png;base64,"));
         snapshot("people");
+        const auto originalPhoto=avatar->property("picture").toString();
+        QTRY_VERIFY(!b.session.accountBusy());
+        b.session.accountAction({{"op","AVATAR"},{"source",QUrl("image://emoji/32-47")}});
+        QTRY_VERIFY(avatar->property("picture").toString()!=originalPhoto && avatar->property("picture").toString().startsWith("data:image/png;base64,"));
         QTRY_VERIFY(!b.session.accountBusy());
         b.session.accountAction({{"op","AVATAR"}});
         QTRY_VERIFY(avatar->property("picture").toString().isEmpty());
@@ -1806,7 +2308,7 @@ private Q_SLOTS:
         snapshot("send-credits");
         QVERIFY(QMetaObject::invokeMethod(item("confirmCredits"),"click"));
         QTRY_COMPARE(a.session.account()["credits"].toInt(),338);
-        QTRY_COMPARE(b.session.account()["credits"].toInt(),12);
+        QTRY_COMPARE(b.session.account()["credits"].toDouble(),11.76);
         QSignalSpy gifts(&a.session,&qm::SessionController::giftsReady);
         a.session.requestGifts(b.session.userId());
         QTRY_VERIFY(!gifts.isEmpty());
@@ -1816,10 +2318,46 @@ private Q_SLOTS:
         snapshot("gift-info");
         QVERIFY(QMetaObject::invokeMethod(item("sharedToggle"),"click"));
         QVERIFY(QMetaObject::invokeMethod(item("nav0"),"click"));
-        a.chat.sendText("Hi River, are you free for a call?");
+        a.chat.sendText("Hi @river, are you free for a call?");
         QTRY_COMPARE(b.chats.rowCount(), 2);
         b.chat.openConversationWith(a.session.userId(), a.session.displayName());
         QTRY_COMPARE(b.messages.rowCount(), 1);
+        {
+            QTRY_VERIFY(item("messageBody-0"));
+            auto *body=qobject_cast<QQuickItem *>(item("messageBody-0"));
+            QTRY_VERIFY(body && body->isVisible() && body->width()>40);
+            QTest::qWait(200);
+            const auto linkPoint=body->mapToScene({34,body->height()/2}).toPoint();
+            QTest::mouseMove(window,linkPoint);
+            QTRY_COMPARE(body->property("hoveredLink").toString(),QString("mention:river"));
+            QSignalSpy contactHit(&a.chat,&ChatController::mentionFound);
+            QTest::mouseClick(window,Qt::LeftButton,{},linkPoint);
+            QTRY_COMPARE(contactHit.count(),1);
+            QTRY_VERIFY(item("mentionProfile")->property("visible").toBool());
+            snapshot("contact-link");
+            QCOMPARE(item("mentionProfile")->property("peer").toLongLong(),b.session.userId());
+            QVERIFY(QMetaObject::invokeMethod(item("mentionProfile"),"close"));
+            auto *calendar=item("chatCalendar");
+            QVERIFY(calendar);
+            const auto day=QDate::currentDate().toString(Qt::ISODate);
+            QVERIFY(QMetaObject::invokeMethod(calendar,"showDate",Q_ARG(QVariant,QVariant(day))));
+            QTRY_VERIFY(calendar->property("visible").toBool());
+            QTRY_VERIFY(calendar->property("dates").toMap().contains(day));
+            QTRY_VERIFY(item("calendar-"+day) && item("calendar-"+day)->property("enabled").toBool());
+            snapshot("chat-calendar");
+            QVERIFY(QMetaObject::invokeMethod(calendar,"close"));
+            auto *thread=item("replyThread");
+            QVERIFY(thread);
+            const auto root=b.messages.index(0).data(ChatModel::MessageIdRole);
+            QVERIFY(QMetaObject::invokeMethod(thread,"showThread",Q_ARG(QVariant,root)));
+            QTRY_VERIFY(item("threadInput") && item("threadInput")->property("visible").toBool());
+            snapshot("reply-thread");
+            QVERIFY(QMetaObject::invokeMethod(thread,"close"));
+            QVERIFY(QMetaObject::invokeMethod(item("multiGroups"),"open"));
+            QTRY_VERIFY(item("multiGroups")->property("visible").toBool());
+            snapshot("multi-groups");
+            QVERIFY(QMetaObject::invokeMethod(item("multiGroups"),"close"));
+        }
         auto exerciseEmoji=[&] {
             const auto smile=QStringLiteral("\U0001F600");
             QImage photo(48,48,QImage::Format_RGB32);
@@ -1927,6 +2465,13 @@ private Q_SLOTS:
                 QVERIFY(db.open());
                 QSqlQuery seed(db);
                 QVERIFY(seed.exec("INSERT INTO notices VALUES('demo','Local network service · Maintenance at 8 AM','Schedule','[]',1798099200000),('other','Second notice','Details','[]',1798012800000)"));
+                QVERIFY(QDir().mkpath(temp.filePath("db/blobs/notices")));
+                QImage banner(400,240,QImage::Format_RGB32);
+                banner.fill(Qt::cyan);
+                QVERIFY(banner.save(temp.filePath("db/blobs/notices/19ed803d-be7f-4fca-91df-54bd69f886ef.png")));
+                banner.fill(Qt::red);
+                QVERIFY(banner.save(temp.filePath("db/blobs/notices/29ed803d-be7f-4fca-91df-54bd69f886ef.png")));
+                QVERIFY(seed.exec(R"(UPDATE notices SET attachments='[{"asset":"19ed803d-be7f-4fca-91df-54bd69f886ef.png","name":"First.png","image":true},{"asset":"29ed803d-be7f-4fca-91df-54bd69f886ef.png","name":"Second.png","image":true}]' WHERE id='demo')"));
                 QVERIFY(seed.prepare("WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<100000) "
                     "INSERT INTO messages(conversation_id,from_user,client_msg_id,text,timestamp_ms) "
                     "SELECT ?,?, 'scroll-'||i, 'History '||i, ?+i*1000 FROM seq"));
@@ -1959,7 +2504,18 @@ private Q_SLOTS:
             QTRY_COMPARE(item("noticeHeadline")->property("text").toString(),QString("Local network service · Maintenance at 8 AM"));
             QVERIFY(QMetaObject::invokeMethod(item("headerNoticeButton"),"click"));
             QTRY_VERIFY(item("noticeArticle")->property("visible").toBool());
+            auto *carousel=qobject_cast<QQuickItem *>(item("noticeCarousel"));
+            QVERIFY(carousel);
+            QTRY_COMPARE(carousel->property("slide").toInt(),0);
             snapshot("notice-client");
+            QTest::mouseDClick(window,Qt::LeftButton,{},carousel->mapToScene(carousel->boundingRect().center()).toPoint());
+            QTRY_VERIFY(floating("ImageView"));
+            auto *gallery=floating("ImageView");
+            QTRY_COMPARE(gallery->property("mediaName").toString(),"First.png");
+            QVERIFY(QMetaObject::invokeMethod(gallery->findChild<QObject *>("nextImage"),"click"));
+            QTRY_COMPARE(gallery->property("mediaName").toString(),"Second.png");
+            gallery->close();
+            QTRY_VERIFY(!floating("ImageView"));
             QTRY_COMPARE_WITH_TIMEOUT(item("noticeHeadline")->property("text").toString(),QString("Second notice"),6500);
             QVERIFY(QMetaObject::invokeMethod(item("headerNoticeButton"),"click"));
             QTRY_VERIFY(item("articleTitle"));
@@ -1986,6 +2542,25 @@ private Q_SLOTS:
             const qreal drift=qAbs(after->mapToScene({0,0}).y()-y);
             qInfo()<<"BENCH auto page"<<before<<"->"<<a.messages.rowCount()<<"anchor drift px"<<drift;
             QVERIFY(drift<3);
+
+            // Keep mouse capture while the view prepends a second page, then
+            // reverse direction without pressing the new, smaller thumb.
+            auto *scroll=qobject_cast<QQuickItem *>(item("chatScroll"));
+            QVERIFY(scroll);
+            const auto handle=scroll->property("visualPosition").toReal()+scroll->property("visualSize").toReal()/2;
+            const QPoint grip=scroll->mapToScene({scroll->width()/2,scroll->height()*handle}).toPoint();
+            QTest::mousePress(window,Qt::LeftButton,{},grip);
+            QVERIFY(scroll->property("pressed").toBool());
+            const QPoint nearTop=scroll->mapToScene({scroll->width()/2,scroll->height()*scroll->property("visualSize").toReal()/2+8}).toPoint();
+            QTest::mouseMove(window,nearTop,50);
+            QTRY_COMPARE(a.messages.rowCount(),before+200);
+            QTest::qWait(120);
+            QVERIFY(scroll->property("pressed").toBool());
+            const auto anchored=list->property("contentY").toReal();
+            QTest::mouseMove(window,nearTop+QPoint(0,44),50);
+            QTRY_VERIFY(list->property("contentY").toReal()>anchored+30);
+            QTest::mouseRelease(window,Qt::LeftButton,{},nearTop+QPoint(0,44));
+            QVERIFY(!scroll->property("pressed").toBool());
             // Stress the same QML view with every row resident, independently
             // of network timing. The pages above exercise the real server.
             a.messages.clear();
@@ -2230,8 +2805,21 @@ private Q_SLOTS:
             QVERIFY(QMetaObject::invokeMethod(item("backToLatest"),"click"));
             QTRY_COMPARE(a.messages.rowCount(),3);
             QCOMPARE(a.chat.searchAnchor(),0);
+            search->setProperty("text","design notes");
+            QTRY_VERIFY(item("searchHit-0"));
+            QVERIFY(QMetaObject::invokeMethod(item("searchHit-0"),"click"));
+            QTRY_VERIFY(a.chat.searchAnchor());
+            QTest::mouseClick(window,Qt::LeftButton,{},avatar->mapToScene({18,18}).toPoint());
+            QTRY_VERIFY(item("personProfile")->property("visible").toBool());
+            QVERIFY(QMetaObject::invokeMethod(item("personProfile-action-0"),"click"));
+            QTRY_VERIFY(!item("personProfile")->property("visible").toBool());
+            QTRY_VERIFY(search->property("text").toString().isEmpty());
+            QTRY_VERIFY(!a.chat.searchAnchor());
+            QTRY_COMPARE(a.messages.rowCount(),3);
             QVERIFY(QMetaObject::invokeMethod(item("searchInChat"),"click"));
             QVERIFY(!item("searchMine"));
+            QVERIFY(search->property("text").toString().isEmpty());
+            search->setProperty("text","design notes");
             QTRY_COMPARE(item("chatSearchResults")->property("count").toInt(),1);
             snapshot("search-chat");
             search->setProperty("text","share my screen");
@@ -2293,6 +2881,17 @@ private Q_SLOTS:
             QTRY_VERIFY(window->isActive());
             input->forceActiveFocus();
             QTRY_VERIFY(input->hasActiveFocus());
+            input->setProperty("text","word:rocket");
+            input->setProperty("cursorPosition",11);
+            QTRY_VERIFY(item("completions")->property("visible").toBool());
+            QTest::keyClick(window,Qt::Key_Tab);
+            QTRY_COMPARE(input->property("text").toString(),QStringLiteral("word🚀"));
+            QTRY_VERIFY(item("composerEmoji-4"));
+            input->setProperty("text",QStringLiteral("@river hello 🚀😀"));
+            input->setProperty("cursorPosition",input->property("text").toString().size());
+            QTRY_VERIFY(item("composerEmoji-13"));
+            QTest::qWait(180);
+            snapshot("inline-draft");
             input->setProperty("text", "Hi :myrock");
             input->setProperty("cursorPosition",10);
             QTRY_VERIFY(item("completions")->property("visible").toBool());
@@ -2542,6 +3141,25 @@ private Q_SLOTS:
         QTRY_COMPARE(stack->property("count").toInt(),0);
         QVERIFY(!shell.notificationsEnabled());
         shell.setNotificationsEnabled(true);
+        a.session.lock();
+        QTRY_VERIFY(item("privacyLock")->property("visible").toBool());
+        const auto importantKey="p"+QString::number(b.session.userId());
+        a.chat.toggleImportant(importantKey);
+        b.chat.sendText("Private note @jules");
+        QTRY_VERIFY(a.chat.mentioned().contains(QString::number(a.chat.activeConversationId())));
+        auto *bubble=qobject_cast<QQuickWindow *>(item("importantNotification"));
+        QVERIFY(bubble);
+        QTRY_VERIFY(bubble->isVisible());
+        QTest::mouseClick(bubble,Qt::LeftButton,{},QPoint(50,50));
+        QTRY_VERIFY(!bubble->isVisible());
+        QVERIFY(a.session.locked());
+        snapshot("privacy-lock");
+        a.session.unlock("test");
+        QTRY_VERIFY(!a.session.locked());
+        QTRY_VERIFY(window->isActive());
+        QTRY_VERIFY(a.chat.visibleThread());
+        QTRY_VERIFY(a.chat.mentioned().isEmpty());
+        a.chat.toggleImportant(importantKey);
         auto navigate = [&](int index) {
             QVERIFY(QMetaObject::invokeMethod(item("home"), "navigate", Q_ARG(QVariant, QVariant(index))));
         };
@@ -2565,6 +3183,7 @@ private Q_SLOTS:
         navigate(3);
         QTRY_COMPARE(a.files.rowCount(), 1);
         snapshot("files");
+        QCOMPARE(item("home")->property("currentNav").toInt(),3);
         item("folderSearch")->setProperty("text","unmatched");
         QTRY_COMPARE(item("folderTiles")->property("count").toInt(),0);
         item("folderSearch")->setProperty("text","ALB");
@@ -2624,6 +3243,20 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(item("playPause"), "click"));
         QTRY_COMPARE(player->playbackState(), QMediaPlayer::PausedState);
         QTest::qWait(450);
+        QTRY_VERIFY(item("pauseIndicator")->property("visible").toBool());
+        QTest::keyClick(window,Qt::Key_Right);
+        QTRY_VERIFY(player->position()>=4950);
+        QTest::keyClick(window,Qt::Key_Left);
+        QTRY_VERIFY(player->position()<1700);
+        const auto oldVolume=shell.playerVolume();
+        QTest::keyClick(window,Qt::Key_Down);
+        QTRY_COMPARE(shell.playerVolume(),qMax(0.0,oldVolume-0.05));
+        QTest::keyClick(window,Qt::Key_Up);
+        QTRY_COMPARE(shell.playerVolume(),qMin(1.0,qMax(0.0,oldVolume-0.05)+0.05));
+        QTest::keyClick(window,Qt::Key_Space);
+        QTRY_COMPARE(player->playbackState(),QMediaPlayer::PlayingState);
+        QTest::keyClick(window,Qt::Key_Space);
+        QTRY_COMPARE(player->playbackState(),QMediaPlayer::PausedState);
         auto *seek = qobject_cast<QQuickItem *>(item("seekSlider"));
         QVERIFY(seek);
         const QPointF trackCenter = seek->mapToScene(QPointF(seek->width() / 2, seek->height() / 2));
@@ -2666,6 +3299,7 @@ private Q_SLOTS:
             p.drawText(photo.rect(), Qt::AlignCenter, "Design review");
         }
         QVERIFY(photo.save(temp.filePath("library/photo.png")));
+        QVERIFY(photo.save(temp.filePath("library/other.png")));
         {
             QPdfWriter pdf(temp.filePath("library/plan.pdf"));
             QPainter p(&pdf);
@@ -2675,9 +3309,9 @@ private Q_SLOTS:
         }
         a.explorer.goUp();
         QTRY_COMPARE(a.explorer.currentPath(), "/");
-        QTRY_COMPARE(a.files.rowCount(), 3);
-        for (int i = 0; i < 3; ++i) {
-            if (a.files.isDir(i)) continue;
+        QTRY_COMPARE(a.files.rowCount(), 4);
+        for (int i = 0; i < 4; ++i) {
+            if (a.files.isDir(i) || a.files.nameOf(i)=="other.png") continue;
             a.explorer.selectEntry(i);
             QTRY_VERIFY_WITH_TIMEOUT(!a.explorer.selection().value("loading").toBool(), 8000);
             const auto cover = a.explorer.selection().value("image").toUrl();
@@ -2700,6 +3334,11 @@ private Q_SLOTS:
             }
             QTest::qWait(300);
             if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) viewer->grabWindow().save("image-window.png");
+            auto *nextImage=viewer->findChild<QQuickItem *>("nextImage");
+            QVERIFY(nextImage && nextImage->isVisible());
+            QVERIFY(QMetaObject::invokeMethod(nextImage,"click"));
+            QTRY_COMPARE(viewer->property("mediaName").toString(),"other.png");
+            QTest::qWait(160);
             auto *vp=viewer->findChild<QQuickItem *>("imageViewport");
             QVERIFY(vp);
             const QPoint cursor(212,178);
@@ -2729,11 +3368,12 @@ private Q_SLOTS:
         const auto clip = qEnvironmentVariable("QTMEET_TEST_VIDEO");
         if (!clip.isEmpty()) {
             QVERIFY(QFile::copy(clip, temp.filePath("library/clip.mp4")));
+            QVERIFY(QFile::copy(clip, temp.filePath("library/next.mp4")));
             a.explorer.refresh();
-            QTRY_COMPARE(a.files.rowCount(), 4);
+            QTRY_COMPARE(a.files.rowCount(), 6);
             int row = 0;
-            while (row < 4 && a.files.nameOf(row) != "clip.mp4") ++row;
-            QVERIFY(row < 4);
+            while (row < 6 && a.files.nameOf(row) != "clip.mp4") ++row;
+            QVERIFY(row < 6);
             QTRY_VERIFY(item("fileTile-"+QString::number(row)));
             auto *tile=qobject_cast<QQuickItem *>(item("fileTile-"+QString::number(row)));
             const auto center=tile->mapToScene(tile->boundingRect().center()).toPoint();
@@ -2765,6 +3405,12 @@ private Q_SLOTS:
                     if (rendered.pixelColor(x, rendered.height()/2).saturation() > 190) ++colors;
                 QVERIFY(colors > 15);
             }
+            QCOMPARE(item("folderVideos")->property("text").toString(),"2");
+            QVERIFY(QMetaObject::invokeMethod(item("nextVideo"),"click"));
+            QTRY_COMPARE(window->property("mediaName").toString(),"next.mp4");
+            QTRY_VERIFY(qobject_cast<QMediaPlayer *>(item("mediaPlayer"))->hasVideo());
+            QVERIFY(QMetaObject::invokeMethod(item("folderVideos"),"click"));
+            snapshot("video-list");
             QVERIFY(QMetaObject::invokeMethod(item("closePlayer"), "click"));
             window = mainWindow;
         QTRY_VERIFY(!floating("PlayerPage"));
@@ -2783,7 +3429,7 @@ private Q_SLOTS:
         QTRY_VERIFY(floating("CallView"));
         auto *dialing=floating("CallView")->findChild<QMediaPlayer *>("callTone");
         QVERIFY(dialing);
-        QTRY_VERIFY(dialing->source().fileName()=="call_outgoing.mp3" && dialing->hasAudio());
+        QTRY_VERIFY(dialing->source().fileName()=="call_outgoing.wav" && dialing->hasAudio());
 #ifdef QM_HAVE_DATACHANNEL
         TestPeer alice(a.network, callId), bob(b.network, callId);
 #endif
@@ -3139,7 +3785,7 @@ private Q_SLOTS:
             QTRY_VERIFY(item("answerCall"));
             auto *ring=qobject_cast<QMediaPlayer *>(item("callTone"));
             QVERIFY(ring);
-            QTRY_VERIFY(ring->source().fileName()=="call_incoming.mp3" && ring->hasAudio());
+            QTRY_VERIFY(ring->source().fileName()=="call_incoming.wav" && ring->hasAudio());
             snapshot("incoming");
             QVERIFY(QMetaObject::invokeMethod(item("answerCall"),"click"));
             window = primary;
@@ -3311,7 +3957,10 @@ private Q_SLOTS:
         QCOMPARE(b.transfers.rowCount(),previousTransfers+1);
         b.chat.openConversationWith(a.session.userId(), a.session.displayName());
         QCOMPARE(b.transfers.rowCount(),previousTransfers);
-        QTRY_COMPARE(b.messages.rowCount(), 3);
+        // The locked-session mention belongs to the direct thread.
+        constexpr int directRows=4;
+        QTRY_COMPARE(b.messages.rowCount(), directRows);
+        QCOMPARE(b.messages.index(directRows-1).data(ChatModel::TextRole).toString(),QString("Private note @jules"));
         b.call.leaveMeeting();
         QTRY_COMPARE(a.participants.rowCount(), 1);
         a.call.leaveMeeting();
@@ -3356,12 +4005,12 @@ private Q_SLOTS:
         notes.write("test contents");
         notes.close();
         a.chat.openConversationWith(b.session.userId(), b.session.displayName());
-        QTRY_COMPARE(a.messages.rowCount(), 3);
+        QTRY_COMPARE(a.messages.rowCount(), directRows);
         a.chat.sendFile(QUrl::fromLocalFile(file));
         a.chat.openConversationWith(0, {});
-        QTRY_COMPARE(b.messages.rowCount(), 4);
+        QTRY_COMPARE(b.messages.rowCount(), directRows+1);
         QCOMPARE(a.messages.rowCount(), 0);
-        const auto fileId = b.messages.index(3).data(ChatModel::FileIdRole).toString();
+        const auto fileId = b.messages.index(directRows).data(ChatModel::FileIdRole).toString();
         QVERIFY(!fileId.isEmpty());
         QSignalSpy saved(&b.transfer, &FileTransfer::downloaded);
         b.transfer.download(fileId, "notes.txt", temp.path());
@@ -3370,7 +4019,7 @@ private Q_SLOTS:
         QCOMPARE(b.transfers.index(0).data(TransferModel::TotalRole).toInt(), 13);
         navigate(0);
         a.chat.openConversationWith(b.session.userId(), b.session.displayName());
-        QTRY_COMPARE(a.messages.rowCount(), 4);
+        QTRY_COMPARE(a.messages.rowCount(), directRows+1);
         a.chat.sendText("Notes at https://example.org/design.");
         QTRY_COMPARE(a.chat.shared("link", 20).size(), 1);
         QCOMPARE(a.chat.shared("link", 20).first().toMap().value("value").toString(), "https://example.org/design");
@@ -3386,8 +4035,8 @@ private Q_SLOTS:
             QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
             snapshot("paste");
             QTest::keyClick(window, Qt::Key_Return);
-            QTRY_COMPARE(b.messages.rowCount(), 6);
-            const auto imageId = b.messages.index(5).data(ChatModel::FileIdRole).toString();
+            QTRY_COMPARE(b.messages.rowCount(), directRows+3);
+            const auto imageId = b.messages.index(directRows+2).data(ChatModel::FileIdRole).toString();
             QVERIFY(!imageId.isEmpty());
             QTRY_COMPARE(a.chat.shared("image", 50).size(), 1);
             QTRY_VERIFY_WITH_TIMEOUT(a.chat.preview(imageId).isLocalFile(), 6000);
@@ -3503,7 +4152,11 @@ private Q_SLOTS:
         snapshot("spaces-pending");
         b.chat.spaceAction("APPROVE",news,a.session.userId());
         QTRY_VERIFY(joined()["member"].toBool());
-        QVERIFY(QMetaObject::invokeMethod(item("openSpace"),"click"));
+        QVERIFY(!item("openSpace")->property("visible").toBool());
+        snapshot("channel-profile");
+        QVERIFY(QMetaObject::invokeMethod(item("spacesPopup"),"close"));
+        QTRY_VERIFY(item("searchRoom-0"));
+        QVERIFY(QMetaObject::invokeMethod(item("searchRoom-0"),"click"));
         QTRY_COMPARE(a.chat.activeConversationId(),news);
         QTRY_COMPARE(a.messages.rowCount(),1);
         QVERIFY(!a.chat.canSend());
@@ -3526,6 +4179,23 @@ private Q_SLOTS:
             QTRY_VERIFY_WITH_TIMEOUT(item("poster-program-a") && !item("poster-program-a")->property("poster").toString().isEmpty(),10000);
         }
         snapshot("channels");
+        {
+            auto directory=EnvelopeFactory::event();
+            auto *station=directory.mutable_station_directory()->add_stations();
+            station->set_id("studio-a");
+            station->set_name("Studio A");
+            station->set_online(true);
+            Q_EMIT a.network.envelopeReceived(directory);
+            auto *filter=item("streamingServerFilter");
+            QVERIFY(filter);
+            QTRY_COMPARE(filter->property("count").toInt(),3);
+            QVERIFY(QMetaObject::invokeMethod(filter,"activated",Q_ARG(int,2)));
+            QTRY_COMPARE(item("channelTiles")->property("count").toInt(),0);
+            QVERIFY(filter->property("currentText").toString().contains("Studio A"));
+            directory.mutable_station_directory()->clear_stations();
+            Q_EMIT a.network.envelopeReceived(directory);
+            QTRY_COMPARE(filter->property("currentIndex").toInt(),0);
+        }
         if (!inputUrl.isEmpty()) {
             tileStream.kill();
             tileStream.waitForFinished();

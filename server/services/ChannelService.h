@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QHash>
+#include <QElapsedTimer>
+#include <QMap>
 #include <QMutex>
 #include <QObject>
 #include <QSet>
@@ -8,6 +10,7 @@
 #include <QVariantList>
 
 #include <memory>
+#include <functional>
 
 #include "common/AppConfig.h"
 #include "dispatch/IHandler.h"
@@ -35,11 +38,19 @@ public:
 
     void setStorage(StorageManager *storage);
     void startConfigured();
+    void startConfiguredAsync(std::function<void()> ready);
     void setTransportMode(TransportMode mode);
     void setDefaultBitrateKbps(int kbps);
 
     /// Admin APIs (called from AdminController on the GUI thread).
     QVariantList listForAdmin() const;
+
+    void enableStations(const QByteArray &certificate);
+    QString pairStation(const QString &name,QString *error);
+    bool revokeStation(const QString &id);
+    QVariantList stations() const;
+    bool stationMessage(ConnId conn,const proto::Envelope &envelope);
+    void stationDisconnected(ConnId conn);
     QByteArray preview(const QString &id);
     bool saveGroup(const QString &anchor, const SourceSpec &input, const QVariantList &rows,
                    QString *error);
@@ -50,6 +61,7 @@ public:
     bool         removeChannel(const QString &channelId, QString *error = nullptr);
     bool         startChannel(const QString &channelId, QString *error = nullptr);
     bool         stopChannel(const QString &channelId, QString *error = nullptr);
+    bool         setHandle(const QString &id,const QString &handle,QString *error);
     bool         setRecordingAllowed(const QString &id, bool allowed, QString *error = nullptr);
     bool         setChannelBitrateKbps(const QString &channelId, int kbps, QString *error = nullptr);
 
@@ -68,6 +80,11 @@ private:
         SourceSpec audio;
         UserId     publisherId = 0;
         bool       wantRunning = false;
+        QString    handle;
+        QString station, source;
+        bool receiving=false, live=false;
+        qint64 started=0, videoAt=-1, audioAt=-1, posterAt=-1;
+        QByteArray poster;
         bool       recordingAllowed = false;
         int        adminBitrateKbps = 0; // 0 = use server default channel bitrate
         std::unique_ptr<ChannelPublisher> publisher;
@@ -76,6 +93,25 @@ private:
         QHash<UserId, int> audioChoices;
     };
 
+    struct Station {
+        QString id,name;
+        QByteArray digest;
+        ConnId conn=0;
+        qint64 seen=0, lastAck=0;
+        quint64 received=0;
+    };
+    QMap<QString,Station> m_stations;
+    QHash<ConnId,QString> m_stationConnections;
+    QHash<QString,QString> m_sourceIds;
+    QElapsedTimer m_clock;
+    QByteArray m_certificate;
+    void loadStations();
+    bool saveStations() const;
+    proto::StationDirectory directoryLocked() const;
+    void stationDirectoryChanged();
+    void stationControl(const Channel &channel,proto::StationStatus::Kind kind,const QString &error={});
+    void stopRemote(Channel &channel,const QString &reason={});
+    void sweepStations();
     void onList(const RequestContext &context, const proto::Envelope &envelope);
     void onJoin(const RequestContext &context, const proto::Envelope &envelope);
     void onLeave(const RequestContext &context, const proto::Envelope &envelope);

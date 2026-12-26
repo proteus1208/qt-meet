@@ -5,7 +5,9 @@ import "../theme"
 
 Item {
     id: photo
-    property var mediaChat: Chat
+    required property var mediaChat
+    property url localUrl
+    signal openRequested()
     required property string fileId
     property string fileName
     property bool failed: false
@@ -17,8 +19,9 @@ Item {
         picture.source = ""
         failed = false
         if (fileId && visible && !pooled)
-            picture.source = photo.mediaChat.preview(fileId)
+            picture.source = mediaChat ? mediaChat.preview(fileId) : localUrl
     }
+    onLocalUrlChanged: Qt.callLater(load)
     onFileIdChanged: Qt.callLater(load)
     onVisibleChanged: if (visible) Qt.callLater(load)
     onPooledChanged: load()
@@ -38,6 +41,7 @@ Item {
         clip:true
         asynchronous: true
         sourceSize.width: 640
+        autoTransform:true
         cache: false
     }
     Label {
@@ -48,6 +52,6 @@ Item {
         font.pixelSize: 12
     }
     TapHandler {
-        onTapped: Explorer.viewImage(Chat.attachmentUrl(photo.fileId), photo.fileName)
+        onTapped: photo.openRequested()
     }
 }

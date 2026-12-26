@@ -22,6 +22,7 @@ class MeetingService : public QObject, public IHandler
     Q_OBJECT
 
 public:
+    void speaking(const QString &id,int level);
     static constexpr int kMaxMeetingMembers = 20;
 
     MeetingService(StorageManager *storage, SessionRegistry *sessions, Sfu *sfu, QObject *parent = nullptr);
@@ -46,6 +47,9 @@ private:
         QString                    roomId;
         QString                    code; // empty for 1:1 calls
         QString                    title;
+        ConversationId group=0;
+        quint64 card=0;
+        qint64 lastPulse=0;
         UserId                     host = 0;
         ConversationId             conversationId = 0;
         QSet<UserId>               members;
@@ -63,6 +67,7 @@ private:
     void onMeetingJoin(const RequestContext &context, const proto::Envelope &envelope);
     void onMeetingLeave(const RequestContext &context, const proto::Envelope &envelope);
 
+    void updateHuddle(const Room &room,int level=0,UserId only=0);
     void              leaveRoom(const QString &roomId, UserId user, bool notifyLeft);
     void              notifyParticipants(const Room &room, const proto::ParticipantEvt &event,
                                          UserId except = 0);

@@ -9,11 +9,18 @@ Rectangle {
     readonly property double revision:Number(account.avatars?.[String(userId)] || 0)
     readonly property string portraitKey:visible && revision ? userId+"/"+revision : ""
     property string picture:""
-    onPortraitKeyChanged:picture=portraitKey ? Session.portrait(userId,revision) : ""
+    property var overlay: ({})
+    property var savedFrame: ({})
+    function loadPortrait(data) {
+        picture=data?.picture || ""
+        overlay=data?.overlay || {}
+        savedFrame=overlay.preset===12 ? overlay : (data?.savedFrame || {})
+    }
+    onPortraitKeyChanged:loadPortrait(portraitKey ? Session.portrait(userId,revision) : null)
     Connections {
         target:root.portraitKey ? Session : null
         function onPortraitReady(peer,version,image) {
-            if (peer===root.userId && version===root.revision) root.picture=image
+            if (peer===root.userId && version===root.revision) root.loadPortrait(image)
         }
     }
     property string name
@@ -21,10 +28,11 @@ Rectangle {
     property int presence: -1
     property int size: 42
     property bool allowFrame: true
-    readonly property bool framed: allowFrame && !!account.badges?.[String(userId)]?.frame
+    property bool premiumFrame: !!account.badges?.[String(userId)]?.frame
+    readonly property bool framed: allowFrame && premiumFrame
     // Extra space for layouts that place other controls directly against the avatar.
-    readonly property int frameTop: framed ? Math.ceil(size * 0.19) : 0
-    readonly property int frameBottom: framed ? Math.ceil(size * 0.08) : 0
+    readonly property int frameTop: 0
+    readonly property int frameBottom: framed ? Math.ceil(size * 0.14) : 0
     readonly property Theme theme: Theme {}
     implicitWidth: size
     implicitHeight: size
@@ -35,13 +43,13 @@ Rectangle {
         ["#68dcea","#2099bf"]
     ][Math.abs(seed) % 7]
     gradient: Gradient {
-        GradientStop { position: 0; color: root.shades[0] }
-        GradientStop { position: 1; color: root.shades[1] }
+        GradientStop { position: 0; color: photo.status===Image.Ready ? "transparent" : root.shades[0] }
+        GradientStop { position: 1; color: photo.status===Image.Ready ? "transparent" : root.shades[1] }
     }
     Image {
         id:photo; anchors.fill:parent
         source:root.picture
-        fillMode:Image.PreserveAspectCrop
+        fillMode:Image.PreserveAspectFit
     }
     Text {
         visible:photo.status!==Image.Ready
@@ -59,19 +67,30 @@ Rectangle {
     Loader {
         id: frame
         active: root.visible && root.framed
-        // Center the circular opening, measured in the 1254 px artwork.
-        // The crown and bottom jewel give the canvas asymmetric margins.
+        // The paired laurel branches share the portrait's horizontal center.
         width: Math.round(root.size * 1.28)
         height: width
-        x: root.width / 2 - width * 615 / 1254
-        y: root.height / 2 - height * 675 / 1254
-        sourceComponent: Image {
-            objectName: "premiumFrame"
-            source: "../theme/PremiumFrame.png"
-            sourceSize: Qt.size(frame.width, frame.height)
-            asynchronous: true
-            retainWhileLoading: true
-            smooth: true
+        x: (root.width-width)/2
+        y: (root.height-height)/2
+        clip: root.overlay?.preset===12
+        sourceComponent: Item {
+            readonly property var spec:root.overlay || ({})
+            readonly property bool custom:spec.preset===12
+            Image {
+                objectName: "premiumFrame"
+                source: parent.custom ? (parent.spec.image || "") : parent.spec.preset ?
+                    "../theme/frames/"+parent.spec.preset+".svg" : "../theme/Laurel.png"
+                width: parent.custom ? root.size*(parent.spec.scale || 1.2) : frame.width
+                height: width
+                x:(frame.width-width)/2+(parent.spec.x || 0)*root.size
+                y:(frame.height-height)/2+(parent.spec.y || 0)*root.size
+                sourceSize: Qt.size(256,256)
+                autoTransform:true
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+                smooth: true
+                mipmap:true
+            }
         }
     }
     Rectangle {

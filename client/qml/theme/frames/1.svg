@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Aurora</title>
+<defs>
+<linearGradient id="metal" x1="0%" x2="85%" y1="0%" y2="100%">
+<stop stop-color="#21d9ff"/><stop offset=".4" stop-color="#ff98e2"/><stop offset=".65" stop-color="#7b48ff"/><stop offset="1" stop-color="#21d9ff"/>
+</linearGradient>
+<linearGradient id="gem" x1="0%" x2="70%" y1="0%" y2="100%">
+<stop stop-color="white"/><stop offset=".43" stop-color="#ff98e2"/><stop offset="1" stop-color="#21d9ff"/>
+</linearGradient>
+</defs>
+<circle cx="128" cy="128" r="99" stroke="url(#metal)" stroke-width="8" fill="none" stroke-dasharray="none"/><circle cx="128" cy="128" r="108" stroke="url(#metal)" stroke-width="3" fill="none" stroke-dasharray="71 14"/><g transform="rotate(45 128 128)" fill="url(#gem)"><path d="M128 6 Q130 24 145 26 Q130 28 128 46 Q126 28 111 26 Q126 24 128 6Z" stroke="#fff" stroke-width="1.6"/></g>
+<g transform="rotate(135 128 128)" fill="url(#gem)"><path d="M128 6 Q130 24 145 26 Q130 28 128 46 Q126 28 111 26 Q126 24 128 6Z" stroke="#fff" stroke-width="1.6"/></g>
+<g transform="rotate(225 128 128)" fill="url(#gem)"><path d="M128 6 Q130 24 145 26 Q130 28 128 46 Q126 28 111 26 Q126 24 128 6Z" stroke="#fff" stroke-width="1.6"/></g>
+<g transform="rotate(315 128 128)" fill="url(#gem)"><path d="M128 6 Q130 24 145 26 Q130 28 128 46 Q126 28 111 26 Q126 24 128 6Z" stroke="#fff" stroke-width="1.6"/></g>
+</svg>

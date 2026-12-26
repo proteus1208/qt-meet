@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<title>Signal</title>
+<defs>
+<linearGradient id="metal" x1="0%" x2="85%" y1="0%" y2="100%">
+<stop stop-color="#03f7d5"/><stop offset=".4" stop-color="#88fbf6"/><stop offset=".65" stop-color="#0775b2"/><stop offset="1" stop-color="#03f7d5"/>
+</linearGradient>
+<linearGradient id="gem" x1="0%" x2="70%" y1="0%" y2="100%">
+<stop stop-color="white"/><stop offset=".43" stop-color="#88fbf6"/><stop offset="1" stop-color="#03f7d5"/>
+</linearGradient>
+</defs>
+<circle cx="128" cy="128" r="98" stroke="url(#metal)" stroke-width="3" fill="none" stroke-dasharray="none"/><circle cx="128" cy="128" r="104" stroke="url(#metal)" stroke-width="6" fill="none" stroke-dasharray="74 7.7"/><g transform="rotate(0 128 128)" fill="url(#gem)"><path d="M89 25 L104 14H152L167 25L148 21H108Z"/></g>
+<g transform="rotate(90 128 128)" fill="url(#gem)"><path d="M89 25 L104 14H152L167 25L148 21H108Z"/></g>
+<g transform="rotate(180 128 128)" fill="url(#gem)"><path d="M89 25 L104 14H152L167 25L148 21H108Z"/></g>
+<g transform="rotate(270 128 128)" fill="url(#gem)"><path d="M89 25 L104 14H152L167 25L148 21H108Z"/></g>
+</svg>

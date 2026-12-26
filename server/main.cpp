@@ -227,7 +227,7 @@ int main(int argc, char *argv[])
         shell.attachWindow(engine.rootObjects().constFirst());
         if (recover) {
             qWarning("Recovering the previously running service after an unexpected exit.");
-            server.start();
+            server.startAsync();
         } else qInfo("Admin window ready. Service stopped. Click Start server to accept connections.");
     }
 

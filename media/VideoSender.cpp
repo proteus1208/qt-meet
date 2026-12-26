@@ -1,6 +1,7 @@
 #include "VideoSender.h"
 
 #include "Encoder.h"
+#include "H264Headers.h"
 #include "HwDetector.h"
 #include "Scaler.h"
 #include <utility>
@@ -16,6 +17,7 @@ struct VideoSender::Worker : QObject
 {
     std::unique_ptr<Encoder> encoder;
     Scaler scaler;
+    H264Headers headers;
     qint64 pts = 0;
     FrameRef lastScreen;
     qint64 lastRefresh = 0;
@@ -59,8 +61,11 @@ struct VideoSender::Worker : QObject
 
         QList<QByteArray> output;
         auto packet = makePacket();
-        while (packet && encoder->receive(packet.get()) == MediaResult::Ok)
-            output.append(QByteArray(reinterpret_cast<const char *>(packet->data), packet->size));
+        while (packet && encoder->receive(packet.get()) == MediaResult::Ok) {
+            QByteArray unit(reinterpret_cast<const char *>(packet->data), packet->size);
+            headers.prepare(unit);
+            output.append(std::move(unit));
+        }
         return output;
     }
 };
@@ -98,6 +103,7 @@ bool VideoSender::configure(const BandwidthProfile &profile)
         m_worker->encoder = std::move(next);
         m_worker->scaler.configure(profile.width, profile.height, m_worker->encoder->pixelFormat());
         m_worker->pts = 0;
+        m_worker->headers = {};
         m_worker->lastScreen.reset();
     }, Qt::BlockingQueuedConnection);
     if (selected.isEmpty())

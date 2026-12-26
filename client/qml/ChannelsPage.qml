@@ -7,6 +7,13 @@ import "theme"
 
 Item {
     id: page
+    property string station: "*"
+    readonly property var servers: {
+        const choices=[{id:"*", name:qsTr("All channels")}, {id:"", name:qsTr("Main server")}]
+        for (const server of Call.streamingServers) choices.push(server)
+        return choices
+    }
+    onServersChanged: if (!servers.some(s => s.id===station)) station="*"
     readonly property Theme theme: Theme {}
     ColumnLayout {
         anchors.fill: parent
@@ -17,6 +24,21 @@ Item {
             Label { text: qsTr("Live channels"); font.pixelSize: 24; font.bold: true; Layout.fillWidth: true }
             ActionButton { text: qsTr("Refresh"); glyph: "refresh"; onClicked: Call.refreshChannels() }
         }
+        RowLayout {
+            visible: Call.streamingServers.length>0
+            Layout.fillWidth:true
+            Label { visible:page.width>=475; text:qsTr("Streaming servers"); color:page.theme.textMuted }
+            ChoiceBox {
+                id: filter
+                objectName:"streamingServerFilter"
+                Layout.fillWidth:true; Layout.maximumWidth:350; Layout.minimumWidth:90
+                model:page.servers.map(s => s.name + (s.id && s.id!=="*" ? (s.online ? qsTr("  ·  Online") : qsTr("  ·  Offline")) : ""))
+                currentIndex:Math.max(0,page.servers.findIndex(s => s.id===page.station))
+                onActivated:i => page.station=page.servers[i].id
+            }
+            Item { Layout.fillWidth:true }
+            Label { text:qsTr("%1 live").arg(streams.model.filter(c => c.running).length); color:page.theme.accent }
+        }
         GridView {
             id: streams
             objectName: "channelTiles"
@@ -24,7 +46,7 @@ Item {
             clip: true; cacheBuffer: 0
             cellWidth: Math.floor((width-6)/Math.max(1,Math.floor((width-6)/278)))
             cellHeight: Math.min(220,Math.round((cellWidth-32)*9/16))+108
-            model: Call.channels
+            model: page.station==="*" ? Call.channels : Call.channels.filter(c => c.stationId===page.station)
             ScrollBar.vertical: ChatScrollBar {}
             Label {
                 visible: !streams.count; anchors.centerIn: parent
@@ -68,12 +90,18 @@ Item {
                                 }
                                 Label {
                                     Layout.fillWidth: true; elide: Text.ElideRight
-                                    text: qsTr("%1 viewers").arg(tile.modelData.viewers)+"   ·   "+(tile.modelData.hasVideo ? qsTr("%1 kbps").arg(tile.modelData.bitrateKbps) : qsTr("Audio only"))
+                                    textFormat:Text.PlainText
+                                    text: (tile.modelData.stationName ? tile.modelData.stationName+"  ·  " : "") + qsTr("%1 viewers").arg(tile.modelData.viewers)+"   ·   "+(tile.modelData.hasVideo ? qsTr("%1 kbps").arg(tile.modelData.bitrateKbps) : qsTr("Audio only"))
                                     color: page.theme.textMuted; font.pixelSize: 12
                                 }
                                 Label {
-                                    font.pixelSize: 12; color: page.theme.textMuted
-                                    text: tile.modelData.recordingAllowed ? qsTr("Recording allowed") : qsTr("Viewing only")
+                                    Layout.fillWidth:true; elide:Text.ElideRight
+                                    text:"@"+(tile.modelData.handle || "")
+                                    font.pixelSize:12; color:page.theme.accent
+                                    ToolTip.visible:hotLink.hovered
+                                    ToolTip.text:qsTr("Copy channel link")+"  ·  "+(tile.modelData.recordingAllowed?qsTr("Recording allowed"):qsTr("Viewing only"))
+                                    HoverHandler { id:hotLink; cursorShape:Qt.PointingHandCursor }
+                                    MouseArea { anchors.fill:parent; onClicked:Chat.copyText(parent.text) }
                                 }
                             }
                             ActionButton {

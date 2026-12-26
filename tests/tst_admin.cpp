@@ -1,5 +1,6 @@
 #include "admin/ActivityHistory.h"
 #include <QtTest>
+#include <QBuffer>
 #include "WindowChecks.h"
 #include <algorithm>
 #include <QQmlApplicationEngine>
@@ -37,6 +38,9 @@
 #include <QCryptographicHash>
 #include <QSqlDatabase>
 #include "streaming/Sfu.h"
+#include "streaming/AudioArchive.h"
+#include "rtc/RtpPacketizer.h"
+#include <QtEndian>
 #include "rtc/RtcPeer.h"
 #include "rtc/MulticastVideo.h"
 #include "rtc/RtpUtil.h"
@@ -69,12 +73,49 @@ private Q_SLOTS:
         QVERIFY(!history.available());
     }
 
+    void audioArchive() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        qm::Sfu sfu(qm::RtcConfig{});
+        {
+            qm::AudioArchive archive(temp.path(),&sfu);
+            auto packet=QByteArray::fromHex("806f00010000000000000001f8fffe");
+            packet[1]=char(qm::RtpPacketizer::OpusPayloadType);
+            for(int i=0;i<60;++i) {
+                qToBigEndian<quint16>(i+1,packet.data()+2);
+                qToBigEndian<quint32>(i*960,packet.data()+4);
+                sfu.auditAudio("room",1,"calls",packet);
+                sfu.auditAudio("room2",2,"meetings",packet);
+                sfu.auditAudio("stream",3,"channels",packet);
+            }
+            sfu.auditClosed("room",1);
+        }
+        const auto rows=qm::AudioArchive::recordings(temp.path());
+        QCOMPARE(rows.size(),2);
+        for(const auto &entry:rows) {
+            auto row=entry.toMap();
+            QVERIFY(row["user"]!="3");
+            QFile file(row["url"].toUrl().toLocalFile());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const auto data=file.readAll();
+            QVERIFY(data.startsWith("OggS") && data.contains("OpusHead"));
+        }
+        auto name=rows.first().toMap()["url"].toUrl().toLocalFile();
+        const auto old=temp.filePath("1_"+QFileInfo(name).fileName().section('_',1));
+        QVERIFY(QFile::rename(name,old));
+        { qm::AudioArchive sweep(temp.path(),&sfu); }
+        QVERIFY(!QFile::exists(old));
+        QCOMPARE(qm::AudioArchive::recordings(temp.path()).size(),1);
+    }
+
     void activityHistory() {
         QTemporaryDir dir;
         {
             qm::ActivityHistory counts(dir.path());
+            counts.request("taylor");
             counts.request();
-            counts.request();
+            counts.traffic(302);
+            counts.traffic(101,true);
             counts.observeActive(7);
             counts.observeActive(2);
             counts.unexpectedExit();
@@ -85,6 +126,9 @@ private Q_SLOTS:
             QCOMPARE(report["active"].toInt(),7);
             QCOMPARE(report["requests"].toInt(),2);
             QCOMPARE(report["exits"].toInt(),1);
+            QCOMPARE(report["top"].toString(),QString("taylor"));
+            QCOMPARE(report["bytes"].toInt(),403);
+            QCOMPARE(report["errorPercent"].toDouble(),50.);
             auto rows=report["rows"].toList();
             if (days==30) QVERIFY(rows.size()>=28 && rows.size()<=31);
             else if (days==365) QVERIFY(rows.size()>=12 && rows.size()<=13);
@@ -129,6 +173,10 @@ private Q_SLOTS:
             newsId = first["id"].toString();
             QVERIFY(!first["recordingAllowed"].toBool());
             QVERIFY(admin.allowChannelRecording(newsId,true));
+            for (const auto &invalid:{"@live-World","two words","invalid-id","abc!"})
+                QVERIFY(!admin.setStreamHandle(newsId,invalid).isEmpty());
+            QVERIFY(admin.setStreamHandle(newsId,"World").isEmpty());
+            QVERIFY(!admin.setStreamHandle(second["id"].toString(),"world").isEmpty());
             first["name"] = "World news";
             first["audioTracks"] = QVariantList{fra,eng};
             first["videoTrack"] = 65800;
@@ -147,6 +195,7 @@ private Q_SLOTS:
         QVERIFY(news["recordingAllowed"].toBool());
         QVERIFY(!admin.channels().first().toMap()["recordingAllowed"].toBool());
         QVERIFY(admin.allowChannelRecording(newsId,false));
+        QCOMPARE(news["handle"].toString(),"live-world");
         QCOMPARE(news["name"].toString(),"World news");
         QCOMPARE(news["videoTrack"].toInt(),65800);
         QCOMPARE(news["audioTrack"].toInt(),65794);
@@ -624,6 +673,8 @@ private Q_SLOTS:
             wrong.password="deliberately-wrong";
             invalid.setDatabase(wrong);
             QVERIFY(!invalid.start(false).result());
+            QVERIFY(!invalid.schemaStatus().isEmpty());
+            QVERIFY(!invalid.schemaStatus().contains(wrong.password));
         }
 #endif
         qm::StorageManager db(QString{});
@@ -704,6 +755,22 @@ private Q_SLOTS:
         req.set_action(R::GRANT);
         QVERIFY(db.spaces(first->id,req).result().error().empty());
         QVERIFY(db.isMember(req.id(),second->id,true).result());
+        const QVariantMap multi{{"action","save"},{"title","Postgres workspace"},{"handle","pg_team"},
+                                {"hidden",true},{"invitees",QStringList{second->username}}};
+        const auto made=db.account(first->id,{{"op","COLLECTION"},{"collection",multi}}).result();
+        QVERIFY2(!made.contains("error"),qPrintable(made["error"].toString()));
+        const auto parent=made["collections"].toList().first().toMap()["id"].toLongLong();
+        QVERIFY(parent>0);
+        R child;
+        child.set_parent_group(parent);
+        child.set_action(R::CREATE);
+        child.set_title("Company news");
+        child.set_handle("company_news");
+        child.set_channel(true);
+        const auto newsChannel=db.spaces(first->id,child).result();
+        QVERIFY2(newsChannel.created(),newsChannel.error().c_str());
+        QVERIFY(db.isMember(newsChannel.created(),second->id).result());
+        QVERIFY(!db.isMember(newsChannel.created(),second->id,true).result());
         const auto identity=db.ensureNews().result();
         const auto news=identity.second;
         qm::MessageRecord direct;
@@ -722,7 +789,7 @@ private Q_SLOTS:
         QVERIFY(db.history(news,0,10,second->id).result().isEmpty());
         auto send=db.account(first->id,{{"op","SEND_CREDITS"},{"recipient",qint64(second->id)},{"amount",5},{"key","pg-send"}}).result();
         QCOMPARE(send["credits"].toInt(),395);
-        QCOMPARE(db.account(second->id,{{"op","STATUS"}}).result()["credits"].toInt(),5);
+        QCOMPARE(db.account(second->id,{{"op","STATUS"}}).result()["credits"].toDouble(),4.90);
         const auto newsRows=db.history(news,0,10,first->id).result();
         QCOMPARE(newsRows.size(),3);
         const auto newer=db.history(news,newsRows.first().id,10,first->id,true).result();
@@ -755,11 +822,16 @@ private Q_SLOTS:
         {
             QSqlQuery q(sql);
             QVERIFY(q.exec("SELECT count(*) FROM schema_migrations") && q.next());
-            QCOMPARE(q.value(0).toInt(),20);
+            QCOMPARE(q.value(0).toInt(),24);
+            QVERIFY(q.exec("DROP INDEX idx_space_parent"));
+            QVERIFY(q.exec("ALTER TABLE chat_spaces DROP COLUMN parent_group"));
             QVERIFY(q.exec("DROP TABLE notices"));
             QVERIFY(q.exec("DROP INDEX idx_uploaded_room"));
             QVERIFY(q.exec("ALTER TABLE files DROP COLUMN upload_room"));
             QVERIFY(q.exec("ALTER TABLE meetings DROP COLUMN ephemeral"));
+            for (const auto *sql:{"DROP TABLE collection_members","DROP TABLE collection_chats","DROP TABLE collections","DROP INDEX credit_stats","DROP INDEX thread_replies","ALTER TABLE users DROP COLUMN organization","ALTER TABLE users DROP COLUMN is_admin"})
+                QVERIFY(q.exec(sql));
+            QVERIFY(q.exec("ALTER TABLE plan_price DROP COLUMN credit_fee"));
             QVERIFY(q.exec("ALTER TABLE plan_price DROP COLUMN announcement"));
             QVERIFY(q.exec("DROP INDEX idx_blocked_reverse"));
             QVERIFY(q.exec("ALTER TABLE users DROP COLUMN last_active_ms"));
@@ -772,6 +844,8 @@ private Q_SLOTS:
                 QVERIFY(q.exec("ALTER TABLE plan_price DROP COLUMN "+QString::fromLatin1(field)));
             for (const auto &field:{"handle","hidden"})
                 QVERIFY(q.exec("ALTER TABLE chat_spaces DROP COLUMN "+QString::fromLatin1(field)));
+            QVERIFY(q.exec("ALTER TABLE users DROP COLUMN avatar_frame"));
+            QVERIFY(q.exec("ALTER TABLE users DROP COLUMN avatar_custom"));
             QVERIFY(q.exec("ALTER TABLE users DROP COLUMN avatar_rev"));
             QVERIFY(q.exec("ALTER TABLE users DROP COLUMN avatar"));
             QVERIFY(q.exec("ALTER TABLE messages DROP COLUMN edited"));
@@ -832,7 +906,7 @@ private Q_SLOTS:
         {
             QSqlQuery q(sql);
             QVERIFY(q.exec("SELECT count(*) FROM schema_migrations") && q.next());
-            QCOMPARE(q.value(0).toInt(),8);
+            QCOMPARE(q.value(0).toInt(),12);
             QVERIFY(q.exec("PRAGMA user_version=999"));
             qm::StorageManager newer(path);
             QVERIFY(!newer.start().result());
@@ -1005,7 +1079,21 @@ private Q_SLOTS:
         transfer["amount"]=1;
         QVERIFY(perform(a,transfer).contains("error"));
         QCOMPARE(status(a)["credits"].toInt(),45);
-        QCOMPARE(status(b)["credits"].toInt(),15);
+        QCOMPARE(status(b)["credits"].toDouble(),14.70);
+        QCOMPARE(status(a)["creditFee"].toInt(),2);
+        QVERIFY(perform(a,{{"op","FEE"},{"percent",10}}).contains("error"));
+        QVERIFY(perform(0,{{"op","FEE"},{"percent",100}},true).contains("error"));
+        QCOMPARE(perform(0,{{"op","FEE"},{"percent",10}},true)["creditFee"].toInt(),10);
+        transfer={{"op","SEND_CREDITS"},{"recipient",qint64(b)},{"amount",25},{"expectedFee",2},{"key","new-fee"}};
+        QVERIFY(perform(a,transfer).contains("error"));
+        transfer["expectedFee"]=10;
+        QCOMPARE(perform(a,transfer)["credits"].toInt(),20);
+        QCOMPARE(status(b)["credits"].toDouble(),37.20);
+        const auto coins=db.coinStats(0,1).result();
+        QCOMPARE(coins["fees"].toDouble(),2.8);
+        double feeSum=0;
+        for (const auto &period:coins["periods"].toMap()) feeSum+=period.toMap()["fees"].toDouble();
+        QCOMPARE(feeSum,2.8);
         QVERIFY(!perform(b,{{"op","LIST"},{"price",25},{"quantity",1},{"item",item}}).contains("error"));
         qm::proto::SpaceRequest req;
         req.set_title("Owned team"); req.set_action(qm::proto::SpaceRequest::CREATE);
@@ -1114,10 +1202,35 @@ private Q_SLOTS:
         QVERIFY(db.saveMessage(m).result().id);
         const Map badge{{"op","BADGE"},{"badge",QStringLiteral("🔥")}};
         QVERIFY(perform(a,badge).contains("error"));
+        Map frame{{"op","OVERLAY"},{"preset",4}};
+        QVERIFY(perform(a,frame).contains("error"));
         state=perform(a,{{"op","BUY_PREMIUM"},{"price",120},{"key","p3"}});
         QCOMPARE(state["credits"].toInt(),400);
         QVERIFY(state["premium"].toBool() && !state["renewal"].toInt());
         QVERIFY(!perform(a,badge).contains("error"));
+        QVERIFY(!perform(a,frame).contains("error"));
+        const Map getFace{{"op","STATUS"},{"recipient",a}};
+        QCOMPARE(perform(b,getFace)["overlay"].toMap()["preset"].toInt(),4);
+        QImage tile(160,144,QImage::Format_ARGB32);
+        tile.fill(QColor("#88ff99cc"));
+        QBuffer png;
+        QVERIFY(png.open(QIODevice::WriteOnly));
+        QVERIFY(tile.save(&png,"PNG"));
+        frame={{"op","OVERLAY"},{"preset",12},{"scale",1.4},{"x",0.1},{"y",-0.15},{"photo",png.data()}};
+        QVERIFY(!perform(a,frame).contains("error"));
+        auto delivered=perform(b,getFace)["overlay"].toMap();
+        QCOMPARE(delivered["y"].toDouble(),-0.15);
+        QVERIFY(delivered["image"].toString().startsWith("data:image/png;base64,"));
+        frame["photo"]=QByteArray("invalid");
+        QVERIFY(perform(a,frame).contains("error"));
+        frame.remove("photo");
+        frame["scale"]=9;
+        QVERIFY(perform(a,frame).contains("error"));
+        frame["scale"]=1.2;
+        QVERIFY(!perform(a,frame).contains("error"));
+        QVERIFY(!perform(a,{{"op","OVERLAY"},{"preset",0}}).contains("error"));
+        QVERIFY(!perform(b,getFace).contains("savedFrame"));
+        QCOMPARE(perform(a,getFace)["savedFrame"].toMap()["scale"].toDouble(),1.2);
         m.clientMsgId="premium";
         QVERIFY(db.saveMessage(m).result().id);
         QVERIFY(!perform(a,{{"op","TAG"},{"tag","QA"}},true).contains("error"));
@@ -1200,7 +1313,7 @@ private Q_SLOTS:
         QVERIFY(!db.personal(b,change).result());
         change.set_birthday(QDate::currentDate().toString("MM-dd").toStdString());
         QVERIFY(db.personal(b,change).result());
-        QVERIFY(db.personal(a).result()->birthdays_today().empty());
+        QCOMPARE(db.personal(a).result()->birthdays_today_size(),1);
         auto direct=db.directConversation(a,b).result();
         qm::MessageRecord note;
         note.fromUser=a;
@@ -1230,6 +1343,11 @@ private Q_SLOTS:
         auto trace=db.audit(direct,"OwNeR",true).result();
         QCOMPARE(trace["results"].toList().size(),1);
         QCOMPARE(trace["results"].toList().first().toMap()["cleared"].toInt(),1);
+        const auto when=trace["results"].toList().first().toMap()["sent"].toLongLong();
+        QVERIFY(when>0);
+        QCOMPARE(db.audit(direct,"OwNeR",false,0,0,when,when+1).result()["results"].toList().size(),1);
+        QVERIFY(db.audit(direct,"OwNeR",false,0,0,0,when).result()["results"].toList().isEmpty());
+        QVERIFY(db.audit(direct,"OwNeR",false,0,0,when,when+1,true).result()["results"].toList().isEmpty());
         QCOMPARE(trace["rooms"].toList().first().toMap()["kind"].toString(),"personal");
         change.set_action(P::DELETE_CHAT);
         change.set_both(true);
@@ -1349,6 +1467,46 @@ private Q_SLOTS:
         afterDelete.stop();
     }
 
+    void fractionalAndRoles() {
+        QTemporaryDir dir;
+        qm::StorageManager db(dir.filePath("wallet.sqlite"));
+        QVERIFY(db.start().result());
+        const auto news=db.ensureNews().result();
+        qm::UserRecord u;
+        u.username="editor"; u.displayName="Editor"; u.salt=u.passwordHash="test";
+        const auto editor=db.createUser(u).result()->id;
+        u.username="reader"; u.displayName="Reader";
+        const auto reader=db.createUser(u).result()->id;
+        QVERIFY(db.subscribeNews(editor).result());
+        QVERIFY(db.subscribeNews(reader).result());
+        QVERIFY(db.setCreationRights(editor,"Staff",true,true,true).result());
+        const auto credit=db.account(editor,{{"op","CREDIT"},{"amount","1.98"}},true).result();
+        QCOMPARE(credit["credits"].toDouble(),1.98);
+        const auto badge=credit["badges"].toMap();
+        QCOMPARE(badge[QString::number(editor)].toMap()["authority"].toString(),"Admin");
+        QCOMPARE(badge[QString::number(news.first)].toMap()["authority"].toString(),"Super Admin");
+        auto pay=[&](int units,const QString &key) {
+            return db.account(editor,{{"op","SEND_CREDITS"},{"recipient",qint64(reader)},{"hundredths",units},{"key",key}}).result();
+        };
+        QCOMPARE(pay(100,"one")["credits"].toDouble(),0.98);
+        QCOMPARE(db.account(reader,{{"op","STATUS"}}).result()["credits"].toDouble(),0.98);
+        QCOMPARE(pay(98,"fraction")["credits"].toDouble(),0.);
+        const auto stats=db.coinStats(0).result();
+        QCOMPARE(stats["issued"].toDouble(),1.98);
+        QCOMPARE(stats["spent"].toDouble(),0.04);
+        QCOMPARE(stats["circulation"].toDouble(),1.94);
+        auto writable=[&]() {
+            qm::proto::SpaceRequest request;
+            request.set_action(qm::proto::SpaceRequest::LIST);
+            auto answer=db.spaces(editor,request).result();
+            for (const auto &space:answer.spaces()) if (space.news()) return space.writable();
+            return false;
+        };
+        QVERIFY(writable());
+        QVERIFY(db.setCreationRights(editor,"Staff",true,true,false).result());
+        QVERIFY(!writable());
+    }
+
     void privateSpacesAndEdits() {
         QTemporaryDir dir;
         qm::StorageManager db(dir.filePath("access.sqlite"));
@@ -1368,6 +1526,48 @@ private Q_SLOTS:
         QVERIFY2(created.created(),created.error().c_str());
         const auto id=created.created();
         QCOMPARE(QString::fromStdString(created.spaces(0).handle()),"project_x");
+        for (const auto &reserved:{"Project_X","LIVE-desktop","station-id","GUEST"}) {
+            u.username=reserved;
+            QVERIFY(!db.createUser(u).result());
+        }
+        R probe;
+        probe.set_action(R::CHECK_ID);
+        probe.set_title("Unused");
+        probe.set_handle("Host");
+        QVERIFY(!db.spaces(guest,probe).result().error().empty());
+        probe.set_handle("available");
+        QVERIFY(db.spaces(guest,probe).result().error().empty());
+        probe.set_title("priVATE test");
+        QVERIFY(!db.spaces(guest,probe).result().error().empty());
+        const QVariantMap bundle{{"action","save"},{"title","Projects"},{"hidden",false},{"handle","project_hub"}};
+        auto made=db.account(owner,{{"op","COLLECTION"},{"collection",bundle}}).result();
+        QVERIFY2(!made.contains("error"),qPrintable(made.value("error").toString()));
+        const auto parent=made["collections"].toList().first().toMap()["id"].toLongLong();
+        QVERIFY(parent);
+        auto child=create;
+        child.set_title("Team news");
+        child.set_handle("team_posts");
+        child.set_parent_group(parent);
+        child.set_channel(true);
+        QVERIFY(!db.spaces(guest,child,false).result().error().empty());
+        auto sub=db.spaces(owner,child,false).result();
+        QVERIFY2(sub.created(),sub.error().c_str());
+        QCOMPARE(db.account(owner,{{"op","STATUS"}}).result()["collections"].toList().first().toMap()["chats"].toList().size(),1);
+        child.set_action(R::CHECK_ID);
+        child.set_handle("PROJECT_HUB");
+        child.set_title("Unused title");
+        QVERIFY(!db.spaces(owner,child,false).result().error().empty());
+        QVERIFY(db.account(guest,{{"op","COLLECTION"},{"collection",bundle}}).result().contains("error"));
+        const auto visible=db.account(guest,{{"op","STATUS"}}).result()["collections"].toList();
+        QCOMPARE(visible.size(),1);
+        QVERIFY(visible.first().toMap()["chats"].toList().isEmpty());
+        auto membership=[&](const QString &op) {
+            return db.account(guest,{{"op","COLLECTION"},{"collection",QVariantMap{{"id",parent},{"action",op}}}}).result();
+        };
+        QVERIFY(!membership("follow").contains("error"));
+        QVERIFY(db.members(sub.created()).result().contains(guest));
+        QVERIFY(!membership("leave").contains("error"));
+        QVERIFY(!db.members(sub.created()).result().contains(guest));
         create.set_handle("PROJECT_X");
         QVERIFY(!db.spaces(guest,create,false).result().error().empty());
         R req;
@@ -1415,7 +1615,7 @@ private Q_SLOTS:
         const auto who=db.createUser(u).result()->id;
         const auto room=db.directConversation(who,admin).result();
         const auto badges=db.account(who).result()["badges"].toMap();
-        QCOMPARE(badges[QString::number(admin)].toMap()["role"].toString(),"Admin");
+        QCOMPARE(badges[QString::number(admin)].toMap()["authority"].toString(),"Super Admin");
         qm::proto::PersonalRequest block;
         block.set_peer(admin); block.set_action(qm::proto::PersonalRequest::BLOCK);
         QVERIFY(!db.personal(who,block).result());
@@ -1485,6 +1685,9 @@ private Q_SLOTS:
         QVERIFY(news.first);
         const auto primary=temp.filePath("blobs");
         QVERIFY(QDir().mkpath(primary));
+        const auto disk=db.attachmentVolumes().result().first().toMap();
+        QVERIFY(disk["effective"].toLongLong()<=disk["available"].toLongLong());
+        QCOMPARE(disk["constrained"].toBool(),disk["quota"].toLongLong()>disk["available"].toLongLong());
         QVERIFY(db.setAttachmentFolder(primary,0,false).result().isEmpty());
         QVERIFY(db.attachmentRoot(1).result().isEmpty());
         QVERIFY(db.setAttachmentFolder(temp.path(),6,true).result().isEmpty());
@@ -1729,10 +1932,15 @@ private Q_SLOTS:
             QCOMPARE(warnings.count(),0);
             return;
         }
+        QCOMPARE(window->property("currentPage").toInt(),13);
+        window->setProperty("currentPage",0);
         auto *toggle = window->findChild<QObject *>("toggleService");
         QVERIFY(toggle);
         QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QVERIFY(admin.starting());
+        QVERIFY(!toggle->property("enabled").toBool());
         QTRY_VERIFY(admin.running());
+        QVERIFY(!admin.starting());
         QVERIFY(server.httpMediaListening());
         QVERIFY(admin.autoAccept());
         admin.setAutoAccept(false);
@@ -1827,7 +2035,7 @@ private Q_SLOTS:
         QVERIFY(storage->isMember(created,user->id,true).result());
         auto key=admin.issueBotKey("Build monitor");
         QCOMPARE(key.size(),67);
-        QCOMPARE(admin.bots().size(),1);
+        QTRY_COMPARE(admin.bots().size(),1);
         auto bot=admin.bots().first().toMap()["id"].toULongLong();
         QNetworkAccessManager api;
         auto callApi=[&](const QString &path, const QByteArray &payload=QByteArray{}) {
@@ -1923,6 +2131,26 @@ private Q_SLOTS:
         QTRY_COMPARE(auditEntries->property("count").toInt(),2);
         filter->setProperty("text","sample.bin");
         QTRY_COMPARE(auditEntries->property("count").toInt(),1);
+        auto *audit=window->findChild<QObject *>("auditPage");
+        QVERIFY(audit);
+        audit->setProperty("category",5);
+        QTRY_VERIFY(!audit->property("busy").toBool());
+        QCOMPARE(auditEntries->property("count").toInt(),1);
+        audit->setProperty("category",1);
+        QTRY_VERIFY(!audit->property("busy").toBool());
+        QCOMPARE(auditEntries->property("count").toInt(),0);
+        audit->setProperty("category",3);
+        QTRY_VERIFY(!audit->property("busy").toBool());
+        audit->setProperty("category",0);
+        filter->setProperty("text","");
+        QTRY_COMPARE(auditEntries->property("count").toInt(),3);
+        const auto auditSize = window->size();
+        window->resize(830,620);
+        QTest::qWait(125);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("audit-chat.png");
+        window->resize(auditSize);
+        QTest::qWait(125);
+        QCOMPARE(warnings.count(), 0);
         QVERIFY(!server.sendDirect(server.adminId(),"bad"));
         QVERIFY(!server.sendDirect(bot,"bad"));
         QVERIFY(!server.sendDirect(user->id,"  "));
@@ -2217,8 +2445,18 @@ private Q_SLOTS:
             QTRY_VERIFY(!activity->property("busy").toBool());
         }
         QCOMPARE(activity->property("dataSet").toMap()["calculated"].toDateTime(),generated);
+        QTest::qWait(10);
+        admin.requestActivity(1,true);
+        QTRY_VERIFY(activity->property("dataSet").toMap()["calculated"].toDateTime()>generated);
+        QTest::qWait(150);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("activity.png");
-        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("activityDialog"),"close"));
+        activity->setProperty("creditIndex",1);
+        QTest::qWait(160);
+        const auto report=activity->property("dataSet").toMap();
+        QVERIFY(report["rows"].toList().first().toMap().contains("issued"));
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("credit-chart.png");
+        activity->setProperty("creditIndex",-1);
+        window->setProperty("currentPage",4);
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openDatabase"), "click"));
         auto *databaseDialog = window->findChild<QObject *>("databaseDialog");
         QVERIFY(databaseDialog);
@@ -2263,6 +2501,25 @@ private Q_SLOTS:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!choice->property("down").toBool());
         window->setProperty("currentPage", 2);
+        auto *manager=window->findChild<QObject *>("manageStreamingServers");
+        QVERIFY(manager);
+        QVERIFY(QMetaObject::invokeMethod(manager,"click"));
+        auto *stationName=window->findChild<QObject *>("stationName");
+        QVERIFY(stationName);
+        stationName->setProperty("text","Room A");
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("pairStation"),"click"));
+        const auto code=window->findChild<QObject *>("stationCode")->property("text").toString();
+        QVERIFY(code.startsWith("QMS1.") && code.size()==134);
+        QCOMPARE(admin.streamingServers().size(),1);
+        QFile keys(temp.filePath("streaming-servers.json"));
+        QVERIFY(keys.open(QIODevice::ReadOnly));
+        QVERIFY(!keys.readAll().contains(code.right(64).toLatin1()));
+        keys.close();
+        QTest::qWait(140);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("pair-station.png");
+        QTest::keyClick(window,Qt::Key_Escape);
+        QVERIFY(admin.revokeStreamingServer(admin.streamingServers().first().toMap()["id"].toString()));
+        QVERIFY(admin.streamingServers().isEmpty());
         auto *editor = window->findChild<QObject *>("channelEditor");
         QVERIFY(editor);
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("addChannel"), "click"));

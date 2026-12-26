@@ -9,6 +9,7 @@ Rectangle {
     objectName: "desktopHeader"
     required property var host
     property bool admin: false
+    property string adminTitle: qsTr("Server administration")
     property bool session: false
     property bool multimedia: false
     property var notices: []
@@ -121,7 +122,7 @@ Rectangle {
             }
         }
         Rectangle { visible: bar.admin; width: 1; height: 16; color: bar.theme.border }
-        Label { visible: bar.admin; Layout.fillWidth: true; text: qsTr("Server administration"); color: bar.theme.dark ? "#d2e5ff" : bar.theme.textMuted }
+        Label { visible: bar.admin; Layout.fillWidth: true; text: bar.adminTitle; elide: Text.ElideRight; color: bar.theme.dark ? "#d2e5ff" : bar.theme.textMuted }
     }
     Row {
         id: toolsRow

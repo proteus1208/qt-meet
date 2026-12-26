@@ -1,4 +1,6 @@
 #pragma once
+#include <QMutex>
+#include <QHash>
 
 #include "dispatch/IHandler.h"
 #include "storage/StorageTypes.h"
@@ -20,6 +22,8 @@ public:
     void handle(const RequestContext &context, const proto::Envelope &envelope) override;
 
 private:
+    QMutex m_unlockMutex;
+    QHash<UserId,qint64> m_unlockAfter;
     void onSend(const RequestContext &context, const proto::Envelope &envelope);
     void onHistory(const RequestContext &context, const proto::Envelope &envelope);
 

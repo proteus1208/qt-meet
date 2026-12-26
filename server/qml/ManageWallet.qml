@@ -10,6 +10,22 @@ AppDialog {
     readonly property Theme theme: Theme {}
     property var person: ({})
     property var dataSet: ({})
+    readonly property var usage: {
+        // File volume already includes photo and video uploads.
+        const labels={
+            chat_downloads:[qsTr("Chat attachments received"),"#b497ff"],
+            files:[qsTr("Chat attachments sent"),"#688ffc"],
+            downloads:[qsTr("Shared folders · playback and downloads"),"#23bfcb"],
+            calls:[qsTr("One-to-one calls"),"#f38aaa"],
+            meetings:[qsTr("Meetings"),"#f3aa54"],
+            messages:[qsTr("Text messages sent"),"#92c765"],
+            channels:[qsTr("Live streams and previews"),"#3fca93"]
+        }
+        return (dataSet.limits||[]).filter(v=>labels[v.kind]).map(v=>({
+            caption:labels[v.kind][0],ink:labels[v.kind][1],bytes:Number(v.volume)
+        })).sort((a,b)=>b.bytes-a.bytes || a.caption.localeCompare(b.caption))
+    }
+    readonly property double total:usage.reduce((n,v)=>n+v.bytes,0)
     property bool busy: false
     property var change: ({})
     property string feedback
@@ -17,8 +33,8 @@ AppDialog {
     objectName: "manageWallet"
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(590,parent.width-30)
-    height: Math.min(600,parent.height-30)
+    width: Math.min(624,parent.width-30)
+    height: Math.min(662,parent.height-30)
     modal: true
     onClosed: busy=false
     title: qsTr("Account · @%1").arg(person.username || "")
@@ -91,22 +107,22 @@ AppDialog {
             Layout.fillWidth: true
             spacing: 8
             RowLayout {
-                Field { id: amount; objectName: "creditAmount"; Layout.fillWidth: true; placeholderText: qsTr("Credits to add"); validator: IntValidator { bottom: 1; top: 1000000000 } }
+                Field { id: amount; objectName: "creditAmount"; Layout.fillWidth: true; placeholderText: qsTr("Credits to add"); validator:RegularExpressionValidator { regularExpression:/[0-9]{1,10}([.][0-9]{1,2})?/ } }
                 ActionButton {
-                    objectName: "creditUser"
+                    objectName: "creditUser"; glyph:"coin"; Layout.preferredWidth:176
                     kind: "primary"; text: qsTr("Add credits")
-                    enabled: amount.acceptableInput
-                    onClicked: root.ask({op:"CREDIT",amount:Number(amount.text)},qsTr("Add %1 credits to @%2?").arg(amount.text).arg(root.person.username))
+                    enabled: amount.acceptableInput && Number(amount.text)>0 && Number(amount.text)<=1000000000
+                    onClicked: root.ask({op:"CREDIT",amount:amount.text},qsTr("Add %1 credits to @%2?").arg(amount.text).arg(root.person.username))
                 }
             }
             RowLayout {
                 Field { id: tag; Layout.fillWidth: true; maximumLength: 24; placeholderText: qsTr("Public tag · clear to remove") }
-                ActionButton { text: qsTr("Save tag"); onClicked: root.apply({op:"TAG",tag:tag.text}) }
+                ActionButton { glyph:"tag"; Layout.preferredWidth:176; text: qsTr("Save tag"); onClicked: root.apply({op:"TAG",tag:tag.text}) }
             }
             RowLayout {
                 Field { id: days; Layout.fillWidth: true; placeholderText: qsTr("Days"); validator: IntValidator { bottom: 1; top: 3650 } }
                 ActionButton {
-                    enabled: days.acceptableInput
+                    glyph:"crown"; Layout.preferredWidth:176; enabled: days.acceptableInput
                     text: root.dataSet.premium ? qsTr("Extend Premium") : qsTr("Grant Premium")
                     onClicked: root.ask({op:"GRANT",days:Number(days.text)},qsTr("Add %1 days at no charge and turn off automatic renewal?").arg(days.text))
                 }
@@ -118,21 +134,37 @@ AppDialog {
             RowLayout {
                 Label { Layout.fillWidth: true; text: root.dataSet.refreshAt ? qsTr("%1 used · Refreshes %2").arg(root.theme.formatBytes(root.dataSet.networkUsed||0)).arg(Qt.formatDate(new Date(Number(root.dataSet.refreshAt)),"d MMM yyyy")) : qsTr("Usage"); font.bold: true }
                 ActionButton {
-                    text: qsTr("Reset usage")
+                    glyph:"refresh"; Layout.preferredWidth:176; text: qsTr("Reset usage")
                     onClicked: root.ask({op:"RESET"},qsTr("Restore the allowance for free and start a new 30-day cycle?"))
                 }
             }
         }
+        Rectangle {
+            Layout.fillWidth:true; implicitHeight:11; color:root.theme.surfaceAlt; radius:4
+            Row {
+                anchors.fill:parent
+                Repeater {
+                    model:root.usage
+                    Rectangle {
+                        required property var modelData
+                        width:parent.width*modelData.bytes/Math.max(1,root.total)
+                        height:parent.height; color:modelData.ink
+                    }
+                }
+            }
+        }
         ListView {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            model: (root.dataSet.limits || []).filter(it=>it.kind!=="videos" && it.kind!=="images")
-            clip: true
-            delegate: RowLayout {
+            Layout.fillWidth:true; Layout.fillHeight:true; model:root.usage; clip:true
+            delegate:RowLayout {
                 required property var modelData
-                width: ListView.view.width-8; height: 24
-                Label { text:({chat_downloads:qsTr("Chat downloads"),files:qsTr("File uploads"),downloads:qsTr("Folder downloads"),calls:qsTr("Calls"),meetings:qsTr("Meetings"),messages:qsTr("Messages"),channels:qsTr("Channels")})[parent.modelData.kind] || parent.modelData.kind; Layout.fillWidth: true }
-                Label { text: root.theme.formatBytes(parent.modelData.volume); color: root.theme.textMuted }
+                width:ListView.view.width-14; height:27; spacing:9
+                Rectangle { implicitWidth:9; implicitHeight:9; radius:5; color:parent.modelData.ink }
+                Label { text:parent.modelData.caption; Layout.fillWidth:true; elide:Text.ElideRight }
+                Label { text:root.theme.formatBytes(parent.modelData.bytes); font.weight:Font.DemiBold }
+                Label {
+                    Layout.preferredWidth:55; horizontalAlignment:Text.AlignRight; color:root.theme.textMuted
+                    text:(100*parent.modelData.bytes/Math.max(1,root.total)).toFixed(1)+"%"
+                }
             }
             ScrollBar.vertical: ChatScrollBar {}
         }

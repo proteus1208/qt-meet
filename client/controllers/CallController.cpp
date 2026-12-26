@@ -51,6 +51,7 @@ CallController::CallController(NetworkClient *network, SessionController *sessio
             hangup();
             setJoining(false);
             m_channels.clear();
+            m_stations.clear();
             m_pendingSignals.clear();
             Q_EMIT channelsChanged();
         }
@@ -251,7 +252,14 @@ bool CallController::screenSharing() const
 }
 
 bool CallController::shareAudio() const { return m_engine && m_engine->shareAudio(); }
-bool CallController::excludesCallAudio() const { return CallEngine::excludesCallAudio(); }
+bool CallController::canExcludeCallAudio() const { return CallEngine::canExcludeCallAudio(); }
+bool CallController::excludesCallAudio() const { return m_engine && m_engine->excludesCallAudio(); }
+void CallController::setExcludeCallAudio(bool enabled)
+{
+    if (!m_engine || enabled==excludesCallAudio()) return;
+    m_engine->setExcludeCallAudio(enabled);
+    Q_EMIT shareAudioChanged();
+}
 
 void CallController::setShareAudio(bool enabled)
 {
@@ -623,14 +631,8 @@ void CallController::refreshDevices()
     m_loopbackStart = m_microphones.size();
     m_microphones.append(loopbacks);
 
-    m_speakerIds.clear();
-    m_speakerNames.clear();
-    const auto outputs = QMediaDevices::audioOutputs();
-    for (const QAudioDevice &dev : outputs) {
-        m_speakerIds.append(QString::fromUtf8(dev.id()));
-        m_speakerNames.append(dev.description().isEmpty() ? QStringLiteral("System output")
-                                                          : dev.description());
-    }
+    m_speakerIds={QString()};
+    m_speakerNames={tr("System default output")};
 
     if (m_videoIndex < 0 || m_videoIndex >= m_videoSources.size())
         m_videoIndex = 0;
@@ -643,8 +645,7 @@ void CallController::refreshDevices()
             break;
         }
     }
-    if (m_speakerIndex < 0 || m_speakerIndex >= m_speakerIds.size())
-        m_speakerIndex = 0;
+    m_speakerIndex=0;
 
     applySelectedDevices();
     Q_EMIT devicesChanged();
@@ -832,10 +833,10 @@ void CallController::setJoining(bool joining)
     Q_EMIT joiningChanged();
 }
 
-void CallController::createMeeting(const QString &title, bool video, bool audio)
+void CallController::createMeeting(const QString &title, bool video, bool audio, qint64 group)
 {
     if (!m_session->loggedIn() || joining()) return;
-    if (!m_owner && m_state != State::Idle) return createSession()->createMeeting(title,video,audio);
+    if (!m_owner && m_state != State::Idle) return createSession()->createMeeting(title,video,audio,group);
 
     setBandwidthKbps(m_session->defaultMeetingBitrateKbps());
     m_video = video;
@@ -843,6 +844,7 @@ void CallController::createMeeting(const QString &title, bool video, bool audio)
 
     proto::Envelope env = EnvelopeFactory::request();
     auto *req = env.mutable_meeting_create();
+    req->set_group_id(group);
     req->set_title(title.trimmed().toStdString());
     req->set_video(video);
 
@@ -985,7 +987,7 @@ void CallController::requestChannelPreview(const QString &id)
     job->setFuture(m_network->request(request,5000));
 }
 
-void CallController::refreshChannels()
+void CallController::refreshChannels(const QString &openHandle)
 {
     if (!m_session->loggedIn())
         return;
@@ -994,7 +996,7 @@ void CallController::refreshChannels()
     env.mutable_channel_list_req();
 
     auto *watcher = new QFutureWatcher<proto::Envelope>(this);
-    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher] {
+    connect(watcher, &QFutureWatcher<proto::Envelope>::finished, this, [this, watcher, openHandle, user=m_session->userId()] {
         watcher->deleteLater();
         try {
             const proto::Envelope reply = watcher->result();
@@ -1002,12 +1004,23 @@ void CallController::refreshChannels()
                 Q_EMIT errorOccurred(QString::fromStdString(reply.error().message()));
                 return;
             }
-            if (!reply.has_channel_list_res())
+            if (!reply.has_channel_list_res() || user!=m_session->userId())
                 return;
             m_channels.clear();
+            readStations(reply.channel_list_res().directory());
             for (const auto &ch : reply.channel_list_res().channels())
                 upsertChannelInfo(ch);
             Q_EMIT channelsChanged();
+            if (!openHandle.isEmpty()) {
+                for (const auto &entry:std::as_const(m_channels)) {
+                    const auto channel=entry.toMap();
+                    if (channel.value("handle").toString().compare(openHandle,Qt::CaseInsensitive)==0) {
+                        joinChannel(channel.value("id").toString());
+                        return;
+                    }
+                }
+                Q_EMIT errorOccurred(tr("This live channel no longer exists."));
+            }
         } catch (const std::exception &ex) {
             Q_EMIT errorOccurred(QString::fromUtf8(ex.what()));
         }
@@ -1209,6 +1222,12 @@ void CallController::onEvent(const proto::Envelope &envelope)
     case proto::Envelope::kChannelJoined:
         if (m_joining) onChannelJoined(envelope.channel_joined());
         break;
+    case proto::Envelope::kStationDirectory:
+        if (m_session->loggedIn()) {
+            readStations(envelope.station_directory());
+            Q_EMIT channelsChanged();
+        }
+        break;
     case proto::Envelope::kChannelEvt:
         onChannelEvent(envelope.channel_evt());
         break;
@@ -1379,6 +1398,14 @@ void CallController::onChannelEvent(const proto::ChannelEvt &event)
     Q_EMIT channelsChanged();
 }
 
+void CallController::readStations(const proto::StationDirectory &directory)
+{
+    m_stations.clear();
+    for (const auto &s:directory.stations())
+        m_stations.append(QVariantMap{{"id",QString::fromStdString(s.id())},
+                                      {"name",QString::fromStdString(s.name())},{"online",s.online()}});
+}
+
 void CallController::upsertChannelInfo(const proto::ChannelInfo &info)
 {
     const QString id = QString::fromStdString(info.id());
@@ -1391,6 +1418,9 @@ void CallController::upsertChannelInfo(const proto::ChannelInfo &info)
     row.insert(QStringLiteral("videoLabel"), QString::fromStdString(info.video_label()));
     row.insert(QStringLiteral("audioLabel"), QString::fromStdString(info.audio_label()));
     row.insert(QStringLiteral("viewers"), int(info.viewer_count()));
+    row["stationId"]=QString::fromStdString(info.station_id());
+    row["stationName"]=QString::fromStdString(info.station_name());
+    row["handle"]=QString::fromStdString(info.handle());
     row.insert(QStringLiteral("bitrateKbps"), int(info.bitrate_kbps()));
     row["position"] = int(info.position());
     row["recordingAllowed"] = info.recording_allowed();

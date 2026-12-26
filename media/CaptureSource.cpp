@@ -64,7 +64,8 @@ public Q_SLOTS:
         if (!m_isVideo && m_spec.format == "wasapi") {
             const auto error = captureEndpoint(m_spec.location,
                 [this] { QMutexLocker lock(&m_mutex); return m_stop; },
-                [this](const FrameRef &frame) { Q_EMIT frameReady(frame); });
+                [this](const FrameRef &frame) { Q_EMIT frameReady(frame); },
+                m_spec.options.value("continuous_audio")=="1");
             if (!error.isEmpty()) Q_EMIT failed(error);
             return;
         }
@@ -422,10 +423,10 @@ void CaptureSource::stopAudio()
 
 void CaptureSource::startVideo()
 {
-    if (m_videoThread || m_videoSpec.location.isEmpty() || !m_videoEnabled) {
-        qCInfo(lcMedia) << "startVideo skipped thread" << (m_videoThread != nullptr)
-                        << "locEmpty" << m_videoSpec.location.isEmpty()
-                        << "enabled" << m_videoEnabled;
+    if (m_videoThread || !m_videoEnabled)
+        return;
+    if (m_videoSpec.location.isEmpty()) {
+        qCDebug(lcMedia) << "No capture device selected";
         return;
     }
 

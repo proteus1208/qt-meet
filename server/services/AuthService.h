@@ -31,6 +31,7 @@ public:
 
     static QByteArray hashPassword(const QString &password, const QByteArray &salt);
     static QByteArray newSalt();
+    static bool verify(const QString &password,const QByteArray &salt,const QByteArray &hash);
 
 private:
     void onLogin(const RequestContext &context, const proto::Envelope &envelope);

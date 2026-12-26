@@ -205,6 +205,9 @@ void SessionRegistry::sendToConn(ConnId conn, const proto::Envelope &envelope)
     if (!worker)
         return;
 
+    Q_EMIT responseBytes(envelope.ByteSizeLong(),envelope.has_error() ||
+        (envelope.has_login_res() && !envelope.login_res().ok()) ||
+        (envelope.has_account_result() && !envelope.account_result().error().empty()));
     QMetaObject::invokeMethod(worker, "send", Qt::QueuedConnection,
                               Q_ARG(qm::ConnId, conn),
                               Q_ARG(qm::proto::Envelope, envelope));

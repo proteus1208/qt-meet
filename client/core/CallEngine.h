@@ -104,7 +104,9 @@ public:
     void setScreenSharing(bool enabled);
     void setShareAudio(bool enabled);
     bool shareAudio() const { return bool(m_shareCapture); }
-    static bool excludesCallAudio();
+    static bool canExcludeCallAudio();
+    void setExcludeCallAudio(bool enabled);
+    bool excludesCallAudio() const { return m_excludeCallAudio; }
     void shareWindow(const QCapturableWindow &window);
     void setScreenMode(BandwidthProfile::ScreenMode mode);
     bool isScreenSharing() const;
@@ -149,6 +151,7 @@ private:
     void onCapturedVideo(const qm::FrameRef &frame);
     void onCapturedAudio(const qm::FrameRef &frame);
     void sendAudio(const FrameRef &frame);
+    bool m_excludeCallAudio=canExcludeCallAudio();
     QTimer m_shareTick;
     std::unique_ptr<CaptureSource> m_shareCapture;
     std::unique_ptr<ShareAudioMixer> m_shareMixer;
@@ -156,6 +159,7 @@ private:
     void onLocalSignal(const proto::RtcSignal &signal);
     void updateQuality();
     void mixAndPlayAudio();
+    void reopenOutput();
     void applySpeakerMute();
     bool ensureVideoPipeline();
     bool applyBandwidthProfile(const BandwidthProfile &profile, bool force=false);

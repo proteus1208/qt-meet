@@ -13,6 +13,19 @@ ApplicationWindow {
     property string kind
     property url sourceUrl
     property string mediaName
+    property var playlist: []
+    readonly property int playlistIndex: playlist.findIndex(e=>String(e.url)===String(sourceUrl))
+    function playAt(index) {
+        if (!multimedia || !playlist.length) return
+        const entry=playlist[(index+playlist.length)%playlist.length]
+        if (!entry || String(entry.url)===String(sourceUrl)) return
+        const previous=view.item?.previousMode
+        view.source=""
+        mediaName=entry.name
+        sourceUrl=entry.url
+        view.setSource(Qt.resolvedUrl(kind+".qml"),{mediaName:mediaName,sourceUrl:sourceUrl})
+        if (kind==="PlayerPage" && full && view.item) view.item.previousMode=previous
+    }
     property bool pinned: false
     property bool mini: false
     property rect regularBounds
@@ -72,7 +85,17 @@ ApplicationWindow {
         bringForward()
         if (kind==="MeetingView" && view.item) view.item.openChat()
     }
+    property int beforeLock: Window.Hidden
+    Connections {
+        target:Session
+        function onLockChanged() {
+            if (Session.locked) { win.beforeLock=win.visibility; win.hide() }
+            else if (Session.loggedIn && !win.closingNow && win.beforeLock!==Window.Hidden)
+                win.visibility=win.beforeLock
+        }
+    }
     function bringForward() {
+        if (Session.locked) { beforeLock=Window.Windowed; return }
         if (visibility === Window.Minimized) Shell.setMaximized(win,false)
         show()
         if (Qt.platform.pluginName !== "offscreen") raise()

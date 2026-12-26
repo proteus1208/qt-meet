@@ -139,7 +139,7 @@ std::optional<proto::ChatSearchRes> searchVisible(QSqlDatabase db,UserId viewer,
     return out;
 }
 
-QVariantMap auditMessages(QSqlDatabase db,ConversationId room,const QString &query,bool removedOnly,MessageId after)
+QVariantMap auditMessages(QSqlDatabase db,ConversationId room,const QString &query,bool removedOnly,MessageId after,int category,qint64 fromMs,qint64 untilMs,bool hideDeleted)
 {
     const QVariantMap failed{{"error",QObject::tr("Could not read the audit history.")}};
     QVariantMap page;
@@ -178,6 +178,19 @@ QVariantMap auditMessages(QSqlDatabase db,ConversationId room,const QString &que
         ) a JOIN users u ON u.id=a.author WHERE a.mid>?)";
     QVariantList args{qint64(after)};
     if (room) { sql+=" AND a.cid=?"; args << qint64(room); }
+    if (fromMs>0) { sql+=" AND a.sent>=?"; args<<fromMs; }
+    if (untilMs>0) { sql+=" AND a.sent<?"; args<<untilMs; }
+    if (hideDeleted)
+        sql+=" AND a.removed=0 AND NOT EXISTS (SELECT 1 FROM cleared_chats h WHERE h.conversation_id=a.cid AND h.through_id>=a.mid)";
+    if (category==5) sql+=" AND coalesce(a.attachment,'')<>''";
+    if (category==1 || category==2) {
+        sql+=" AND coalesce(a.attachment,'')<>'' AND ";
+        if (category==2) sql+="NOT ";
+        QStringList formats;
+        for (auto ext:{"jpg","jpeg","png","webp","bmp","gif","mp4","m4v","mov","avi","mkv","webm","mp3","ogg","wav","aac","flac","opus","m4a"})
+            formats.append("lower(a.attachment) LIKE '%."+QString(ext)+"'");
+        sql+="("+formats.join(" OR ")+")";
+    }
     if (removedOnly)
         sql+=" AND (a.removed=1 OR EXISTS (SELECT 1 FROM cleared_chats h WHERE h.conversation_id=a.cid AND h.through_id>=a.mid))";
     const auto term=query.trimmed().left(128);

@@ -12,5 +12,6 @@ SOURCES =
 HEADERS =
 for(src, client_sources): SOURCES += ../client/$$src
 for(hdr, client_headers): HEADERS += ../client/$$hdr
-SOURCES += tst_client.cpp
+SOURCES += tst_client.cpp ../streamer/StationController.cpp ../streamer/DeviceFeed.cpp
+HEADERS += ../streamer/StationController.h ../streamer/DeviceFeed.h
 RESOURCES = ../client/qml.qrc

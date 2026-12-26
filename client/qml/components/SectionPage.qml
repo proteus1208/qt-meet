@@ -14,6 +14,7 @@ Item {
     property var model
     property Component delegate
     property alias actions: tools.data
+    property alias emptyActions: shortcuts.data
     property alias count: list.count
     ColumnLayout {
         anchors.fill: parent
@@ -69,6 +70,7 @@ Item {
                     text: page.emptyBody
                     color: page.theme.textMuted
                 }
+                Row { id:shortcuts; visible:children.length>0; anchors.horizontalCenter:parent.horizontalCenter; spacing:10 }
             }
         }
     }

@@ -14,22 +14,45 @@ RowLayout {
     readonly property bool listOnly: narrow && (showDirectory || !Chat.canRead)
     function showThread() { showDirectory = false; showShared = false; thread.focusInput() }
     property bool people: false
+    property var folderId:0
+    readonly property var folders:bundles.groups.filter(g=>g.mine || g.following)
+    readonly property var folder:folders.find(g=>g.id===folderId) || null
     property real contactsWidth: 0
     property real sharedWidth: 0
     readonly property bool overlayShared: width < 960
     readonly property real paneSize: Math.max(242,Math.min(contactsWidth || Math.min(320,Math.max(280,width*0.28)),width-(showShared && !overlayShared ? 660 : 410)))
     readonly property real sideSize: Math.max(235,Math.min(sharedWidth || 288,width-(overlayShared ? 375 : paneSize+400)))
-    PersonCard { id: profile; onCreditRequested: credits.openForPeer(); onEditRequested: root.editContact(Chat.activePeerId,Chat.activePeerName); onGiftRequested: gifts.openFor(Chat.activePeerId, Chat.activePeerName) }
+    PersonCard { id: profile; onMessageRequested:root.messagePeer(peer,displayName); onCreditRequested: credits.openForPeer(); onEditRequested: root.editContact(Chat.activePeerId,Chat.activePeerName); onGiftRequested: gifts.openFor(Chat.activePeerId, Chat.activePeerName) }
+    PersonCard {
+        id: mentionCard
+        objectName:"mentionProfile"
+        onMessageRequested:root.messagePeer(peer,displayName)
+        onCreditRequested:credits.openForPeer(peer,displayName)
+        onEditRequested:root.editContact(peer,displayName)
+        onGiftRequested:gifts.openFor(peer,displayName)
+    }
+    Connections {
+        target:Chat
+        function onMentionFound(uid,name,presence) {
+            mentionCard.peer=uid
+            mentionCard.displayName=name
+            mentionCard.status=presence
+            mentionCard.open()
+        }
+    }
     GiftPicker { id: gifts }
     Popup {
         id: credits
         property var recipient: 0
         property string person
         property bool sending: false
+        readonly property int percent: Session.account.creditFee ?? 2
+        readonly property double units: Math.round(Number(amount.text)*100)
+        readonly property double fee: Math.floor((units*percent+50)/100)
         property string error
-        function openForPeer() {
-            recipient=Chat.activePeerId
-            person=Chat.activePeerName
+        function openForPeer(id,name) {
+            recipient=id || Chat.activePeerId
+            person=name || Chat.activePeerName
             amount.clear()
             error=""
             open()
@@ -68,8 +91,8 @@ RowLayout {
                 objectName: "creditAmount"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Amount in credits")
-                maximumLength: 10
-                validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]{0,9}/ }
+                maximumLength: 13
+                validator: RegularExpressionValidator { regularExpression: /[0-9]{1,10}([.][0-9]{1,2})?/ }
                 onTextChanged: credits.error=""
                 enabled: !credits.sending
             }
@@ -81,7 +104,7 @@ RowLayout {
                 }
             }
             Label {
-                text: credits.error || qsTr("Credits move immediately. You can’t undo this transfer.")
+                text: credits.error || qsTr("Fee %1% · %2 credits\n%3 receives %4 credits").arg(credits.percent).arg((credits.fee/100).toFixed(2)).arg(credits.person).arg((Math.max(0,credits.units-credits.fee)/100).toFixed(2))
                 color: credits.error ? root.theme.danger : root.theme.textMuted
                 font.pixelSize:13; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
             }
@@ -94,10 +117,10 @@ RowLayout {
                     kind: "primary"
                     glyph:"coin"
                     text: credits.sending ? qsTr("Sending…") : amount.acceptableInput ? qsTr("Send %1").arg(amount.text) : qsTr("Send")
-                    enabled: !credits.sending && !Session.accountBusy && amount.acceptableInput && Number(amount.text)<=Math.min(1000000000,Session.account.credits || 0)
+                    enabled: !credits.sending && !Session.accountBusy && amount.acceptableInput && credits.units>credits.fee && Number(amount.text)<=Math.min(1000000000,Session.account.credits || 0)
                     onClicked: {
                         credits.sending=true
-                        Session.accountAction({op:"SEND_CREDITS",recipient:credits.recipient,amount:Number(amount.text)})
+                        Session.accountAction({op:"SEND_CREDITS",price:credits.percent+1,recipient:credits.recipient,hundredths:credits.units})
                     }
                 }
             }
@@ -114,6 +137,15 @@ RowLayout {
     property var searchRoom: 0
     property string searchTitle: ""
     readonly property bool searching: !people && (searchRoom !== 0 || search.text.trim().length > 0)
+    function messagePeer(peer,name) {
+        if(!peer) return
+        folderId=0
+        if (people) chatsRequested()
+        closeSearch()
+        Chat.openConversationWith(peer,name)
+        showThread()
+        Qt.callLater(thread.focusInput)
+    }
     function closeSearch() {
         searchRoom = 0
         search.clear()
@@ -123,7 +155,7 @@ RowLayout {
         showDirectory = true
         if (people) chatsRequested()
         searchRoom = Chat.activeConversationId
-        searchTitle = Chat.activePeerName
+        searchTitle = Chat.activePeerName || ""
         search.forceActiveFocus()
         search.selectAll()
     }
@@ -156,6 +188,12 @@ RowLayout {
                 else Chat.openConversation(root.target.chat,root.target.title)
                 root.showThread()
             }
+        }
+        AppMenuItem {
+            property string key:root.target.peer ? "p"+root.target.peer : "c"+root.target.chat
+            glyph:"announce"
+            text:Chat.important.includes(key) ? qsTr("Remove important") : qsTr("Mark important")
+            onTriggered:Chat.toggleImportant(key)
         }
         AppMenuItem { glyph: "pin";
             visible: !!root.target.chat
@@ -315,6 +353,11 @@ RowLayout {
     signal peopleRequested()
     signal meetingRequested()
     spacing: 0
+    MultiGroups {
+        id:bundles
+        onNewChild:(id,channel)=>directory.createChild(channel,id)
+        onChoose:space=>{ if(space.member) directory.enterChat(space); else directory.showDirectory(space.id) }
+    }
     SpaceDirectory {
         id: directory
         controller: Chat
@@ -377,9 +420,10 @@ RowLayout {
                     onClicked: creation.popup(this,0,height+4)
                     AppMenu {
                         id: creation
-                        AppMenuItem { glyph: "chat"; text: qsTr("Direct message"); onTriggered: { root.peopleRequested(); search.forceActiveFocus() } }
                         AppMenuItem { glyph: "people"; text: qsTr("New group"); visible: !!Session.account.permissions?.can_group; onTriggered: directory.createNew(false) }
                         AppMenuItem { glyph: "announce"; text: qsTr("New channel"); visible: !!Session.account.permissions?.can_channel; onTriggered: directory.createNew(true) }
+                        AppMenuItem { glyph:"folder"; text:qsTr("New multi-group"); onTriggered:bundles.createNew() }
+                        AppMenuItem { glyph:"search"; text:qsTr("Find multi-groups"); onTriggered:bundles.browse(0) }
                         AppMenuItem { glyph: "search"; text: qsTr("Find groups & channels"); onTriggered: directory.showDirectory(0) }
                     }
                 }
@@ -428,9 +472,35 @@ RowLayout {
                     onClicked: root.peopleRequested()
                 }
             }
+            ListView {
+                id:tabs
+                visible:!root.people && !root.searching && root.folders.length>0
+                Layout.fillWidth:true; Layout.preferredHeight:36
+                orientation:ListView.Horizontal; boundsBehavior:Flickable.StopAtBounds
+                clip:true; spacing:4
+                model:[{id:0,title:qsTr("All")}].concat(root.folders)
+                WheelHandler {
+                    onWheel:event=>tabs.contentX=Math.max(0,Math.min(tabs.contentWidth-tabs.width,tabs.contentX-event.angleDelta.y/2))
+                }
+                delegate:ActionButton {
+                    required property var modelData
+                    required property int index
+                    text:modelData.title || ""
+                    width:Math.min(implicitWidth,tabs.width*0.72); height:34
+                    kind:(root.folder?.id||0)===modelData.id?"selected":"quiet"
+                    onClicked:{
+                        if (modelData.id && root.folderId===modelData.id) {
+                            bundles.browse(modelData.id)
+                        }
+                        root.folderId=modelData.id
+                        tabs.positionViewAtIndex(index,ListView.Contain)
+                    }
+                }
+            }
             ChatSearchPane {
                 id: results
                 visible: root.searching
+                Layout.rightMargin:-12
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 term: search.text.trim()
@@ -466,10 +536,10 @@ RowLayout {
                 objectName: directory ? "person-" + peer : "recent-" + model.conversationId
                 readonly property string typing: directory ? "" : Chat.typingByRoom[String(model.conversationId)] || ""
                 readonly property var queued: Chat.outbox[peer ? "p"+peer : "c"+model.conversationId]
-                readonly property string spaceKind: directory ? "" : model.spaceKind
-                readonly property string picture: directory ? "" : model.picture
+                readonly property string spaceKind: directory ? "" : (model.spaceKind || "")
+                readonly property string picture: directory ? "" : (model.picture || "")
                 readonly property var peer: directory ? model.userId : model.peerUserId
-                readonly property string title: Chat.contacts[String(peer)]?.name || (directory ? model.displayName : model.title)
+                readonly property string title: Chat.contacts[String(peer)]?.name || (directory ? model.displayName : model.title) || ""
                 TapHandler {
                     acceptedButtons: Qt.RightButton
                     onTapped: point => {
@@ -480,7 +550,7 @@ RowLayout {
                 }
                 readonly property bool selected: peer ? Chat.activePeerId === peer
                                                        : Chat.activeConversationId === model.conversationId
-                width: ListView.view.width
+                width: ListView.view.width-12
                 height: 70
                 padding: 10
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -527,6 +597,7 @@ RowLayout {
                                 }
                                 AccountBadge {
                                     id:contactBadge; userId:contact.peer
+                                    news:!contact.directory && !contact.peer && contact.model.conversationId===Session.account.newsId
                                     anchors.left:contactName.right; anchors.leftMargin:5
                                     anchors.verticalCenter:parent.verticalCenter
                                     width:Math.min(implicitWidth,parent.width*0.6); clip:true
@@ -566,9 +637,9 @@ RowLayout {
                                 Layout.fillWidth: true
                                 visible: !contact.typing
                                 catalog: Session.account.emoji || []
-                                body: contact.queued ? (contact.queued.failed ? qsTr("Not sent · ") : "")+contact.queued.body
-                                    : contact.directory ? root.theme.presenceText(contact.model.presence,Chat.presenceTimes[String(contact.peer)])
-                                    : contact.model.lastText
+                                body: contact.queued ? (contact.queued.failed ? qsTr("Not sent · ") : "")+(contact.queued.body || "")
+                                    : contact.directory ? (root.theme.presenceText(contact.model.presence,Chat.presenceTimes[String(contact.peer)]) || "")
+                                    : (contact.model.lastText || "")
                                 font.pixelSize: 13
                                 color: root.theme.textMuted
                             }
@@ -577,13 +648,13 @@ RowLayout {
                                 implicitWidth: Math.max(20, badge.implicitWidth + 10)
                                 implicitHeight: 20
                                 radius: root.theme.radiusSm
-                                color: root.theme.primary
+                                color: !contact.directory && Chat.important.includes(contact.peer ? "p"+contact.peer : "c"+contact.model.conversationId) ? "#e43852" : root.theme.primary
                                 Label {
                                     id: badge
                                     color: "white"
                                     anchors.centerIn: parent
                                     font.pixelSize: 11
-                                    text: contact.directory ? "" : contact.model.unread > 99 ? "99+" : contact.model.unread
+                                    text: contact.directory ? "" : Chat.mentioned.includes(String(contact.model.conversationId)) ? "@" : contact.model.unread > 99 ? "99+" : String(contact.model.unread || 0)
                                 }
                             }
                         }
@@ -600,19 +671,29 @@ RowLayout {
             ListView {
                 MiddleScroll { view:recents }
                 id:recents
+                Layout.rightMargin:-12
                 visible: !root.searching && !root.people && count > 0
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                model: Chat.conversations
+                model: root.folder ? Chat.folderChats(root.folder.chats) : Chat.conversations
                 clip: true
                 spacing: root.theme.gapXs
                 delegate: Contact {}
                 ScrollBar.vertical: ChatScrollBar {}
             }
+            ActionButton {
+                Layout.fillWidth:true
+                visible:!!root.folder && !root.people && !root.searching
+                text:qsTr("View all chats in folder")
+                kind:"quiet"; glyph:"folder"
+                onClicked:{ bundles.browse(root.folderId) }
+            }
+            Item { visible:!!root.folder && !root.people && !root.searching && !recents.count; Layout.fillHeight:true }
             ListView {
                 MiddleScroll { view:directoryList }
                 id:directoryList
-                visible: root.people || (!root.searching && !root.people && recents.count === 0)
+                Layout.rightMargin:-12
+                visible: root.people || (!root.folder && !root.searching && !root.people && recents.count === 0)
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 model: Chat.searchResults
@@ -722,7 +803,7 @@ RowLayout {
                             font.pixelSize: 18
                             font.weight: Font.DemiBold
                         }
-                        AccountBadge { id: activeBadge; userId: Chat.activePeerId }
+                        AccountBadge { id: activeBadge; userId: Chat.activePeerId; news:!!Chat.activeSpace.news }
                         Item { Layout.fillWidth: true }
                     }
                     Label {
@@ -732,7 +813,7 @@ RowLayout {
                         text: (Chat.activePeerId ? root.theme.presenceText(Chat.activePeerPresence,Chat.presenceTimes[String(Chat.activePeerId)])
                             : Chat.activeSpace.count === 1 ? (Chat.activeSpace.channel ? qsTr("Channel  ·  1 subscriber") : qsTr("Group  ·  1 member"))
                             : Chat.activeSpace.id ? (Chat.activeSpace.channel ? qsTr("Channel  ·  %1 subscribers") : qsTr("Group  ·  %1 members")).arg(Chat.activeSpace.count)
-                            : qsTr("Meeting chat")) + (Chat.activeSpace.id ? "  ·  #" + Chat.activeSpace.id : "")
+                            : qsTr("Meeting chat")) + (Chat.activeSpace.handle ? "  ·  @" + Chat.activeSpace.handle : "")
                         color: Chat.activePeerId && Chat.activePeerPresence === 1 ? root.theme.success : root.theme.textMuted
                         font.pixelSize: 13
                     }
@@ -752,6 +833,13 @@ RowLayout {
                     hint: qsTr("Send credits")
                     enabled: !Session.accountBusy && !credits.sending
                     onClicked: credits.openForPeer()
+                }
+                ActionButton {
+                    objectName:"startHuddle"
+                    visible:!!Chat.activeSpace.id && !Chat.activeSpace.channel && Chat.canSend
+                    glyph:"mic"; kind:"selected"; text:root.narrow ? "" : qsTr("Huddle")
+                    hint:qsTr("Start a group audio meeting"); enabled:!Call.joining
+                    onClicked:Call.createMeeting(Chat.activePeerName,false,true,Chat.activeConversationId)
                 }
                 ActionButton {
                     objectName: "searchInChat"

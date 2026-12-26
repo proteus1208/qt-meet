@@ -42,7 +42,9 @@ class CallController : public QObject
     Q_PROPERTY(qint64 meetingConversationId READ meetingConversationId NOTIFY meetingChanged)
     Q_PROPERTY(QStringList channelAudioChoices MEMBER m_channelAudioChoices NOTIFY channelChanged)
     Q_PROPERTY(int channelAudioIndex MEMBER m_channelAudioIndex NOTIFY channelChanged)
+    Q_PROPERTY(QString channelId READ channelId NOTIFY channelChanged)
     Q_PROPERTY(QString channelName READ channelName NOTIFY channelChanged)
+    Q_PROPERTY(QVariantList streamingServers READ streamingServers NOTIFY channelsChanged)
     Q_PROPERTY(QVariantList channels READ channels NOTIFY channelsChanged)
     Q_PROPERTY(QString peerName READ peerName NOTIFY stateChanged)
     Q_PROPERTY(qint64 peerId READ peerId NOTIFY stateChanged)
@@ -57,7 +59,8 @@ class CallController : public QObject
     Q_PROPERTY(bool shareAudio READ shareAudio WRITE setShareAudio NOTIFY shareAudioChanged)
     Q_PROPERTY(int firstComputerInput MEMBER m_loopbackStart NOTIFY devicesChanged)
     Q_PROPERTY(bool outputAsInput READ outputAsInput NOTIFY deviceSelectionChanged)
-    Q_PROPERTY(bool excludesCallAudio READ excludesCallAudio CONSTANT)
+    Q_PROPERTY(bool canExcludeCallAudio READ canExcludeCallAudio CONSTANT)
+    Q_PROPERTY(bool excludesCallAudio READ excludesCallAudio WRITE setExcludeCallAudio NOTIFY shareAudioChanged)
     Q_PROPERTY(QString shareTarget READ shareTarget NOTIFY screenSharingChanged)
     Q_PROPERTY(bool screenSharing READ screenSharing WRITE setScreenSharing NOTIFY screenSharingChanged)
     Q_PROPERTY(qreal micVolume READ micVolume WRITE setMicVolume NOTIFY micVolumeChanged)
@@ -100,6 +103,7 @@ public:
     qint64              meetingConversationId() const;
     QString             channelName() const;
     QVariantList        channels() const;
+    QVariantList        streamingServers() const { return m_stations; }
     QString             peerName() const;
     qint64              peerId() const;
     bool                micEnabled() const;
@@ -110,7 +114,9 @@ public:
     void                setSpeakerEnabled(bool enabled);
     bool                screenSharing() const;
     bool shareAudio() const;
+    bool canExcludeCallAudio() const;
     bool excludesCallAudio() const;
+    void setExcludeCallAudio(bool enabled);
     bool outputAsInput() const { return m_microphoneIndex>=m_loopbackStart; }
     void setShareAudio(bool enabled);
     void                setScreenSharing(bool enabled);
@@ -157,11 +163,12 @@ public:
     Q_INVOKABLE void rejectCall();
     Q_INVOKABLE void hangup();
 
-    Q_INVOKABLE void createMeeting(const QString &title, bool video, bool audio = true);
+    Q_INVOKABLE void createMeeting(const QString &title, bool video, bool audio = true, qint64 group = 0);
     Q_INVOKABLE void joinMeeting(const QString &code, bool audio, bool video);
     Q_INVOKABLE void leaveMeeting();
 
-    Q_INVOKABLE void refreshChannels();
+    QString channelId() const { return m_sessionId; }
+    Q_INVOKABLE void refreshChannels(const QString &openHandle = {});
     Q_INVOKABLE void requestChannelPreview(const QString &id);
     Q_SIGNAL void channelPreviewReady(const QString &id,const QString &url);
     Q_INVOKABLE void joinChannel(const QString &channelId);
@@ -247,6 +254,8 @@ private:
     QString            m_channelName;
     QStringList        m_channelAudioChoices;
     int                m_channelAudioIndex = 0;
+    void readStations(const proto::StationDirectory &directory);
+    QVariantList       m_stations;
     QVariantList       m_channels;
     QSet<QString> m_previewRequests;
     UserId             m_channelPublisher = 0;

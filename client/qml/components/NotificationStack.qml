@@ -12,13 +12,31 @@ Item {
     property var cards: []
     readonly property int count: cards.length
     readonly property Theme theme: Theme {}
+    property var urgent:[]
+    function syncImportant() {
+        urgent=urgent.filter(c=>Chat.roomUnread(c.room)>0 && Chat.important.includes(c.key))
+        if (urgent.length) {
+            priority.area=Shell.snapArea(host)
+            if (!priority.visible) Shell.showNotification(priority)
+        }
+        else priority.hide()
+    }
     function clear() {
+        urgent=[]
+        priority.hide()
         const all=cards
         cards=[]
         for (const card of all) card.dismiss(true)
     }
     function push(sender,body,room,peer,title) {
-        if (!Shell.notificationsEnabled || !host || !Session.loggedIn) return
+        if (!host || !Session.loggedIn) return
+        const key=peer ? "p"+peer : "c"+room
+        if (room && Chat.important.includes(key)) {
+            urgent=[{room:room,peer:peer,title:title,key:key}].concat(urgent.filter(c=>c.room!==room))
+            syncImportant()
+            return
+        }
+        if (!Shell.notificationsEnabled && !Chat.mentioned.includes(String(room))) return
         const area=Shell.snapArea(host)
         if (!area.width) return
         if (cards.length>=3) cards[cards.length-1].dismiss(true)
@@ -39,11 +57,68 @@ Item {
     }
     Connections {
         target: Chat
+        function onUnreadChanged() { if (stack.urgent.length) stack.syncImportant() }
+        function onPersonalChanged() { if (stack.urgent.length) stack.syncImportant() }
         function onVisibleThreadChanged() {
             if (!Chat.visibleThread) return
             for (const card of stack.cards.slice()) {
                 if ((card.room && Chat.activeConversationId===card.room) ||
                     (card.peer && Chat.activePeerId===card.peer)) card.dismiss(false)
+            }
+        }
+    }
+    Window {
+        id:priority
+        objectName:"importantNotification"
+        flags:Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint
+        transientParent:null
+        color:"transparent"; width:100; height:100
+        property rect area:Qt.rect(0,0,0,0)
+        x:area.x+area.width-width-10; y:area.y+8
+        property var clicked:null
+        Item {
+            id:urgentBody; anchors.fill:parent
+            Repeater {
+                model:2
+                Rectangle {
+                    required property int index
+                    anchors.centerIn:parent; width:62; height:62; radius:31; color:"#ff354b"
+                    SequentialAnimation on scale {
+                        running:priority.visible; loops:Animation.Infinite
+                        PauseAnimation { duration:index*550 }
+                        NumberAnimation { from:1; to:1.57; duration:1100 }
+                        PauseAnimation { duration:(1-index)*550 }
+                    }
+                    opacity:Math.max(0,(1.57-scale)*0.65)
+                }
+            }
+            Rectangle {
+                anchors.centerIn:parent; width:60; height:60; radius:30; color:"#df2849"
+                border.color:"#ff94a6"
+                Label {
+                    anchors.centerIn:parent; color:"white"; font.bold:true; font.pixelSize:22
+                    text:{ const count=stack.urgent.reduce((n,c)=>n+Chat.roomUnread(c.room),0); return count>99?"99+":String(count) }
+                }
+                MouseArea {
+                    anchors.fill:parent; cursorShape:Qt.PointingHandCursor
+                    onClicked:if (!shrink.running && stack.urgent.length) { priority.clicked=stack.urgent[0]; shrink.start() }
+                }
+            }
+        }
+        ParallelAnimation {
+            id:shrink
+            NumberAnimation { target:urgentBody; property:"scale"; to:0.45; duration:175; easing.type:Easing.InQuad }
+            NumberAnimation { target:urgentBody; property:"opacity"; to:0; duration:175 }
+            onFinished:{
+                const c=priority.clicked
+                priority.clicked=null
+                priority.hide()
+                urgentBody.scale=1; urgentBody.opacity=1
+                if (c && Session.loggedIn) {
+                    stack.urgent=stack.urgent.filter(x=>x.room!==c.room)
+                    stack.openChat(c.room,c.peer,c.title)
+                    stack.syncImportant()
+                }
             }
         }
     }
@@ -108,17 +183,17 @@ Item {
                 RowLayout {
                     anchors.fill: parent; anchors.margins: 12
                     spacing: 11
-                    Avatar { size: 42; name: toast.sender; userId:toast.peer; seed: toast.peer || toast.room }
+                    Avatar { visible:!Session.locked; size: 42; name: toast.sender; userId:toast.peer; seed: toast.peer || toast.room }
                     ColumnLayout {
                         Layout.fillWidth: true; spacing: 4
                         Label {
                             Layout.fillWidth: true; font.weight: Font.DemiBold; font.pixelSize: 14
-                            elide: Text.ElideRight; textFormat: Text.PlainText; text: toast.sender; color: stack.theme.text
+                            elide: Text.ElideRight; textFormat: Text.PlainText; text: Session.locked ? "QtMeet" : toast.sender; color: stack.theme.text
                         }
                         Label {
                             Layout.fillWidth: true; font.pixelSize: 13; maximumLineCount: 2
                             elide: Text.ElideRight; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                            text: toast.body; color: stack.theme.textMuted
+                            text: Session.locked ? qsTr("New message") : (Chat.mentioned.includes(String(toast.room)) ? "@  " : "")+toast.body; color: stack.theme.textMuted
                         }
                     }
                     ActionButton {

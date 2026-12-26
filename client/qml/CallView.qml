@@ -21,8 +21,8 @@ Page {
         id: ring; objectName: "callTone"
         audioOutput: AudioOutput {}
         loops: MediaPlayer.Infinite
-        source: page.incoming && Shell.notificationsEnabled ? "qrc:/sounds/call_incoming.mp3"
-                : page.sessionCall.state === 1 ? "qrc:/sounds/call_outgoing.mp3" : ""
+        source: page.incoming && Shell.notificationsEnabled ? "qrc:/sounds/call_incoming.wav"
+                : page.sessionCall.state === 1 ? "qrc:/sounds/call_outgoing.wav" : ""
         autoPlay: true
     }
     background: Rectangle { color: "#14171c" }

@@ -429,11 +429,16 @@ void DesktopShare::started(bool outline)
     if (outline && !m_area.isEmpty()) showLayers(true);
 }
 
-void DesktopShare::stop()
+void DesktopShare::pause()
 {
     cancelPreviews();
     m_sharing = false;
     clearLayers();
+}
+
+void DesktopShare::stop()
+{
+    pause();
     resetSelection();
 }
 } // namespace qm

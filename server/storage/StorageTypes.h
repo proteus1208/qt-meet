@@ -23,6 +23,10 @@ struct UserRecord
     QString    roleName;
     bool       canCreateGroup = true;
     bool       canCreateChannel = true;
+    QString birthday, organization;
+    bool admin = false;
+    qint64 avatarRevision=0;
+    bool premium=false, premiumFrame=false;
 };
 
 struct ConversationRecord

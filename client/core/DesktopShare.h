@@ -39,6 +39,7 @@ public:
     Q_INVOKABLE void resetSelection();
     SourceSpec source(const QString &type, int index) const;
     void started(bool outline);
+    void pause();
     void stop();
     static QRect selectionRect(QPoint start, QPoint end, const QRect &bounds);
     static SourceSpec boundedSource(const SourceSpec &base, const QRect &rect, const QRect &desktop);

@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QSettings>
+#include <QHash>
 #include <QVariantMap>
 
 namespace qm {
@@ -12,7 +13,8 @@ class ActivityHistory
 public:
     explicit ActivityHistory(const QString &dataDir);
     ~ActivityHistory() { flush(); }
-    void request();
+    void request(const QString &user={});
+    void traffic(qint64 bytes,bool failed=false);
     void observeActive(int count);
     void unexpectedExit();
     void flush();
@@ -20,7 +22,9 @@ public:
 private:
     QSettings m_store;
     QString m_hour;
-    qint64 m_pending = 0;
+    void roll();
+    qint64 m_pending=0,m_errors=0,m_bytes=0;
+    QHash<QString,qint64> m_users;
 };
 
 } // namespace qm

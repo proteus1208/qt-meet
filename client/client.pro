@@ -27,6 +27,7 @@ include(../config/apm.pri)
 
 INCLUDEPATH += $$PWD
 
+HEADERS += core/ComposerHighlighter.h
 HEADERS += \
     ClientApp.h \
     controllers/CallController.h \

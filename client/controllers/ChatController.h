@@ -1,4 +1,5 @@
 #pragma once
+#include <QColor>
 
 #include <QAbstractItemModel>
 #include <QDeadlineTimer>
@@ -36,6 +37,9 @@ class ChatController : public QObject
     Q_PROPERTY(int voiceDuration READ voiceDuration NOTIFY voiceChanged)
     Q_PROPERTY(QVariantMap contacts READ contacts NOTIFY personalChanged)
     Q_PROPERTY(QVariantList messagePins READ messagePins NOTIFY messagePinsChanged)
+    Q_PROPERTY(QStringList important READ important NOTIFY personalChanged)
+    Q_PROPERTY(QStringList mentioned READ mentioned NOTIFY unreadChanged)
+    Q_PROPERTY(QVariantMap huddles READ huddles NOTIFY huddlesChanged)
     Q_PROPERTY(QStringList pins READ pins NOTIFY personalChanged)
     Q_PROPERTY(QStringList blocked READ blocked NOTIFY personalChanged)
     Q_PROPERTY(QString birthday READ birthday NOTIFY personalChanged)
@@ -69,6 +73,7 @@ public:
 
     QAbstractItemModel *searchResults() const;
     QAbstractItemModel *conversations() const;
+    Q_INVOKABLE QAbstractItemModel *folderChats(const QVariantList &ids);
     QAbstractItemModel *messages() const;
     QAbstractItemModel *transfers() const;
     qint64              activePeerId() const;
@@ -84,12 +89,19 @@ public:
     QObject *visibleThread() const { return m_thread; }
     void setVisibleThread(QObject *thread);
     QVariantMap contacts() const { return m_contacts; }
+    QStringList important() const { return m_important; }
+    QStringList mentioned() const { return m_mentioned; }
+    QVariantMap huddles() const { return m_huddles; }
+    Q_INVOKABLE void toggleImportant(const QString &key);
+    Q_INVOKABLE int roomUnread(qint64 id) const;
+    Q_INVOKABLE void resolveMention(const QString &name);
     QStringList pins() const { return m_pins; }
     QStringList blocked() const { return m_blocked; }
     QString birthday() const { return m_birthday; }
     Q_INVOKABLE bool saveContact(qint64 peer, const QVariantMap &details);
     QVariantList messagePins() const { return m_messagePins; }
     Q_INVOKABLE void moveMessagePin(int from,int to);
+    Q_INVOKABLE void browseHistory(qint64 root = 0, qint64 before = 0);
     Q_INVOKABLE void visitPin(qint64 id);
     Q_INVOKABLE void movePin(qint64 conversation, int position);
     Q_INVOKABLE void personal(const QString &action, qint64 peer = 0, bool both = false, const QString &date = {});
@@ -130,6 +142,7 @@ public:
     Q_INVOKABLE void findMentions(const QString &query);
     Q_INVOKABLE void setTyping(bool active);
     Q_INVOKABLE void copyText(const QString &text);
+    Q_INVOKABLE void styleComposer(QObject *document,const QVariantList &tiles,const QColor &link);
     Q_INVOKABLE QObject *createPanel(QObject *window);
     Q_INVOKABLE void react(qint64 id, const QString &emoji);
     Q_INVOKABLE void pinMessage(qint64 id, bool pinned);
@@ -147,19 +160,29 @@ public:
     QVariantList spaces() const { return m_spaces; }
     Q_INVOKABLE void spacePhoto(qint64 id, const QUrl &file);
     Q_INVOKABLE void spaceAction(const QString &action, qint64 id = 0, qint64 target = 0,
-                                 const QString &title = {}, bool channel = false, const QString &handle = {}, bool hidden=false);
+                                 const QString &title = {}, bool channel = false, const QString &handle = {}, bool hidden=false,
+                                 const QStringList &invitees={}, qint64 parentGroup=0);
+    Q_INVOKABLE int checkIdentity(const QString &title,const QString &handle,qint64 id,bool multi);
+    Q_INVOKABLE int findInvitees(const QString &query);
 
 Q_SIGNALS:
     void outboxChanged();
     void voiceChanged();
+    void huddlesChanged();
+    void mentionFound(qint64 user,const QString &name,int presence);
     void personalChanged();
     void messagePinsChanged();
     void spacesChanged();
     void spaceError(const QString &message);
     void spaceSaved(const QString &action);
     void spaceCreated(qint64 id);
+    void identityChecked(int ticket, const QString &problem);
+    void inviteesFound(int ticket, const QVariantList &rows);
     void errorOccurred(const QString &reason);
     void historyReady();
+    void calendarReady(QVariantMap dates);
+    void threadReady(qint64 root, QVariantList messages, bool more, qint64 before);
+    void threadChanged();
     void pinnedHere(qint64 id);
     void searchInvalidated();
     void matchesReady(const QVariantList &hits,qint64 next,const QString &error);
@@ -189,13 +212,16 @@ private:
     void applyPersonal(const proto::PersonalState &state);
     QHash<ConversationId,QPair<MessageId,bool>> m_cutoffs;
     QVariantMap m_contacts;
-    QStringList m_pins, m_blocked;
+    QStringList m_pins, m_blocked, m_important, m_mentioned;
+    QVariantMap m_huddles;
+    quint64 m_pulse=0;
     void receivePins(const proto::ChatHistoryRes &page,quint64 generation,QVariantList pins={});
     void requestPins(quint64 generation,MessageId before=0,QVariantList pins={});
     quint64 m_pinRequest=0;
     QVariantList m_messagePins;
     QString m_birthday;
     QVariantMap space(ConversationId id) const;
+    int m_lookupTicket=0;
     void sendSpaceRequest(const proto::Envelope &env);
     void updateSpaces(const proto::SpaceList &list);
     QTimer *m_refreshSpaces = nullptr;
@@ -216,6 +242,7 @@ private:
     void onPresence(const proto::PresenceEvt &presence);
     void sendSearch();
     void action(proto::ChatAction::Kind kind, MessageId id = 0, const QString &reaction = {});
+    void markRead(ConversationId id);
     void acknowledge();
     void stopTyping(ConversationId room,UserId user);
     void enforcePinLimit();
@@ -252,6 +279,8 @@ private:
     QHash<UserId, proto::Presence> m_presence;
     QHash<ConversationId, QString> m_meetings;
     quint64 m_historyRequest = 0;
+    quint64 m_browseRequest = 0;
+    bool m_newsWriter = false;
     bool m_loadingHistory = false;
     QTimer            *m_searchDebounce = nullptr;
     QString            m_searchQuery;

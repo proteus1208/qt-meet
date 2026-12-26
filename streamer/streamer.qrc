@@ -1,0 +1,24 @@
+<RCC>
+    <qresource prefix="/">
+        <file>qml/Station.qml</file>
+        <file alias="qml/components/ScreenSharePicker.qml">../client/qml/components/ScreenSharePicker.qml</file>
+        <file alias="qml/components/WindowSharePreview.qml">../client/qml/components/WindowSharePreview.qml</file>
+        <file alias="qml/components/VideoSurface.qml">../client/qml/components/VideoSurface.qml</file>
+        <file alias="qml/components/Coin.qml">../client/qml/components/Coin.qml</file>
+        <file alias="qml/theme/Theme.qml">../client/qml/theme/Theme.qml</file>
+        <file>qml/theme/AppIcon.svg</file>
+        <file alias="qml/components/DesktopHeader.qml">../client/qml/components/DesktopHeader.qml</file>
+        <file alias="qml/components/PressFeedback.qml">../client/qml/components/PressFeedback.qml</file>
+        <file alias="qml/components/Toggle.qml">../client/qml/components/Toggle.qml</file>
+        <file alias="qml/components/ChoiceBox.qml">../client/qml/components/ChoiceBox.qml</file>
+        <file alias="qml/components/AppMenu.qml">../client/qml/components/AppMenu.qml</file>
+        <file alias="qml/components/AppMenuItem.qml">../client/qml/components/AppMenuItem.qml</file>
+        <file alias="qml/components/ActionButton.qml">../client/qml/components/ActionButton.qml</file>
+        <file alias="qml/components/Glyph.qml">../client/qml/components/Glyph.qml</file>
+        <file alias="qml/components/ChatScrollBar.qml">../client/qml/components/ChatScrollBar.qml</file>
+        <file alias="qml/components/PanelSurface.qml">../client/qml/components/PanelSurface.qml</file>
+        <file alias="qml/components/EditMenu.qml">../client/qml/components/EditMenu.qml</file>
+        <file alias="qml/components/Field.qml">../client/qml/components/Field.qml</file>
+        <file alias="qml/components/AppDialog.qml">../client/qml/components/AppDialog.qml</file>
+    </qresource>
+</RCC>

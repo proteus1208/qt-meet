@@ -9,7 +9,7 @@ ScrollBar {
     hoverEnabled: true
     policy: ScrollBar.AsNeeded
     implicitWidth:18; width:18
-    leftPadding:4; rightPadding:4; topPadding:0; bottomPadding:0
+    leftPadding:10; rightPadding:0; topPadding:0; bottomPadding:0
     enabled:size<1
     HoverHandler { cursorShape:Qt.PointingHandCursor }
     minimumSize: height>0 ? Math.min(1,32/height) : 0
@@ -19,7 +19,7 @@ ScrollBar {
     Timer { id: reveal; interval: 550 }
     background: Item {
         Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.right:parent.right; anchors.rightMargin:0.5
             width: 7; height: parent.height; radius: 3.5
             color: bar.theme.textDim
             opacity: bar.enabled && (bar.hovered || bar.active || bar.pressed || reveal.running) ? 0.16 : 0

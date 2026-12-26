@@ -193,6 +193,15 @@ QList<PacketRef> Encoder::encodeAudio(const AVFrame *samples)
 
 void Encoder::close()
 {
+    if (m_fifo && m_samples && m_context) {
+        // Live audio has already stopped. Drain the Opus lookahead without
+        // forwarding delayed packets into a closed or replacement session.
+        auto tail = makePacket();
+        if (tail && avcodec_send_frame(m_context, nullptr) == 0) {
+            while (avcodec_receive_packet(m_context, tail.get()) == 0)
+                av_packet_unref(tail.get());
+        }
+    }
     if (m_fifo)
         av_audio_fifo_free(m_fifo);
     m_fifo = nullptr;
