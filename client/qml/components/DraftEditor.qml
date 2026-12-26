@@ -24,7 +24,8 @@ TextArea {
     }
     // Keep the editor document as plain text for undo, IME, clipboard
     // and the wire format. Only the display layer draws local tiles.
-    property var catalog:Session.account.emoji || []
+    required property var catalog
+    required property var stylist
     property var tiles:[]
     property color mentionColor:draftTheme.dark ? "#8ed5ff" : "#00599d"
     function styleDraft() {
@@ -36,7 +37,7 @@ TextArea {
             ranges.push({start:i,end:i+symbol.length,url:Emoji.source(symbol,catalog)})
             i+=symbol.length
         }
-        Chat.styleComposer(textDocument,ranges,mentionColor)
+        stylist.styleComposer(textDocument,ranges,mentionColor)
         tiles=ranges
     }
     Component.onCompleted:Qt.callLater(styleDraft)

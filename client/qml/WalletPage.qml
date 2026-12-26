@@ -10,6 +10,16 @@ import "components/Emoji.js" as Emoji
 ColumnLayout {
     id: page
     signal adminRequested()
+    signal senderRequested(var receipt)
+    MemberAwards { id:awardsDialog; entries:page.planState.awards||[] }
+    function receiptFor(id,copy) {
+        for (const record of planState.receipts||[]) {
+            if (record.item!==id) continue
+            if (copy<record.quantity) return record
+            copy-=record.quantity
+        }
+        return null
+    }
     readonly property Theme theme: Theme {}
     readonly property var planState: Session.account
     readonly property bool premium: !!planState.premium
@@ -256,6 +266,21 @@ ColumnLayout {
                 }
             }
             Card {
+                Layout.fillWidth:true; implicitHeight:104
+                ColumnLayout {
+                    anchors.fill:parent; anchors.margins:16; spacing:10
+                    RowLayout {
+                        Heading { text:qsTr("Level %1").arg(page.planState.level?.number||1); color:page.theme.accent }
+                        Label { text:Math.floor(page.planState.level?.progress||0)+" / "+(page.planState.level?.needed||100)+" XP"; color:page.theme.textMuted }
+                        ActionButton { glyph:"star"; text:qsTr("My badges (%1)").arg(page.planState.awards?.length||0); onClicked:awardsDialog.open() }
+                    }
+                    Rectangle {
+                        Layout.fillWidth:true; height:7; radius:4; color:page.theme.surfaceAlt
+                        Rectangle { height:7; radius:4; color:page.theme.accent; width:parent.width*(page.planState.level?.progress||0)/(page.planState.level?.needed||100) }
+                    }
+                }
+            }
+            Card {
                 visible:!!page.planState.allowBadge
                 Layout.fillWidth:true
                 implicitHeight:74
@@ -436,6 +461,16 @@ ColumnLayout {
                         readonly property var card:page.cardAt(index)
                         readonly property var modelData:card.gift || ({})
                         readonly property int copyIndex:index-(card.start||0)
+                        readonly property var receipt:page.tab===2 ? page.receiptFor(modelData.id,copyIndex) : null
+                        Avatar {
+                            visible:!!entry.receipt; size:30; z:4
+                            userId:entry.receipt?.sender_id || 0; seed:userId; name:entry.receipt?.sender || ""
+                            anchors.left:parent.left; anchors.top:parent.top; anchors.margins:10
+                            ToolTip.visible:receiptHover.hovered
+                            ToolTip.text:qsTr("From %1").arg(name)
+                            HoverHandler { id:receiptHover; cursorShape:Qt.PointingHandCursor }
+                            MouseArea { anchors.fill:parent; onClicked:page.senderRequested(entry.receipt) }
+                        }
                         readonly property var seller:card.offer?.seller ?? -1
                         readonly property bool listed:page.tab===2 ? copyIndex<modelData.listed : seller===Session.userId
                         objectName:"giftCard-"+index

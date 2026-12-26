@@ -31,6 +31,20 @@
 
 namespace qm {
 
+bool DesktopShell::protectVideo(QObject *object,bool protect)
+{
+#ifdef Q_OS_WIN
+    auto *window=qobject_cast<QWindow *>(object);
+    if (!window || !window->isTopLevel()) return false;
+    auto hwnd=reinterpret_cast<HWND>(window->winId());
+    if (SetWindowDisplayAffinity(hwnd,protect ? 0x11 /* WDA_EXCLUDEFROMCAPTURE */ : WDA_NONE)) return true;
+    return protect && SetWindowDisplayAffinity(hwnd,WDA_MONITOR);
+#else
+    Q_UNUSED(object)
+    return !protect;
+#endif
+}
+
 class DesktopShell::HotkeyFilter : public QAbstractNativeEventFilter
 {
 public:
@@ -219,6 +233,9 @@ class DesktopFrame final : public QObject {
         const auto distance = (r.right - p.x) / scale;
         const auto button = header->property("buttonWidth").toReal();
         if (distance > button && distance <= 2 * button) return HTMAXBUTTON;
+        const auto left=header->property("announcementLeft").toReal();
+        const auto xInBar=header->property("width").toReal()-distance;
+        if (left>=0 && xInBar>=left && xInBar<header->property("announcementRight").toReal()) return HTCLIENT;
         return distance > header->property("controlsWidth").toReal() ? HTCAPTION : HTCLIENT;
     }
     static LRESULT CALLBACK procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {

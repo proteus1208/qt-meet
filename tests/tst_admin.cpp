@@ -23,6 +23,7 @@
 #include "streaming/NetworkFeed.h"
 #include "services/ChannelService.h"
 #include <QTemporaryDir>
+#include <QJSValue>
 
 #include "admin/AdminController.h"
 #include "../client/core/SoftwareVideo.h"
@@ -608,6 +609,26 @@ private Q_SLOTS:
 #endif
     }
 
+    void firstDatabase() {
+        QTemporaryDir temp;
+        qm::DatabaseSettings settings;
+        settings.postgres=true;
+        settings.port=1;
+        const auto path=temp.filePath("first.sqlite");
+        qm::StorageManager db(path);
+        db.setDatabase(settings);
+        db.tryPostgresFirst();
+        QVERIFY(db.start().result());
+        QVERIFY(!db.usesPostgres());
+        QVERIFY(db.databaseSize().result()>0);
+        db.stop();
+        qm::StorageManager existing(path);
+        existing.setDatabase(settings);
+        existing.tryPostgresFirst();
+        QVERIFY(!existing.start().result());
+        QVERIFY(existing.usesPostgres());
+    }
+
     void databasePassword() {
 #ifdef Q_OS_WIN
         QTemporaryDir dir;
@@ -687,6 +708,9 @@ private Q_SLOTS:
         user.passwordHash = QByteArray::fromHex("01f0a000b5");
         auto first = db.createUser(user).result();
         QVERIFY(first && first->id);
+        QVERIFY(db.databaseSize().result()>0);
+        QVERIFY(db.recordActivity({first->id},{first->id},15).result());
+        QCOMPARE(db.account(first->id).result()["level"].toMap()["number"].toInt(),1);
         QCOMPARE(db.userByName(user.username.toUpper()).result()->salt, user.salt);
         QVERIFY(!db.searchUsers("river", 10).result().isEmpty());
         user.username += "2";
@@ -822,7 +846,12 @@ private Q_SLOTS:
         {
             QSqlQuery q(sql);
             QVERIFY(q.exec("SELECT count(*) FROM schema_migrations") && q.next());
-            QCOMPARE(q.value(0).toInt(),24);
+            QCOMPARE(q.value(0).toInt(),25);
+            QVERIFY(q.exec("DROP TABLE collection_tabs"));
+            for (const auto col:{"last_use","focus_seconds","prior_bytes"})
+                QVERIFY(q.exec(QString("ALTER TABLE users DROP COLUMN %1").arg(col)));
+            for (const auto col:{"xp_hour","xp_gb","xp_coin"})
+                QVERIFY(q.exec(QString("ALTER TABLE plan_price DROP COLUMN %1").arg(col)));
             QVERIFY(q.exec("DROP INDEX idx_space_parent"));
             QVERIFY(q.exec("ALTER TABLE chat_spaces DROP COLUMN parent_group"));
             QVERIFY(q.exec("DROP TABLE notices"));
@@ -906,7 +935,7 @@ private Q_SLOTS:
         {
             QSqlQuery q(sql);
             QVERIFY(q.exec("SELECT count(*) FROM schema_migrations") && q.next());
-            QCOMPARE(q.value(0).toInt(),12);
+            QCOMPARE(q.value(0).toInt(),13);
             QVERIFY(q.exec("PRAGMA user_version=999"));
             qm::StorageManager newer(path);
             QVERIFY(!newer.start().result());
@@ -944,6 +973,82 @@ private Q_SLOTS:
         QVERIFY(user->canCreateGroup && user->canCreateChannel);
         QCOMPARE(user->passwordHash, QByteArray("A"));
         db.stop();
+    }
+
+    void memberActivity() {
+        using Map=QVariantMap;
+        QTemporaryDir tmp;
+        qm::StorageManager db(tmp.filePath("member.sqlite"));
+        QVERIFY(db.start().result());
+        QVERIFY(db.databaseSize().result()>0);
+        QVERIFY(db.ensureNews().result().first);
+        qm::UserRecord u;
+        u.username="older"; u.displayName="Reader"; u.passwordHash=u.salt="pass";
+        u.createdMs=QDateTime::currentDateTimeUtc().addYears(-3).toMSecsSinceEpoch();
+        u.approved=true;
+        const auto a=db.createUser(u).result()->id;
+        u.username="recent";
+        const auto b=db.createUser(u).result()->id;
+        auto manage=[&](Map request){return db.account(0,request,true).result();};
+        QVERIFY(db.recordActivity({b},{b},15).result());
+        QVERIFY(db.meter(b,"downloads",1,1000000000LL).result());
+        QCOMPARE(db.usageRows().result().value(0).toMap()["used"].toLongLong(),1000000000LL);
+        const Map badge{{"op","NOTICE_SAVE"},{"badgeUser",qint64(a)},{"title","Service award"},{"body","Team lead"}};
+        QVERIFY(db.account(a,badge).result().contains("error"));
+        const auto saved=manage(badge);
+        QCOMPARE(saved["awards"].toList().size(),1);
+        QVERIFY(saved["notices"].toList().isEmpty());
+        QCOMPARE(db.account(b,{{"op","GIFT_PROFILE"},{"recipient",qint64(a)}}).result()["awards"].toList().size(),1);
+        auto first=manage({{"op","NOTICE_SAVE"},{"title","One"}})["notices"].toList().first().toMap()["id"];
+        auto board=manage({{"op","NOTICE_SAVE"},{"title","Two"}})["notices"].toList();
+        QCOMPARE(board.size(),2);
+        const auto last=board[board.first().toMap()["id"]==first?1:0].toMap()["id"];
+        QCOMPARE(manage({{"op","NOTICE_ORDER"},{"ids",QStringList{first.toString(),last.toString()}}})["announcement"].toString(),"One");
+        QVERIFY(!manage({{"op","XP_RATES"},{"xpHour",240},{"xpGB",99},{"xpCoin",5}}).contains("error"));
+        auto status=db.account(b).result();
+        QCOMPARE(status["level"].toMap()["number"].toInt(),2);
+        const auto item=manage({{"op","ISSUE"},{"title","Flower"},{"price",10},{"quantity",2},{"asset","gift.png"},{"media","image"}})["items"].toList().first().toMap()["id"];
+        QVERIFY(!db.account(a,{{"op","CREDIT"},{"amount",20}},true).result().contains("error"));
+        QVERIFY(!db.account(a,{{"op","BUY"},{"item",item},{"price",10},{"seller",0},{"quantity",1},{"key","buy"}}).result().contains("error"));
+        using Request=qm::proto::SpaceRequest;
+        Request room;
+        room.set_action(Request::CREATE);
+        room.set_title("Surviving group");
+        room.set_handle("survivor");
+        const auto shared=db.spaces(a,room,false).result().created();
+        QVERIFY(shared);
+        room.set_id(shared);
+        room.set_action(Request::INVITE);
+        room.set_invite_username("recent");
+        QVERIFY(db.spaces(a,room,false).result().error().empty());
+        room.set_action(Request::ACCEPT_INVITE);
+        QVERIFY(db.spaces(b,room,false).result().error().empty());
+        qm::FileRecord file;
+        file.owner=a; file.name="expired.txt"; file.mime="text/plain";
+        file.sha256=QString(64,'b'); file.fileId="inactive-upload";
+        file.createdMs=QDateTime::currentMSecsSinceEpoch();
+        file.size=file.received=3; file.complete=true;
+        qm::SessionRegistry registry;
+        qm::FileService files(&db,&registry);
+        file.blobPath=files.blobPathFor(file.sha256);
+        QDir().mkpath(QFileInfo(file.blobPath).absolutePath());
+        QFile raw(file.blobPath);
+        QVERIFY(raw.open(QIODevice::WriteOnly));
+        raw.write("abc"); raw.close();
+        QVERIFY(db.saveFile(file,false).result());
+        QVERIFY(manage({{"op","EXPIRE_INACTIVE"},{"online",QStringList{QString::number(a)}}})["expired"].toList().isEmpty());
+        const auto expiry=manage({{"op","EXPIRE_INACTIVE"}});
+        QCOMPARE(expiry["expired"].toList().size(),1);
+        QVERIFY(!db.fileById(file.fileId).result() && !QFileInfo::exists(file.blobPath));
+        QVERIFY(!db.userById(a).result() && db.userById(b).result());
+        QCOMPARE(manage({{"op","STATUS"}})["items"].toList().first().toMap()["owned"].toInt(),2);
+        QVERIFY(db.isMember(shared,b).result());
+        room.set_action(Request::TRANSFER);
+        room.set_target(b);
+        QVERIFY(db.spaces(0,room,true).result().error().empty());
+        u.username="older"; u.createdMs=0;
+        const auto next=db.createUser(u).result();
+        QVERIFY(next && next->id!=a && db.account(next->id).result()["awards"].toList().isEmpty());
     }
 
     void networkRules() {
@@ -1566,7 +1671,15 @@ private Q_SLOTS:
         };
         QVERIFY(!membership("follow").contains("error"));
         QVERIFY(db.members(sub.created()).result().contains(guest));
+        auto tab=[&](qm::UserId who,const QString &action) {
+            return db.account(who,{{"op","COLLECTION"},{"collection",QVariantMap{{"id",parent},{"action",action},{"peer",qint64(guest)}}}}).result();
+        };
+        QVERIFY(tab(guest,"tab").contains("error"));
+        QVERIFY(!tab(owner,"tab").contains("error"));
+        QCOMPARE(db.account(guest).result()["collections"].toList().first().toMap()["tabs"].toList().size(),1);
+        QVERIFY(tab(guest,"untab").contains("error"));
         QVERIFY(!membership("leave").contains("error"));
+        QVERIFY(db.account(owner).result()["collections"].toList().first().toMap()["tabs"].toList().isEmpty());
         QVERIFY(!db.members(sub.created()).result().contains(guest));
         create.set_handle("PROJECT_X");
         QVERIFY(!db.spaces(guest,create,false).result().error().empty());
@@ -2183,6 +2296,9 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(chat,"beginReply",Q_ARG(QVariant,QVariant(reacted))));
         auto *writer=window->findChild<QObject *>("directComposer");
         QVERIFY(writer);
+        writer->setProperty("text",QStringLiteral("🚀"));
+        QTRY_COMPARE(writer->property("tiles").value<QJSValue>().property("length").toInt(),1);
+        QCOMPARE(writer->property("text").toString(),QStringLiteral("🚀"));
         writer->setProperty("text","You’re welcome! :rocket:");
         QVERIFY(QMetaObject::invokeMethod(chat,"submit"));
         QTRY_COMPARE(window->findChild<QObject *>("adminMessages")->property("count").toInt(),3);
@@ -2206,23 +2322,15 @@ private Q_SLOTS:
         QCOMPARE(QImage(copy),sample);
         QTest::qWait(180);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("admin-chat.png");
-        window->setProperty("currentPage",7);
-        auto *price=window->findChild<QObject *>("premiumValue");
-        QVERIFY(price);
-        QTRY_COMPARE(price->property("text").toString(),"100");
-        QTest::qWait(160);
-        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("plans.png");
-        auto *compareButton=window->findChild<QObject *>("editPlans");
-        QVERIFY(compareButton && QMetaObject::invokeMethod(compareButton,"click"));
-        auto *comparison=window->findChild<QObject *>("planComparison");
+        window->setProperty("currentPage",4);
+        auto *comparison=window->findChild<QObject *>("planSettings");
         QVERIFY(comparison);
-        QTRY_VERIFY(comparison->property("visible").toBool());
-        QTest::qWait(200);
+        QTRY_VERIFY(comparison->property("ready").toBool());
+        QCOMPARE(comparison->property("dataSet").toMap()["price"].toInt(),100);
+        QTest::qWait(220);
         if(qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("compare-plans.png");
-        auto *savePlans=window->findChild<QObject *>("savePlans");
-        QVERIFY(savePlans && savePlans->property("enabled").toBool());
-        QVERIFY(QMetaObject::invokeMethod(savePlans,"click"));
-        QTRY_VERIFY(!comparison->property("visible").toBool());
+        window->setProperty("currentPage",7);
+        QTest::qWait(180);
         QImage icon(64,64,QImage::Format_RGB32);
         icon.fill(QColor("#5799e8"));
         const auto art=temp.filePath("art.png");
@@ -2239,7 +2347,7 @@ private Q_SLOTS:
         auto icons=accountUpdated.takeFirst().last().toMap()["emoji"].toList();
         QCOMPARE(icons.size(),1);
         QVERIFY(icons.first().toMap()["picture"].toString().startsWith("data:image/png;base64,"));
-        window->findChild<QObject *>("adminPlans")->setProperty("tab",1);
+        window->findChild<QObject *>("adminPlans")->setProperty("tab",0);
         QTRY_COMPARE(window->findChild<QObject *>("giftTiles")->property("count").toInt(),1);
         QTest::qWait(120);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("inventory.png");
@@ -2286,6 +2394,31 @@ private Q_SLOTS:
         QTRY_VERIFY(!manage->property("busy").toBool());
         QTest::qWait(150);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("manage.png");
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openBadges"),"click"));
+        auto *sheet=window->findChild<QObject *>("memberBadges");
+        QVERIFY(sheet);
+        QTRY_VERIFY(sheet->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(sheet->findChild<QObject *>("createBadge"),"click"));
+        auto *badgeEditor=window->findChild<QObject *>("badgeEditor");
+        QVERIFY(badgeEditor);
+        QTRY_VERIFY(badgeEditor->property("visible").toBool());
+        badgeEditor->findChild<QObject *>("noticeTitle")->setProperty("text","First post");
+        badgeEditor->findChild<QObject *>("noticeText")->setProperty("text","Welcome aboard");
+        const auto baseUsage=storage->account(user->id).result();
+        badgeEditor->setProperty("files",QVariantList{
+            QVariantMap{{"source",QUrl::fromLocalFile(original)},{"image",true}},
+            QVariantMap{{"source",QUrl::fromLocalFile(copy)},{"image",false}}});
+        QVERIFY(QMetaObject::invokeMethod(badgeEditor->findChild<QObject *>("publishNotice"),"click"));
+        QTRY_VERIFY(!badgeEditor->property("visible").toBool());
+        QTRY_COMPARE(manage->property("dataSet").toMap()["awards"].toList().size(),1);
+        const auto awarded=storage->account(user->id).result();
+        QCOMPARE(awarded["awards"].toList().first().toMap()["attachments"].toList().size(),2);
+        QCOMPARE(awarded["storageUsed"],baseUsage["storageUsed"]);
+        QCOMPARE(awarded["networkUsed"],baseUsage["networkUsed"]);
+        QTest::qWait(200);
+        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("badges.png");
+        QVERIFY(QMetaObject::invokeMethod(sheet,"close"));
+        QTRY_VERIFY(!sheet->property("visible").toBool());
         window->findChild<QObject *>("creditAmount")->setProperty("text","100");
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("creditUser"),"click"));
         auto *change=window->findChild<QObject *>("accountChange");
@@ -2353,7 +2486,7 @@ private Q_SLOTS:
         QTest::qWait(150);
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("storage-cleanup.png");
         QVERIFY(QMetaObject::invokeMethod(previewCleanup,"close"));
-        window->setProperty("currentPage",4);
+        window->setProperty("currentPage",10);
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openStoragePolicy"),"click"));
         auto *policy=window->findChild<QObject *>("storageDialog");
         QVERIFY(policy);
@@ -2365,7 +2498,7 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("saveStorage"),"click"));
         QTRY_VERIFY(!policy->property("visible").toBool());
         QCOMPARE(storage->account(0,{{"op","STATUS"}},true).result()["storageFree"].toLongLong(),3500000000LL);
-        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openNetworkUsage"),"click"));
+        window->setProperty("currentPage",11);
         QTRY_COMPARE(window->property("currentPage").toInt(),11);
         auto *rulesPage=window->findChild<QObject *>("networkUsagePage");
         QVERIFY(rulesPage);
@@ -2383,17 +2516,11 @@ private Q_SLOTS:
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("saveNetworkRules"),"click"));
         QTRY_COMPARE(rulesPage->property("edits").toInt(),0);
         window->setProperty("currentPage",4);
-        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openAllowance"),"click"));
-        auto *allowance=window->findChild<QObject *>("allowanceDialog");
-        QVERIFY(allowance);
-        QTRY_COMPARE(window->findChild<QObject *>("cycleGB")->property("text").toString(),"10");
-        QTest::qWait(120);
-        if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("allowance.png");
-        window->findChild<QObject *>("cycleGB")->setProperty("text","5.25");
-        window->findChild<QObject *>("premiumPrice")->setProperty("text","160");
-        window->findChild<QObject *>("resetPrice")->setProperty("text","35");
-        QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("saveAllowance"),"click"));
-        QTRY_VERIFY(!allowance->property("visible").toBool());
+        QTRY_VERIFY(comparison->property("ready").toBool());
+        for (const auto &pair:QList<QPair<QString,qint64>>{{"monthlyBytes",5250000000LL},{"price",160},{"resetPrice",35}}) {
+            QVERIFY(QMetaObject::invokeMethod(comparison,"commit",Q_ARG(QVariant,QVariant(pair.first)),Q_ARG(QVariant,QVariant(pair.second))));
+            QTRY_COMPARE(comparison->property("dataSet").toMap()[pair.first].toLongLong(),pair.second);
+        }
         const auto newPlan=storage->account(0,{{"op","STATUS"}},true).result();
         QCOMPARE(newPlan["monthlyBytes"].toLongLong(),5250000000LL);
         QCOMPARE(newPlan["resetPrice"].toInt(),35);
@@ -2456,7 +2583,7 @@ private Q_SLOTS:
         QVERIFY(report["rows"].toList().first().toMap().contains("issued"));
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("credit-chart.png");
         activity->setProperty("creditIndex",-1);
-        window->setProperty("currentPage",4);
+        window->setProperty("currentPage",10);
         QVERIFY(QMetaObject::invokeMethod(window->findChild<QObject *>("openDatabase"), "click"));
         auto *databaseDialog = window->findChild<QObject *>("databaseDialog");
         QVERIFY(databaseDialog);
@@ -2471,6 +2598,39 @@ private Q_SLOTS:
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) window->grabWindow().save("postgres-small.png");
         window->resize(1120,740);
         QVERIFY(QMetaObject::invokeMethod(databaseDialog,"close"));
+        window->setProperty("currentPage",4);
+        auto *settingsView=window->findChild<QQuickItem *>("settingsView");
+        QVERIFY(settingsView);
+        auto *content=settingsView->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content);
+        auto *choice = window->findChild<QQuickItem *>("deliveryMode");
+        QVERIFY(choice);
+        QTest::qWait(200);
+        auto *scroller=settingsView->findChild<QQuickItem *>("settingsScroller");
+        QVERIFY(scroller);
+        QTRY_VERIFY(scroller->isVisible() && scroller->isEnabled());
+        content->setProperty("contentY",0);
+        QTest::qWait(60);
+        const auto grab=scroller->mapToScene({scroller->width()-4,12}).toPoint();
+        QTest::mousePress(window,Qt::LeftButton,{},grab);
+        QTRY_VERIFY(scroller->property("held").toBool());
+        QTest::mouseMove(window,grab+QPoint(0,40),30);
+        QTRY_VERIFY(content->property("contentY").toDouble()>0.);
+        window->resize(1120,708);
+        QTest::qWait(70);
+        const auto offset=content->property("contentY").toDouble();
+        QTest::mouseMove(window,grab+QPoint(0,90),30);
+        QTRY_VERIFY(content->property("contentY").toDouble()>offset);
+        QTest::mouseRelease(window,Qt::LeftButton,{},grab+QPoint(0,90));
+        QTRY_VERIFY(!scroller->property("held").toBool());
+        window->resize(1120,740);
+        QTest::qWait(80);
+        const auto scrollToMode=[&] {
+            const auto y=choice->mapToItem(settingsView,{0,0}).y();
+            const auto maxY=qMax(0., content->property("contentHeight").toDouble()-content->height());
+            content->setProperty("contentY",qBound(0.,content->property("contentY").toDouble()+y-44.,maxY));
+        };
+        scrollToMode();
         if (admin.multicastSupported()) {
             auto *groupSwitch = window->findChild<QObject *>("multicastVideo");
             QVERIFY(groupSwitch);
@@ -2490,8 +2650,8 @@ private Q_SLOTS:
             admin.setMulticastVideo(false);
             admin.setTransportMode(0);
         }
-        auto *choice = window->findChild<QQuickItem *>("deliveryMode");
-        QVERIFY(choice);
+        scrollToMode();
+        QVERIFY(choice->isVisible() && choice->mapToScene({20,20}).y()<window->height());
         QTest::mouseClick(window, Qt::LeftButton, {}, choice->mapToScene({20, 20}).toPoint());
         QTRY_VERIFY(choice->property("down").toBool());
         if (qEnvironmentVariableIsSet("QTMEET_SNAPSHOTS")) {

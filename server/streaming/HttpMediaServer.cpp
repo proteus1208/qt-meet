@@ -307,7 +307,7 @@ void HttpMediaServer::writeResponse(QTcpSocket *socket, int status, const QByteA
         msg += "\r\n";
     }
     msg += "\r\n";
-    if (status>=400) Q_EMIT traffic(0,true);
+    if (status>=400) Q_EMIT traffic(0,true,QString("HTTP %1").arg(status));
     socket->write(msg);
     if (!body.isEmpty())
         socket->write(body);

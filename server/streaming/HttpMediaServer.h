@@ -51,7 +51,7 @@ public:
 
 Q_SIGNALS:
     void requestReceived();
-    void traffic(qint64 bytes,bool failed);
+    void traffic(qint64 bytes,bool failed,const QString &category={});
 
 private Q_SLOTS:
     void onNewConnection();

@@ -548,6 +548,7 @@ ColumnLayout {
             ScrollBar.vertical: ChatScrollBar {
                 id: scroller
                 objectName: "chatScroll"
+                relativeDrag:false
                 // Track pointer deltas. Prepending a page changes both originY and
                 // the thumb's size, invalidating an absolute pointer-to-thumb offset.
                 readonly property bool dragging:drag.pressed
@@ -1167,6 +1168,7 @@ ColumnLayout {
                 DraftEditor {
                     id: composer
                     suggestions:completions
+                    stylist:Chat; catalog:Session.account.emoji || []
                     ContextMenu.menu: EditMenu {
                         objectName:"composerContext"; editor:composer
                         pasteAction:()=>root.pasteClipboard()

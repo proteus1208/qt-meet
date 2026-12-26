@@ -7,11 +7,11 @@
 | Standard | 3 GB | 3 GB | 10 GB every 30 days |
 | Premium | 15 GB | 15 GB | Unlimited |
 
-These are decimal units. One GB is 1,000,000,000 bytes. Open **Pricing & gifts → Compare & edit plans** to edit both tiers side by side, including prices, network allowances, storage, pins, name emoji and the Premium frame. Leave network or pin fields empty for unlimited use. Zero disables that allowance. **Settings → Storage limits** also controls the cleanup policy. Uploads still count toward the sender’s storage limit even when the traffic is free.
+These are decimal units. One GB is 1,000,000,000 bytes. Open **Settings → Plans & limits** to edit both tiers side by side, including prices, network allowances, storage, pins, name emoji and the Premium frame. Leave network or pin fields empty for unlimited use. Zero disables that allowance. **Storage → Storage limits** also controls the cleanup policy. Uploads still count toward the sender’s storage limit even when the traffic is free.
 
 ### Choose what counts
 
-Open **Network usage** in the server sidebar or from **Users** or **Settings**. Switch a category on for **Counted** or off for **Free**, then select **Save rules**. Changes apply to future transfers and leave the current cycle’s usage intact. Existing grouped exemptions carry over. Changing the price or the allowance preserves the switches.
+Open **Network usage** in the server sidebar. Switch a category on for **Counted** or off for **Free**, then select **Save rules**. Changes apply to future transfers and leave the current cycle’s usage intact. Existing grouped exemptions carry over. Changing the price or the allowance preserves the switches.
 
 | Control | Traffic covered |
 |---|---|
@@ -88,7 +88,7 @@ Follow the [backup procedure](Publishing.md#upgrade-or-reinstall-1018) before up
 
 At expiry, cancellation or revocation, the free network and attachment limits take effect. Downgrading alone does not delete files. Subsequent uploads and scheduled cleanup follow the usual retention rules. Existing network usage in the current 30-day cycle still counts.
 
-The server removes excess message pins for the account in each conversation, preserving the user’s saved order. Each client also keeps the top pinned chats in its own local order. The free limit defaults to three. Administrators can change it in **Pricing & gifts → Compare & edit plans**. The Premium frame disappears and the plan’s name emoji setting applies.
+The server removes excess message pins for the account in each conversation, preserving the user’s saved order. Each client also keeps the top pinned chats in its own local order. The free limit defaults to three. Administrators can change it in **Settings → Plans & limits**. The Premium frame disappears and the plan’s name emoji setting applies.
 
 ## Presence
 
@@ -101,6 +101,20 @@ The server records the last time a user entered or left an active chat window. A
 - Choose a month and day in Settings for birthday reminders. Other approved users receive the reminder on that date. Blocked accounts are excluded. Clear the date to opt out.
 - **Wallet → Marketplace** groups offers by gift and lets you sort sellers by price within each edition. **Collection** displays each owned copy, with a price tag on listed copies. The server stores a price and listed quantity per seller and edition.
 - Right-click a message and choose **View thread**. Replies stay in the original chat. Click a date in that chat to jump to the first visible message on another day. The calendar uses the device time zone.
-- Under **Live streams**, select the ID beneath a channel name to change it. In the client, click the ID in **Live channels** to copy it and paste it in a chat. IDs use the **@live-** prefix. Renaming a channel ID invalidates previous links. Select **watching** in the viewer to see the current audience.
+- Under **Live streams**, select the ID beneath a channel name to change it. In the client, click the ID in **Live channels** to copy it and paste it in a chat. IDs use the **@live-** prefix. Renaming a channel ID invalidates previous links. The viewer shows the audience count.
 - In **Audit**, the **All** tab combines messages, attachments and available call and meeting audio. **Chat** shows the conversation. **Media & files** filters to attachments. **Meetings & calls** plays the individual audio tracks.
 - In **Home**, **Total coins** is the current wallet balance across all accounts. Added and spent cover the chosen period. Select **Refresh** to recalculate before the one-hour cache expires.
+
+## Member profiles and activity in schema 25
+
+- In **Users → Account → Badges**, add a title, text, photos and files to an award. Only the server administrator can edit awards. Signed-in members can read them on profiles. The recipient sees their own badges under **Wallet → My plan**. Back up the shared `blobs/notices` folder with the database. These attachments use server storage and are exempt from member storage and transfer limits.
+- **Settings → Activity levels** sets the XP weights for the whole network. Level 1 starts at zero. Moving from level *n* to the next level costs 100 × *n* XP. The default rates are 20 XP per active chat hour, 10 per metered GB and 5 per coin spent on purchases or fees. The transferred principal is excluded. Level 3 to 4 takes 300 XP, equivalent to 15 hours, 30 GB or 60 coins. Contributions add together. Changing rates recalculates existing progress from recorded history. Active chat time is sampled every 15 seconds starting with this version.
+- **Network usage** refreshes the current cycle for each member every five seconds. An unlimited account's bar is relative to the largest usage in the list. **Storage → Choose database** opens connection settings. Database size is cached for one minute.
+- In a multi-group, the owner can add a member as a tab. Selecting that tab opens a private conversation with the member. Admin news and direct messages to Admin also have separate tabs. The contents of direct conversations stay separate from group history.
+- Open a notice to move it earlier or later. The order controls both the board and the client window title.
+
+### Two-year inactivity cleanup
+
+Back up the database, attachments and configuration before upgrading. On upgrade, existing accounts receive a fresh two-year window because previous builds did not track all sign-ins. Signing in or remaining connected counts as use. The maintenance task skips online accounts and service identities. It checks up to 100 expired accounts per pass at startup and every 15 minutes.
+
+Expiry releases the username, returns owned gifts to server inventory, and removes the account, direct conversations, the member's messages and uploaded files. A stored blob remains if another file still references it. Rooms with other members stay available for an administrator to transfer to a new owner. A deleted multi-group's surviving rooms become independent. Existing backups and local copies are separate from server cleanup.

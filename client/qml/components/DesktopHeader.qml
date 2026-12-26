@@ -23,6 +23,8 @@ Rectangle {
     readonly property bool maximized: host.visibility === Window.Maximized
     readonly property real buttonWidth: 46
     readonly property real controlsWidth: buttons.width + toolsRow.width + 10
+    readonly property real announcementLeft:announcement.visible ? announcement.mapToItem(bar,0,0).x : -1
+    readonly property real announcementRight:announcementLeft+announcement.width
     readonly property color ink: (admin || multimedia) && theme.dark ? "#eef4ff" : theme.text
     implicitHeight: 40
     height: visible ? implicitHeight : 0
@@ -54,6 +56,16 @@ Rectangle {
             font.weight: Font.DemiBold
             elide: Text.ElideMiddle
         }
+        ActionButton {
+            id:announcement
+            objectName:"headerNoticeButton"; visible:ticker.visible
+            glyph:"announce"; ink:"#f04b5d"; kind:"quiet"; implicitHeight:32
+            // Reserve both counters at their longest width. Going from 9 to 10
+            // must not resize or restart the ticker.
+            Layout.preferredWidth:64+18*String(bar.notices.length).length
+            text:(ticker.current+1)+"/"+bar.notices.length
+            hint:qsTr("Read notice"); onClicked:bar.host.readNotice(bar.noticeId)
+        }
         Item {
             id: ticker
             objectName: "headerAnnouncement"
@@ -66,16 +78,19 @@ Rectangle {
             readonly property string titles: JSON.stringify(bar.notices.map(n=>[n.id,n.title]))
             readonly property real overflow: Math.max(0,banner.implicitWidth+32-width)
             readonly property real startX: overflow>0 ? 16 : (width-banner.implicitWidth)/2
-            function reset() {
-                cycle.stop()
-                current=0
+            readonly property bool playing:visible && width>0 && bar.host.visibility!==Window.Minimized
+            function reflow() {
+                dwell.stop()
+                trailing.stop()
+                pan.stop()
+                swap.stop()
                 banner.y=0
                 banner.x=startX
-                if (visible && width>0) cycle.start()
+                if (playing && (overflow>0 || bar.notices.length>1)) dwell.restart()
             }
-            onWidthChanged: Qt.callLater(reset)
-            onVisibleChanged: Qt.callLater(reset)
-            onTitlesChanged: Qt.callLater(reset)
+            onWidthChanged: Qt.callLater(reflow)
+            onPlayingChanged: Qt.callLater(reflow)
+            onTitlesChanged: { current=0; Qt.callLater(reflow) }
             Label {
                 id: banner
                 objectName: "noticeHeadline"
@@ -87,15 +102,32 @@ Rectangle {
                 font.weight: Font.Medium
                 color: bar.ink
             }
-            SequentialAnimation {
-                id:cycle
-                paused: bar.host.visibility===Window.Minimized
-                PauseAnimation { duration:1500 }
-                NumberAnimation {
-                    target:banner; property:"x"; to:ticker.startX-ticker.overflow
-                    duration:Math.round(ticker.overflow*1000/65)
+            // Measure only after the layout has settled. A hidden header has
+            // zero width, which would otherwise add a spurious pan to short titles.
+            Timer {
+                id:dwell
+                interval:1500
+                onTriggered:{
+                    if (!ticker.playing) return
+                    if (ticker.overflow<=0) {
+                        if (bar.notices.length>1) trailing.restart()
+                        return
+                    }
+                    pan.to=ticker.startX-ticker.overflow
+                    pan.duration=Math.max(1,Math.round(ticker.overflow*1000/65))
+                    pan.restart()
                 }
-                PauseAnimation { duration:1500 }
+            }
+            NumberAnimation {
+                id:pan; target:banner; property:"x"
+                onFinished:if (ticker.playing) trailing.restart()
+            }
+            Timer {
+                id:trailing; interval:1500
+                onTriggered:if (ticker.playing) swap.restart()
+            }
+            SequentialAnimation {
+                id:swap
                 NumberAnimation { target:banner; property:"y"; to:-ticker.height; duration:230; easing.type:Easing.InQuad }
                 ScriptAction { script: {
                     ticker.current=(ticker.current+1)%Math.max(1,bar.notices.length)
@@ -103,7 +135,7 @@ Rectangle {
                     banner.y=ticker.height
                 } }
                 NumberAnimation { target:banner; property:"y"; to:0; duration:250; easing.type:Easing.OutCubic }
-                onFinished: if (ticker.visible) cycle.start()
+                onFinished:Qt.callLater(ticker.reflow)
             }
             Repeater {
                 model: ticker.visible ? 2 : 0

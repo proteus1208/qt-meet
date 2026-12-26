@@ -23,7 +23,8 @@
         <file alias="qml/components/NoticeBoard.qml">../client/qml/components/NoticeBoard.qml</file>
         <file>qml/NoticeEditor.qml</file>
         <file>qml/PlansPage.qml</file>
-        <file>qml/AllowanceDialog.qml</file>
+        <file>qml/PlanSettings.qml</file>
+        <file alias="qml/components/DraftEditor.qml">../client/qml/components/DraftEditor.qml</file>
         <file>qml/NetworkUsagePage.qml</file>
         <file>qml/StorageDialog.qml</file>
         <file>qml/StoragePage.qml</file>

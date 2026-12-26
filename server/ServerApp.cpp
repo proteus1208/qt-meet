@@ -128,6 +128,10 @@ bool ServerApp::start()
 
 bool ServerApp::bindServices(const QSslConfiguration &ssl)
 {
+    if (m_firstDatabase) {
+        m_settings.database.postgres=m_storage->usesPostgres();
+        m_firstDatabase=false;
+    }
     m_http->setAutomation(m_chat.get(),m_sessions.get());
     registerHandlers();
 
@@ -145,7 +149,7 @@ bool ServerApp::bindServices(const QSslConfiguration &ssl)
                 m_activity->request(m_sessions->username(m_sessions->userOf(conn)));
                 m_dispatcher->dispatch(conn,frame);
             });
-    const auto traffic=[this](qint64 bytes,bool error){ m_activity->traffic(bytes,error); };
+    const auto traffic=[this](qint64 bytes,bool error,const QString &reason){ m_activity->traffic(bytes,error,reason); };
     connect(m_sessions.get(),&SessionRegistry::responseBytes,this,traffic);
     connect(m_http.get(),&HttpMediaServer::traffic,this,traffic);
     connect(m_sfu.get(),&Sfu::mediaUsage,this,[this](const QString &,quint64,const QString &,qint64 bytes) {
@@ -450,6 +454,7 @@ void ServerApp::buildComponents()
 {
     m_storage = std::make_unique<StorageManager>(databasePath());
     m_storage->setDatabase(m_settings.database);
+    if (m_firstDatabase) m_storage->tryPostgresFirst();
     m_storage->setMeetingScope(m_settings.tcpPort);
     m_sessions = std::make_unique<SessionRegistry>();
     auto *storage=m_storage.get();
@@ -488,9 +493,29 @@ void ServerApp::buildComponents()
         a->set_replacement_text(text.toStdString());
         m_sessions->sendTo(user,e);
     });
+    connect(m_sessions.get(),&SessionRegistry::userOnline,storage,[storage](UserId id) {
+        storage->recordActivity({id});
+    });
+    auto *focus=new QTimer(storage);
+    connect(focus,&QTimer::timeout,storage,[this,storage] {
+        if (!m_running || storage!=m_storage.get()) return;
+        const auto members=m_sessions->onlineUsers();
+        QSet<UserId> active;
+        for (const auto id:members) if (m_sessions->chatActive(id)) active.insert(id);
+        if (!members.isEmpty()) storage->recordActivity(members,active,15);
+    });
+    focus->start(15000);
     auto *maintenance=new QTimer(storage);
     const auto sweep=[this,storage] {
-        if (m_running && storage==m_storage.get()) storage->storageReport(StorageManager::Automatic);
+        if (!m_running || storage!=m_storage.get()) return;
+        QStringList online;
+        for (auto id:m_sessions->onlineUsers()) online.append(QString::number(id));
+        storage->account(0,{{"op","EXPIRE_INACTIVE"},{"online",online}},true).then(storage,[](const QVariantMap &result) {
+            if (result.contains("error")) qWarning("Inactive account cleanup rolled back");
+            else if (!result["expired"].toList().isEmpty())
+                qInfo() << "Expired inactive accounts" << result["expired"].toList().size();
+        });
+        storage->storageReport(StorageManager::Automatic);
     };
     connect(maintenance,&QTimer::timeout,storage,sweep);
     maintenance->start(15*60*1000);

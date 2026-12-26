@@ -22,6 +22,7 @@
         <file>qml/ChannelWatchView.qml</file>
         <file>qml/ChatPage.qml</file>
         <file>qml/components/NoticeBoard.qml</file>
+        <file>qml/components/MemberAwards.qml</file>
         <file>qml/components/AvatarCrop.qml</file>
         <file>qml/components/PressFeedback.qml</file>
         <file>qml/components/PanelSurface.qml</file>

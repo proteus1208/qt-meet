@@ -47,6 +47,7 @@ public:
     bool    trayAvailable() const;
 
     /// Bind the QML ApplicationWindow / QQuickWindow so raise/hide work.
+    Q_INVOKABLE bool protectVideo(QObject *windowObject,bool protect);
     Q_INVOKABLE QRect snapArea(QObject *windowObject) const;
     Q_INVOKABLE void setMaximized(QObject *windowObject, bool maximized);
     Q_INVOKABLE void installFrame(QObject *windowObject, QObject *bar);

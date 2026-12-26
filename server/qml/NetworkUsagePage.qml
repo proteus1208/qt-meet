@@ -9,7 +9,16 @@ ColumnLayout {
     id: page
     objectName: "networkUsagePage"
     readonly property Theme theme: Theme {}
-    signal pricingRequested()
+    property var usage:[]
+    Timer {
+        running:page.visible && Admin.running; repeat:true; triggeredOnStart:true; interval:5000
+        onTriggered:Admin.refreshUsage()
+    }
+    Connections {
+        target:Admin
+        function onUsageReady(rows) { page.usage=rows }
+        function onRunningChanged() { if (!Admin.running) page.usage=[] }
+    }
     property var saved: ({})
     property var draft: ({})
     property string pending: ""
@@ -70,10 +79,7 @@ ColumnLayout {
                       (page.premiumAllowance<0 ? qsTr("    /    Premium · Unlimited") : qsTr("    /    Premium · %1 GB every 30 days").arg(page.premiumAllowance/1e9))
             }
         }
-        ActionButton {
-            glyph: "coin"; text: qsTr("Pricing & usage"); enabled: Admin.running && !page.pending
-            onClicked: page.pricingRequested()
-        }
+        ActionButton { glyph:"refresh"; hint:qsTr("Refresh usage"); enabled:Admin.running; onClicked:Admin.refreshUsage() }
     }
     component Rule: RowLayout {
         id: row
@@ -123,6 +129,44 @@ ColumnLayout {
         contentWidth: availableWidth
         ColumnLayout {
             width: scroller.availableWidth-10; spacing: 13
+            Rectangle {
+                Layout.fillWidth:true; implicitHeight:users.height+64; radius:14; color:page.theme.surface; border.color:page.theme.border
+                Label { x:16; y:12; text:qsTr("Member usage · current 30 days"); font.weight:Font.DemiBold; font.pixelSize:16 }
+                ListView {
+                    id:users; objectName:"memberTraffic"
+                    x:16; y:44; width:parent.width-25; clip:true; height:Math.min(240,Math.max(48,count*48))
+                    // Retain the viewport and the grabbed thumb during periodic refresh.
+                    model:page.usage.length
+                    ScrollBar.vertical:ChatScrollBar {}
+                    Label { visible:!users.count; anchors.centerIn:parent; text:qsTr("No approved members"); color:page.theme.textMuted }
+                    delegate: RowLayout {
+                        id:member
+                        required property int index
+                        readonly property var modelData:page.usage[index] || ({name:"",used:0,cap:-1})
+                        width:users.width-18; height:48; spacing:16
+                        readonly property real used:Number(modelData.used)
+                        readonly property real cap:Number(modelData.cap)
+                        readonly property real fraction:Math.min(1,used/Math.max(1,cap<0 ? Number(page.usage[0]?.used||0) : cap))
+                        Label { Layout.preferredWidth:Math.min(166,member.width*.26); text:member.modelData.name; elide:Text.ElideRight; textFormat:Text.PlainText }
+                        Rectangle {
+                            Layout.fillWidth:true; height:8; radius:4; color:page.theme.surfaceAlt
+                            Rectangle {
+                                height:8; radius:4; width:parent.width*member.fraction
+                                color:member.cap<0 ? "#9873f5" : member.fraction>.9 ? page.theme.danger : page.theme.accent
+                                Behavior on width {NumberAnimation {duration:180}}
+                            }
+                        }
+                        Label {
+                            Layout.preferredWidth:166; horizontalAlignment:Text.AlignRight; color:page.theme.textMuted
+                            text:(member.used<1e9 ? (member.used/1e6).toFixed(2)+" MB" : (member.used/1e9).toFixed(2)+" GB")+" / "+
+                                (member.cap<0 ? "∞" : member.cap/1e9+" GB")
+                            ToolTip.visible:barInfo.hovered
+                            ToolTip.text:member.cap<0 ? qsTr("Unlimited · relative to highest usage") : Math.round(member.fraction*100)+"%"
+                            HoverHandler {id:barInfo}
+                        }
+                    }
+                }
+            }
             RowLayout {
                 Layout.fillWidth: true; spacing: 12
                 RuleGroup {

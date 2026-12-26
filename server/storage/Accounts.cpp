@@ -1,6 +1,7 @@
 #include "Accounts.h"
 #include "ChatSearch.h"
 #include "ChatSpaces.h"
+#include <cmath>
 #include <QUuid>
 #include <QRegularExpression>
 #include <QJsonDocument>
@@ -178,7 +179,7 @@ qint64 networkUsage(QSqlDatabase db,qint64 uid,const QString &key)
 
 List receipts(QSqlDatabase db,qint64 owner)
 {
-    return rows(db,"SELECT r.item,r.quantity,r.received_ms,u.display_name AS sender FROM gift_receipts r "
+    return rows(db,"SELECT r.item,r.quantity,r.received_ms,r.sender_id,u.username,u.display_name AS sender FROM gift_receipts r "
                    "JOIN users u ON u.id=r.sender_id WHERE owner_id=? ORDER BY r.id DESC LIMIT 500",{owner});
 }
 
@@ -213,6 +214,8 @@ List collections(QSqlDatabase db,qint64 uid)
     auto flush=[&] {
         if (group.isEmpty()) return;
         group["chats"]=ids;
+        if (group["mine"].toBool() || group["following"].toBool())
+            group["tabs"]=rows(db,"SELECT u.id,u.username,u.display_name FROM collection_tabs t JOIN users u ON u.id=t.uid WHERE t.collection_id=? AND u.approved=1 AND u.service='' ORDER BY lower(u.display_name)",{group["id"]});
         if (group["mine"].toBool())
             group["members"]=rows(db,"SELECT u.id,u.username,u.display_name FROM collection_members m JOIN users u ON u.id=m.uid WHERE m.collection_id=? AND u.service='' ORDER BY lower(u.display_name)",{group["id"]});
         result.append(group);
@@ -243,6 +246,7 @@ void editCollection(QSqlDatabase db,qint64 uid,const Map &request)
         if (!value(db,"SELECT 1 FROM collection_members WHERE collection_id=? AND uid=?",{id,peer}).toBool()) throw denied;
         for (const auto table:{"chat_writers","chat_reads","conversation_members"})
             run(db,QString("DELETE FROM %1 WHERE user_id=? AND conversation_id IN (SELECT conversation_id FROM chat_spaces WHERE parent_group=?)").arg(table),{peer,id});
+        run(db,"DELETE FROM collection_tabs WHERE collection_id=? AND uid=?",{id,peer});
         run(db,"DELETE FROM collection_members WHERE collection_id=? AND uid=?",{id,peer});
     };
     if (action=="follow") {
@@ -251,6 +255,13 @@ void editCollection(QSqlDatabase db,qint64 uid,const Map &request)
     }
     if (action=="leave" || action=="unfollow") return leave(uid);
     if (id && value(db,"SELECT owner_id FROM collections WHERE id=?",{id}).toLongLong()!=uid) throw denied;
+    if (id && (action=="tab" || action=="untab")) {
+        const auto peer=request.value("peer").toLongLong();
+        if (action=="untab") run(db,"DELETE FROM collection_tabs WHERE collection_id=? AND uid=?",{id,peer});
+        else if (!run(db,"INSERT INTO collection_tabs SELECT collection_id,uid FROM collection_members WHERE collection_id=? AND uid=? ON CONFLICT DO NOTHING",{id,peer}).numRowsAffected())
+            throw QString("Choose a member without a tab.");
+        return;
+    }
     if (id && action=="remove") return leave(request.value("peer").toLongLong());
     if (id && action=="delete") {
         run(db,"DELETE FROM collections WHERE id=?",{id});
@@ -285,6 +296,33 @@ void editCollection(QSqlDatabase db,qint64 uid,const Map &request)
     }
 }
 
+List publications(QSqlDatabase db,qint64 owner)
+{
+    auto list=rows(db,"SELECT id,title,body,attachments,updated_ms FROM notices WHERE badge_user=? ORDER BY position,updated_ms DESC,id DESC",{owner});
+    for (auto &entry:list) {
+        auto item=entry.toMap();
+        item["attachments"]=QJsonDocument::fromJson(item["attachments"].toByteArray()).toVariant().toList();
+        entry=item;
+    }
+    return list;
+}
+
+// Recalculate from durable, non-overlapping inputs. Changing the rates does
+// not rewrite balances, usage records or the member's subscription.
+Map level(QSqlDatabase db,qint64 uid)
+{
+    auto q=run(db,R"(SELECT focus_seconds,prior_bytes+
+        (SELECT coalesce(sum(volume),0) FROM monthly_usage WHERE uid=u.id AND kind NOT IN ('images','videos')),
+        (SELECT coalesce(sum(-delta),0) FROM credit_log WHERE uid=u.id AND delta<0 AND reason NOT LIKE 'Sent to %'),
+        p.xp_hour,p.xp_gb,p.xp_coin FROM users u CROSS JOIN plan_price p WHERE u.id=? AND p.id=1)",{uid});
+    if (!q.next()) return {};
+    const double xp=q.value(0).toDouble()*q.value(3).toDouble()/3600.
+        + q.value(1).toDouble()*q.value(4).toDouble()/1e9 + q.value(2).toDouble()*q.value(5).toDouble()/100.;
+    // Level n costs 100*n XP. The closed form avoids a loop for large balances.
+    const qint64 n=qint64((1.+std::sqrt(1.+xp*0.08))/2.);
+    return {{"number",n},{"xp",xp},{"progress",xp-50.*n*(n-1)},{"needed",100.*n}};
+}
+
 Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
 {
     Map out;
@@ -295,16 +333,16 @@ Map snapshot(QSqlDatabase db,qint64 uid,qint64 now)
         if (!rights.isEmpty()) out["permissions"]=rights.first();
         out["premium"]=out.value("until_ms").toLongLong()>now;
         out["receipts"]=receipts(db,uid);
+        out["awards"]=publications(db,uid);
+        out["level"]=level(db,uid);
         out["collections"]=collections(db,uid);
         out["history"]=rows(db,"SELECT delta/100.0 AS delta,reason,stamp FROM credit_log WHERE uid=? ORDER BY id DESC LIMIT 30",{uid});
     }
-    const auto plan=rows(db,"SELECT price,monthly_bytes,shared_mode,reset_price,free_mask,storage_free,storage_premium,meeting_days,grace_hours,cleanup_auto,pins_free,pins_premium,net_premium,badge_free,badge_premium,frame_premium,announcement,credit_fee FROM plan_price WHERE id=1").first().toMap();
-    auto board=rows(db,"SELECT id,title,body,attachments,updated_ms FROM notices ORDER BY updated_ms DESC,id DESC");
-    for (auto &entry:board) {
-        auto notice=entry.toMap();
-        notice["attachments"]=QJsonDocument::fromJson(notice["attachments"].toByteArray()).toVariant().toList();
-        entry=notice;
-    }
+    const auto plan=rows(db,"SELECT price,monthly_bytes,shared_mode,reset_price,free_mask,storage_free,storage_premium,meeting_days,grace_hours,cleanup_auto,pins_free,pins_premium,net_premium,badge_free,badge_premium,frame_premium,announcement,credit_fee,xp_hour,xp_gb,xp_coin FROM plan_price WHERE id=1").first().toMap();
+    const auto board=publications(db,0);
+    out["xpHour"]=plan["xp_hour"];
+    out["xpGB"]=plan["xp_gb"];
+    out["xpCoin"]=plan["xp_coin"];
     out["notices"]=board;
     // Keep the title available to clients with the original single-line header.
     out["announcement"]=board.isEmpty() ? QStringLiteral("") : board.first().toMap()["title"].toString();
@@ -548,6 +586,7 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                            "JOIN users u ON u.id=s.owner_id WHERE u.service='news' ON CONFLICT DO NOTHING",{id});
                 } else if (action=="RESET") {
                     const auto key=QString::number(cycleStart(db,id,now));
+                    run(db,"UPDATE users SET prior_bytes=prior_bytes+? WHERE id=?",{networkUsage(db,id,key),id});
                     run(db,"DELETE FROM monthly_usage WHERE uid=? AND period=?",{id,key});
                     run(db,"UPDATE wallets SET cycle_start=? WHERE uid=?",{now,id});
                     notify(id,"An administrator restored your network allowance. Your next refresh is in 30 days.");
@@ -587,6 +626,78 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
             }
             result.state={{"changed",changed},{"owners",owners}};
             result.broadcast=action=="DELETE" || action=="SKIP";
+        } else if (admin && !uid && op=="EXPIRE_INACTIVE") {
+            // Compare calendar years, including leap years. Never expire service
+            // identities, currently signed-in members or an undated account.
+            const auto cutoff=QDateTime::fromMSecsSinceEpoch(now,QTimeZone::utc()).addYears(-2).toMSecsSinceEpoch();
+            const auto online=r.value("online").toStringList();
+            QStringList hashes;
+            List expired;
+            const auto inactive=rows(db,"SELECT id FROM users WHERE service='' AND created_ms>0 AND created_ms<=? AND last_use<=? AND last_active_ms<=? ORDER BY id LIMIT 100",
+                                     {cutoff,cutoff,cutoff});
+            for (const auto &entry:inactive) {
+                const auto id=entry.toMap()["id"].toLongLong();
+                if (online.contains(QString::number(id))) continue;
+                for (const auto &g:rows(db,"SELECT item,owned FROM inventory WHERE seller=? AND owned>0",{id})) {
+                    const auto gift=g.toMap();
+                    if (run(db,"UPDATE inventory SET owned=owned+? WHERE item=? AND seller=0",{gift["owned"],gift["item"]}).numRowsAffected()!=1)
+                        throw failure;
+                }
+                for (const auto &badge:publications(db,id))
+                    for (const auto &a:badge.toMap()["attachments"].toList())
+                        removedAssets.append(a.toMap()["asset"].toString());
+                run(db,"DELETE FROM notices WHERE badge_user=?",{id});
+                for (const auto &file:rows(db,"SELECT DISTINCT sha256 FROM files WHERE owner=? AND sha256 IS NOT NULL",{id})) {
+                    const auto hash=file.toMap()["sha256"].toString();
+                    hashes.append(hash);
+                    run(db,"INSERT INTO blob_cleanup(sha256,due_ms) VALUES(?,?) ON CONFLICT(sha256) DO UPDATE SET due_ms=excluded.due_ms",{hash,now});
+                }
+                run(db,"DELETE FROM admin_uploads WHERE file_id IN (SELECT file_id FROM files WHERE owner=?)",{id});
+                run(db,"UPDATE messages SET file_id=NULL,text='Attachment expired' WHERE file_id IN (SELECT file_id FROM files WHERE owner=?)",{id});
+                run(db,"DELETE FROM files WHERE owner=?",{id});
+                run(db,"UPDATE meetings SET host=NULL WHERE host=?",{id});
+                // Leave occupied rooms in the existing "owner stepping down" flow.
+                // The detached owner is a non-login placeholder shared across expired
+                // accounts. It never inherits membership or access to the messages.
+                if (value(db,"SELECT 1 FROM chat_spaces s JOIN conversation_members m ON m.conversation_id=s.conversation_id "
+                             "WHERE s.owner_id=? AND m.user_id<>? LIMIT 1",{id,id}).toBool()) {
+                    auto placeholder=value(db,"SELECT id FROM users WHERE service='vacant' LIMIT 1");
+                    if (!placeholder.isValid()) {
+                        run(db,"INSERT INTO users(username,display_name,password_hash,salt,created_ms,approved,service,restricted_until) "
+                               "VALUES(?,'Former owner',?,?,?,0,'vacant',-1)",
+                            {"vacant_"+QUuid::createUuid().toString(QUuid::Id128),QByteArray("disabled"),QByteArray("disabled"),now});
+                        placeholder=value(db,"SELECT id FROM users WHERE service='vacant' LIMIT 1");
+                    }
+                    run(db,"UPDATE chat_spaces SET owner_id=?,departing=1 WHERE owner_id=? AND EXISTS "
+                           "(SELECT 1 FROM conversation_members m WHERE m.conversation_id=chat_spaces.conversation_id AND m.user_id<>?)",
+                           {placeholder,id,id});
+                }
+                const auto rooms=rows(db,"SELECT conversation_id AS room FROM chat_spaces WHERE owner_id=? UNION "
+                    "SELECT c.id FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id WHERE c.kind=? AND m.user_id=?",
+                    {id,int(ConversationRecord::Kind::Direct),id});
+                for (const auto &room:rooms) {
+                    const auto key=room.toMap()["room"];
+                    run(db,"DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?)",{key});
+                    for (const auto table:{"chat_reads","audit_deleted","audit_rooms"})
+                        run(db,QString("DELETE FROM %1 WHERE conversation_id=?").arg(table),{key});
+                    run(db,"DELETE FROM conversations WHERE id=?",{key});
+                }
+                run(db,"DELETE FROM reactions WHERE user_id=? OR message_id IN (SELECT id FROM messages WHERE from_user=? OR recipient=?)",{id,id,id});
+                run(db,"DELETE FROM messages WHERE from_user=? OR recipient=?",{id,id});
+                run(db,"DELETE FROM audit_deleted WHERE author_id=?",{id});
+                run(db,"DELETE FROM collections WHERE owner_id=?",{id});
+                run(db,"DELETE FROM blocked_peers WHERE user_id=? OR peer=?",{id,id});
+                run(db,"DELETE FROM gift_receipts WHERE owner_id=? OR sender_id=?",{id,id});
+                run(db,"DELETE FROM inventory WHERE seller=?",{id});
+                for (const auto table:{"chat_reads","chat_writers","chat_applications","cleared_chats"})
+                    run(db,QString("DELETE FROM %1 WHERE user_id=?").arg(table),{id});
+                for (const auto table:{"collection_members","wallets","monthly_usage","credit_log","purchase_keys"})
+                    run(db,QString("DELETE FROM %1 WHERE uid=?").arg(table),{id});
+                run(db,"DELETE FROM users WHERE id=? AND service=''",{id});
+                expired.append(id);
+            }
+            result.state={{"expired",expired},{"hashes",hashes}};
+            result.broadcast=!expired.isEmpty();
         } else if (op=="TICK" && admin) {
             // Claim each paid-through date once, in the transaction that writes the DM.
             for (const auto &entry:rows(db,"SELECT uid,until_ms,renewal,credits FROM wallets WHERE until_ms>? AND until_ms<=? "
@@ -624,10 +735,25 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 msg.set_text(text.toStdString());
                 result.notices.append({UserId(target),msg});
             }
+        } else if (admin && !uid && op=="XP_RATES") {
+            run(db,"UPDATE plan_price SET xp_hour=?,xp_gb=?,xp_coin=? WHERE id=1",
+                {number(r,"xpHour",1,100000),number(r,"xpGB",1,100000),number(r,"xpCoin",1,100000)});
+            result.broadcast=true;
+        } else if (admin && !uid && op=="NOTICE_ORDER") {
+            const auto ids=r.value("ids").toStringList();
+            if (ids.size()!=value(db,"SELECT count(*) FROM notices WHERE badge_user=0").toInt()
+                || QSet<QString>(ids.begin(),ids.end()).size()!=ids.size()) throw QString("Refresh the notice board.");
+            for (int i=0;i<ids.size();++i)
+                if (run(db,"UPDATE notices SET position=? WHERE id=? AND badge_user=0",{i+1,ids[i]}).numRowsAffected()!=1)
+                    throw QString("The notice board has changed.");
+            result.broadcast=true;
         } else if (admin && !uid && (op=="NOTICE_SAVE" || op=="NOTICE_DELETE")) {
+            const qint64 owner=r.value("badgeUser").toLongLong();
+            if (owner && !value(db,"SELECT 1 FROM users WHERE id=? AND service=''",{owner}).toBool())
+                throw QString("Select a member.");
             auto id=r.value("id").toString();
             const bool create=id.isEmpty();
-            const auto old=value(db,"SELECT attachments FROM notices WHERE id=?",{id});
+            const auto old=value(db,"SELECT attachments FROM notices WHERE id=? AND badge_user=?",{id,owner});
             if (!create && !old.isValid()) throw QString("This notice no longer exists.");
             for (const auto &attachment:QJsonDocument::fromJson(old.toByteArray()).toVariant().toList())
                 removedAssets.append(attachment.toMap()["asset"].toString());
@@ -639,7 +765,7 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 const auto body=r.value("body",QStringLiteral("")).toString().trimmed();
                 if (title.isEmpty() || title.size()>300 || body.size()>5000)
                     throw QString("Use a title of 1–300 characters and up to 5,000 characters of text.");
-                if (create && value(db,"SELECT count(*) FROM notices").toInt()>=50)
+                if (create && value(db,"SELECT count(*) FROM notices WHERE badge_user=?",{owner}).toInt()>=50)
                     throw QString("Remove an older notice before adding another. The board holds 50 notices.");
                 const auto files=r.value("attachments").toList();
                 if (files.size()>16) throw QString("Choose up to 16 attachments.");
@@ -653,10 +779,14 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 }
                 const auto data=QJsonDocument::fromVariant(files).toJson(QJsonDocument::Compact);
                 if (create) id=QUuid::createUuid().toString(QUuid::WithoutBraces);
-                run(db,"INSERT INTO notices(id,title,body,attachments,updated_ms) VALUES(?,?,?,?,?) "
+                run(db,"INSERT INTO notices(id,title,body,attachments,updated_ms,badge_user) VALUES(?,?,?,?,?,?) "
                        "ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,"
                        "attachments=excluded.attachments,updated_ms=excluded.updated_ms",
-                    {id,title,body.isEmpty()?QStringLiteral(""):body,QString::fromUtf8(data),now});
+                    {id,title,body.isEmpty()?QStringLiteral(""):body,QString::fromUtf8(data),now,owner});
+            }
+            if (owner) {
+                result.state["badgeUser"]=owner;
+                result.state["awards"]=publications(db,owner);
             }
             result.broadcast=true;
         } else if (admin && !uid && op=="FEE") {
@@ -799,6 +929,7 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                     throw QString("A reset is not needed for this account.");
                 changeCredits(uid,-expected,"Network allowance reset");
             }
+            run(db,"UPDATE users SET prior_bytes=prior_bytes+? WHERE id=?",{networkUsage(db,uid,key),uid});
             run(db,"DELETE FROM monthly_usage WHERE uid=? AND period=?",{uid,key});
             run(db,"UPDATE wallets SET cycle_start=? WHERE uid=?",{now,uid});
             notify(uid,admin ? QString("Your network allowance was reset by an administrator. A new 30-day period has started.")
@@ -832,6 +963,8 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 result.state["items"]=rows(db,"SELECT c.id,c.title,c.asset,c.media,i.owned FROM inventory i "
                     "JOIN collectibles c ON c.id=i.item WHERE i.seller=? AND i.owned>0 ORDER BY c.id DESC",{target});
                 result.state["receipts"]=receipts(db,target);
+                result.state["awards"]=publications(db,target);
+                result.state["level"]=level(db,target);
             } else {
                 const auto key=r.value("key").toString();
                 if (key.isEmpty() || key.size()>64 || run(db,"INSERT INTO purchase_keys(uid,request_id) VALUES(?,?) "
@@ -900,7 +1033,7 @@ Change execute(QSqlDatabase db,UserId user,const Map &r,bool admin)
                 result.broadcast=true;
             }
         } else throw QString("Unknown account action.");
-        if (op!="TICK" && op!="BULK" && op!="GIFT_PROFILE") result.state=snapshot(db,uid,now);
+        if (op!="TICK" && op!="EXPIRE_INACTIVE" && op!="BULK" && op!="GIFT_PROFILE") result.state.insert(snapshot(db,uid,now));
         if (!removedAssets.isEmpty()) result.state["removedAssets"]=removedAssets;
         if (!db.commit()) throw failure;
     } catch (const QString &error) {

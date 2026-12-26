@@ -25,11 +25,16 @@ public:
     ~StorageManager() override;
 
     void setDatabase(const DatabaseSettings &settings) { m_database = settings; }
+    void tryPostgresFirst() { m_tryPostgres=true; }
+    bool usesPostgres() const { return m_database.postgres; }
     // Read after the start future has completed.
     QString schemaStatus() const { return m_schemaStatus; }
     QFuture<bool> start(bool initialize = true);     // spawns the thread, opens the db, applies migrations
     void          stop();
 
+    QFuture<bool> recordActivity(QList<UserId> online,QSet<UserId> active={},int seconds=0);
+    QFuture<qint64> databaseSize();
+    QFuture<QVariantList> usageRows();
     QFuture<QVariantMap> account(UserId user, const QVariantMap &request = {}, bool localAdmin = false);
     QFuture<bool> admitCall(UserId caller,UserId other);
     QFuture<bool> meter(UserId user, const QString &kind, qint64 count, qint64 bytes, bool checkOnly = false);
@@ -113,6 +118,7 @@ private:
     QString m_schemaStatus;
     void closeDatabase();
 
+    bool m_tryPostgres=false;
     DatabaseSettings m_database;
     QString m_databasePath;
     QString m_connectionName;

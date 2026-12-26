@@ -13,6 +13,15 @@ Page {
     readonly property var channel:Call.channels.find(c=>c.id===sessionCall.channelId) || ({})
     title: sessionCall.channelName || qsTr("Live channel")
     readonly property var host: Window.window
+    readonly property bool restricted: !sessionCall?.recordingAllowed || channel.recordingAllowed===false
+    property bool shielded:false
+    function guard() {
+        if (host) shielded=Shell.protectVideo(host,restricted)
+    }
+    onRestrictedChanged: guard()
+    onHostChanged: if (host) Qt.callLater(guard)
+    Component.onCompleted: guard()
+    Component.onDestruction: if (host) Shell.protectVideo(host,false)
     property bool showing: true
     readonly property bool chrome: showing || controls.interacting || !sessionCall.channelVideo || !picture.sourceRect.width
     background: Rectangle { color: "#080910" }
@@ -26,7 +35,7 @@ Page {
         objectName: "channelPicture"
         anchors.fill: parent
         fillMode: VideoOutput.PreserveAspectFit
-        visible: page.sessionCall.channelVideo
+        visible: page.sessionCall.channelVideo && (!page.restricted || page.shielded)
     }
     // There is one SFU publisher. Never open a local media player on the feed URL.
     Repeater {
@@ -48,7 +57,7 @@ Page {
         }
         Label {
             color: "#d3d7e5"; font.pixelSize: 15; anchors.horizontalCenter: parent.horizontalCenter
-            text: picture.visible ? qsTr("Waiting for the live stream…") : qsTr("Live audio")
+            text: page.restricted && !page.shielded && page.sessionCall.channelVideo ? qsTr("Screen capture protection is unavailable on this device.") : picture.visible ? qsTr("Waiting for the live stream…") : qsTr("Live audio")
         }
     }
     MouseArea {

@@ -78,7 +78,10 @@ public:
         m_settings.rtcPortMin=low;
         m_settings.rtcPortMax=high;
     }
-    void setDatabase(const DatabaseSettings &db) { if (!m_running && !m_starting) m_settings.database = db; }
+    void preferPostgresOnInstall() { m_firstDatabase=true; m_settings.database.postgres=true; }
+    void setDatabase(const DatabaseSettings &db) {
+        if (!m_running && !m_starting) { m_settings.database = db; m_firstDatabase=false; }
+    }
 
 Q_SIGNALS:
     void runningChanged();
@@ -99,6 +102,7 @@ private:
     QSslConfiguration loadSsl() const;
     QString           databasePath() const;
 
+    bool m_firstDatabase=false;
     ServerSettings m_settings;
     std::unique_ptr<ActivityHistory> m_activity;
     bool           m_running = false;

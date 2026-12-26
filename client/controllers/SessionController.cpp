@@ -436,6 +436,7 @@ void SessionController::requestGifts(qint64 peer)
             if (res.error().empty())
                 data=QJsonDocument::fromJson(QByteArray::fromStdString(res.state_json())).toVariant().toMap();
         } catch (const std::exception &) {}
+        Q_EMIT distinctionsReady(peer,data["awards"].toList(),data["level"].toMap());
         Q_EMIT giftsReady(peer,data["items"].toList(),data["receipts"].toList());
     });
     watcher->setFuture(m_network->request(e));

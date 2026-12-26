@@ -119,6 +119,7 @@ AppDialog {
                     ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
                     ScrollBar.vertical:ChatScrollBar {}
                     DraftEditor {
+                        stylist:Chat; catalog:Session.account.emoji || []
                         id:input; objectName:"threadInput"; suggestions:replySuggestions
                         placeholderText:qsTr("Reply in thread"); padding:8
                         background:Rectangle { radius:10; color:panel.dialogTheme.bg; border.color:input.activeFocus?panel.dialogTheme.accent:panel.dialogTheme.border }

@@ -12,6 +12,14 @@ Item {
     objectName:"auditPage"
     readonly property Theme theme: Theme {}
     property var catalog: []
+    readonly property var people: {
+        const map={}
+        for (const person of Admin.onlineUsers) map[person.id]=person
+        return map
+    }
+    function person(id,fallback) {
+        return people[id] || {id:Number(id)||0,name:fallback||qsTr("Member")}
+    }
     property int category:4
     property double fromMs:0
     property double untilMs:0
@@ -24,7 +32,7 @@ Item {
         const cutoff=next && results.length ? Number(results[results.length-1].sent) : Infinity
         const voices=recordings.filter(r=>inRange(Number(r.date)) && Number(r.date)<=cutoff &&
               (!term || (r.user+" "+r.kind+" "+r.room).toLowerCase().includes(term)))
-          .map(r=>({record:r,author:qsTr("User #%1").arg(r.user),authorId:r.user,sent:r.date,
+          .map(r=>({record:r,author:page.person(r.user,qsTr("User #%1").arg(r.user)).name,authorId:r.user,sent:r.date,
                     body:(r.kind==="calls"?qsTr("Call audio"):qsTr("Meeting audio"))+"   ·   #"+r.room}))
         return results.concat(voices).sort((a,b)=>Number(a.sent)-Number(b.sent))
     }
@@ -239,6 +247,7 @@ Item {
                 color:current?page.theme.accentSoft:page.theme.surface
                 RowLayout {
                     anchors.fill:parent; anchors.margins:12; spacing:14
+                    UserAvatar { size:38; person:page.person(track.modelData.user,"") }
                     ActionButton {
                         text:track.playing?qsTr("Pause"):qsTr("Play"); kind:"selected"
                         onClicked:{
@@ -250,7 +259,7 @@ Item {
                     ColumnLayout {
                         Layout.fillWidth:true
                         Label {
-                            text:(track.modelData.kind==="calls"?qsTr("Call"):qsTr("Meeting"))+" · "+qsTr("User #%1").arg(track.modelData.user)
+                            text:(track.modelData.kind==="calls"?qsTr("Call"):qsTr("Meeting"))+" · "+page.person(track.modelData.user,qsTr("User #%1").arg(track.modelData.user)).name
                             font.weight:Font.DemiBold
                         }
                         Label { text:"#"+track.modelData.room+" · "+Math.ceil(track.modelData.bytes/1024)+" KB"; color:page.theme.textMuted; font.pixelSize:12 }
@@ -334,7 +343,7 @@ Item {
                         }
                         contentItem: RowLayout {
                             spacing: 8
-                            Avatar { size:34; name:room.modelData.title || page.kind(room.modelData); seed:Number(room.modelData.id) }
+                            UserAvatar { size:34; person:page.person(room.modelData.peer,room.modelData.title || page.kind(room.modelData)) }
                             ColumnLayout {
                                 Layout.fillWidth:true
                                 spacing: 4
@@ -402,7 +411,7 @@ Item {
             }
             Rectangle {
                 Layout.fillWidth: true; Layout.fillHeight: true
-                color: page.theme.chatBg
+                color: page.theme.chatBg; radius:page.theme.radius
                 Image { anchors.fill: parent; fillMode: Image.Tile; visible:page.category===0; source: "theme/ChatPattern.svg"; opacity: page.theme.dark ? 0.12 : 0.2 }
                 ListView {
                     id: entries
@@ -423,8 +432,8 @@ Item {
                         id:auditRow
                         Rectangle {
                             required property var modelData
-                            width:entries.width-16; height:70
-                            radius:8; color: hover.hovered ? page.theme.accentSoft : page.theme.surface
+                            width:Math.max(0,entries.width-16); height:70
+                            radius:page.theme.radius; color: hover.hovered ? page.theme.accentSoft : page.theme.surface
                             HoverHandler { id:hover; cursorShape:Qt.PointingHandCursor }
                             TapHandler {
                                 onTapped: {
@@ -437,7 +446,7 @@ Item {
                             }
                             RowLayout {
                                 anchors.fill:parent; anchors.margins:10; spacing:12
-                                Avatar { seed:Number(modelData.authorId); name:modelData.author; size:40 }
+                                UserAvatar { person:page.person(modelData.authorId,modelData.author); size:40 }
                                 ColumnLayout {
                                     Layout.fillWidth:true; spacing:4
                                     Label { Layout.fillWidth:true; elide:Text.ElideRight; textFormat:Text.PlainText; font.weight:Font.DemiBold
@@ -479,26 +488,27 @@ Item {
                         }
                         readonly property string emojiImage:!modelData.attachment ? Emoji.source((modelData.body||"").trim(),page.catalog) : ""
                         readonly property bool outgoing: modelData.username===page.primaryAuthor
-                        Avatar {
+                        UserAvatar {
                             id: face; visible:entry.last
                             size: 34
-                            seed: Number(entry.modelData.authorId)
-                            name: entry.modelData.author
+                            person:page.person(entry.modelData.authorId,entry.modelData.author)
                             anchors.bottom: parent.bottom
                             x: entry.outgoing ? parent.width-width : 0
                         }
                         // Measure unwrapped text independently of the bubble. Its children
                         // wrap and elide to the chosen width and cannot size their parent.
-                        TextMetrics { id: nameMeasure; font: author.font; text: entry.first ? author.text : "" }
-                        TextMetrics { id: textMeasure; font: body.font; text: entry.emojiImage ? "" : body.raw }
+                        TextMetrics { id: nameMeasure; font.pixelSize:13; font.weight:Font.DemiBold; text: entry.first ? author.text : "" }
+                        TextMetrics { id: textMeasure; font.pixelSize:15; text: entry.emojiImage ? "" : body.raw }
+                        TextMetrics { id:timeWidth; font.pixelSize:11; text: Qt.formatTime(entry.sent,"h:mm AP") }
+                        readonly property real stampWidth: timeWidth.advanceWidth+(page.status(entry.modelData)?20:0)
                         Rectangle {
                             id: bubble
                             anchors.bottom: parent.bottom
                             x: entry.outgoing ? parent.width-width-42 : 42
                             width: Math.max(0, Math.min(entry.width*0.77, entry.width-56,
                                     Math.max(String(entry.modelData.photo || "") ? 300 : 56,
-                                             entry.emojiImage ? Math.max(100,stamp.implicitWidth+24)
-                                                              : Math.ceil(textMeasure.advanceWidth)+stamp.implicitWidth+34,
+                                             entry.emojiImage ? Math.max(100,entry.stampWidth+24)
+                                                              : Math.ceil(textMeasure.advanceWidth)+entry.stampWidth+34,
                                              Math.ceil(nameMeasure.advanceWidth)+24)))
                             height: content.implicitHeight+14
                             radius: 15
@@ -538,7 +548,7 @@ Item {
                                     width: parent.width
                                     visible: !!source.toString()
                                     height: visible ? Math.min(220,width*0.7) : 0
-                                    source: entry.modelData.photo
+                                    source: entry.modelData.photo || ""
                                     asynchronous: true; autoTransform: true
                                     sourceSize.width: 520; fillMode: Image.PreserveAspectFit
                                 }

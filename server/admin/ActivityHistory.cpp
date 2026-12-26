@@ -28,11 +28,15 @@ void ActivityHistory::request(const QString &user)
     if (!user.isEmpty()) ++m_users[user];
 }
 
-void ActivityHistory::traffic(qint64 bytes,bool failed)
+void ActivityHistory::traffic(qint64 bytes,bool failed,const QString &category)
 {
     roll();
     m_bytes+=qMax<qint64>(0,bytes);
-    if (failed) ++m_errors;
+    if (failed) {
+        ++m_errors;
+        const QString key=category.isEmpty() ? QStringLiteral("Unclassified") : category;
+        if (++m_categories[key]==1) qWarning().noquote()<<"Request failed:"<<key;
+    }
 }
 
 void ActivityHistory::flush()
@@ -48,6 +52,8 @@ void ActivityHistory::flush()
     add("bytes",m_bytes);
     for (auto i=m_users.cbegin();i!=m_users.cend();++i)
         add("user_"+QString::fromLatin1(i.key().toUtf8().toHex()),i.value());
+    for (auto i=m_categories.cbegin();i!=m_categories.cend();++i) add("failure_"+i.key(),i.value());
+    m_categories.clear();
     m_users.clear();
     m_pending=m_bytes=m_errors=0;
     m_store.sync();
@@ -81,6 +87,7 @@ QVariantMap ActivityHistory::report(int days,const QDateTime &now)
     QMap<QDate,QPair<qint64,qint64>> counts;
     QMap<QDate,int> active;
     int peakActive=0;
+    QVariantMap reasons;
     QHash<QString,qint64> ranking;
     QHash<QDate,qint64> bytes,failures;
     qint64 totalBytes=0,totalErrors=0;
@@ -93,6 +100,10 @@ QVariantMap ActivityHistory::report(int days,const QDateTime &now)
         m_store.beginGroup(key);
         for (const auto &field:m_store.childKeys()) if (field.startsWith("user_"))
             ranking[field.mid(5)]+=m_store.value(field).toLongLong();
+        for (const auto &field:m_store.childKeys()) if (field.startsWith("failure_")) {
+            const auto label=field.mid(8);
+            reasons[label]=reasons[label].toLongLong()+m_store.value(field).toLongLong();
+        }
         m_store.endGroup();
         if (hourly) continue;
         const auto bucket=monthly ? QDate(date.year(),date.month(),1) : date;
@@ -132,7 +143,7 @@ QVariantMap ActivityHistory::report(int days,const QDateTime &now)
         top=it.value();
         name=QString::fromUtf8(QByteArray::fromHex(it.key().toLatin1()));
     }
-    return {{"top",name},{"topRequests",top},{"bytes",totalBytes},{"errors",totalErrors},
+    return {{"reasons",reasons},{"top",name},{"topRequests",top},{"bytes",totalBytes},{"errors",totalErrors},
             {"errorPercent",requests ? qMin(100.,totalErrors*100./requests) : 0.},
             {"rows",rows},{"requests",requests},{"exits",exits},{"peak",peak},{"peakExits",peakExits},{"active",peakActive}};
 }

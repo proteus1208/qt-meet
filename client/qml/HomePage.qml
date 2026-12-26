@@ -314,6 +314,7 @@ Page {
             TransfersPage { onChatsRequested:page.navigate(0); onFilesRequested:page.navigate(3) }
             Item { WalletPage {
                 anchors.fill: parent; anchors.margins: 20
+                onSenderRequested:r=>chats.openSender(r)
                 onAdminRequested: { page.navigate(0); Chat.openConversationWith(Session.account.adminId,"Admin"); chats.showThread() }
             } }
             Item {

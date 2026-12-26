@@ -119,8 +119,12 @@ void ConversationModel::upsertFromMessage(const proto::ChatEvt &message, const Q
         return;
 
     QString preview = QString::fromStdString(message.text()).trimmed();
-    if (preview.isEmpty() && message.has_attachment())
-        preview = QStringLiteral("📎 %1").arg(QString::fromStdString(message.attachment().name()));
+    if (message.has_attachment()) {
+        const auto mime=QString::fromStdString(message.attachment().mime());
+        if (mime.startsWith("image/",Qt::CaseInsensitive)) preview=tr("🖼️ Image");
+        else if (mime.startsWith("video/",Qt::CaseInsensitive)) preview=tr("🎬 Video");
+        else if (preview.isEmpty()) preview=QStringLiteral("📎 %1").arg(QString::fromStdString(message.attachment().name()));
+    }
 
     for (int row = 0; row < m_items.size(); ++row) {
         if (m_items[row].id != id)

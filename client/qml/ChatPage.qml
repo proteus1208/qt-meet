@@ -17,6 +17,20 @@ RowLayout {
     property var folderId:0
     readonly property var folders:bundles.groups.filter(g=>g.mine || g.following)
     readonly property var folder:folders.find(g=>g.id===folderId) || null
+    property var tabContext:0
+    readonly property var conversationTabs: {
+        const peer=Chat.activePeerId
+        const room=Chat.activeConversationId
+        const account=Session.account
+        if (account.adminId && (peer===account.adminId || room===account.newsId))
+            return [{id:account.newsId,title:qsTr("Admin news"),channel:true},{peer:account.adminId,title:qsTr("Admin")}]
+        const group=peer ? folders.find(g=>g.id===tabContext && g.tabs?.some(p=>p.id===peer))
+            : folders.find(g=>g.id===Chat.activeSpace.parentGroup) || folders.find(g=>g.chats.includes(room))
+        if (!group) return []
+        const tabs=Chat.spaces.filter(s=>s.member && group.chats.includes(s.id)).map(s=>({id:s.id,title:s.title,channel:s.channel,parent:group.id}))
+        for (const p of group.tabs||[]) if (p.id!==Session.userId) tabs.push({peer:p.id,title:p.display_name,parent:group.id})
+        return tabs
+    }
     property real contactsWidth: 0
     property real sharedWidth: 0
     readonly property bool overlayShared: width < 960
@@ -137,7 +151,15 @@ RowLayout {
     property var searchRoom: 0
     property string searchTitle: ""
     readonly property bool searching: !people && (searchRoom !== 0 || search.text.trim().length > 0)
+    function openSender(receipt) {
+        if (!receipt || !receipt.sender_id) return
+        mentionCard.peer=receipt.sender_id
+        mentionCard.displayName=receipt.sender
+        mentionCard.status=0
+        mentionCard.open()
+    }
     function messagePeer(peer,name) {
+        chatsRequested()
         if(!peer) return
         folderId=0
         if (people) chatsRequested()
@@ -556,6 +578,13 @@ RowLayout {
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 PressFeedback { ink: root.theme.accent; radius: 12 }
                 background: Rectangle {
+                    Rectangle {
+                        x:1; height:36; width:4; radius:2
+                        anchors.verticalCenter:parent.verticalCenter
+                        visible:!contact.directory && Chat.important.includes(contact.peer ? "p"+contact.peer : "c"+contact.model.conversationId)
+                        color:contact.model.unread>0 ? "#ed415d" : Qt.alpha(root.theme.textMuted,.5)
+                        Behavior on color { ColorAnimation { duration:150 } }
+                    }
                     color: contact.selected ? root.theme.accentSoft :
                            contact.hovered || contact.visualFocus ? root.theme.surfaceHover : "transparent"
                     radius: 12
@@ -661,6 +690,7 @@ RowLayout {
                     }
                 }
                 onClicked: {
+                    root.tabContext=0
                     if (peer)
                         Chat.openConversationWith(peer, title)
                     else
@@ -684,7 +714,7 @@ RowLayout {
             ActionButton {
                 Layout.fillWidth:true
                 visible:!!root.folder && !root.people && !root.searching
-                text:qsTr("View all chats in folder")
+                text:qsTr("Manage multi-group")
                 kind:"quiet"; glyph:"folder"
                 onClicked:{ bundles.browse(root.folderId) }
             }
@@ -882,6 +912,31 @@ RowLayout {
                 }
             }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.theme.border }
+            ListView {
+                id:chatTabs
+                objectName:"conversationTabs"; orientation:ListView.Horizontal
+                visible:count>0; Layout.fillWidth:true; Layout.preferredHeight:46
+                leftMargin:10; rightMargin:10; clip:true; spacing:5; boundsBehavior:Flickable.StopAtBounds
+                model:root.conversationTabs
+                WheelHandler {
+                    onWheel:event=>chatTabs.contentX=Math.max(-10,Math.min(chatTabs.contentWidth-chatTabs.width+10,chatTabs.contentX-event.angleDelta.y/2))
+                }
+                delegate:ActionButton {
+                    required property var modelData
+                    required property int index
+                    y:5; height:36; width:Math.min(implicitWidth,chatTabs.width*.75)
+                    text:modelData.title; glyph:modelData.peer?"user":modelData.channel?"announce":"people"
+                    readonly property bool chosen:modelData.peer ? modelData.peer===Chat.activePeerId : modelData.id===Chat.activeConversationId
+                    kind:chosen?"selected":"quiet"
+                    Component.onCompleted:if (chosen) chatTabs.currentIndex=index
+                    onClicked:{
+                        root.tabContext=modelData.parent||0
+                        if (modelData.peer) Chat.openConversationWith(modelData.peer,modelData.title)
+                        else Chat.openConversation(modelData.id,modelData.title)
+                        root.closeSearch(); root.showThread()
+                    }
+                }
+            }
             ChatThread { id: thread; Layout.fillWidth: true; Layout.fillHeight: true }
         }
     }
@@ -893,6 +948,7 @@ RowLayout {
         onReset: root.sharedWidth = 0
     }
     SharedPanel {
+        onSenderRequested:r=>root.openSender(r)
         visible: !root.listOnly && root.showShared && Chat.canRead
         Layout.fillWidth: root.narrow
         Layout.fillHeight: true

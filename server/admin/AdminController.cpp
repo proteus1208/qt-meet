@@ -1,4 +1,6 @@
 #include "AdminController.h"
+#include "../../client/core/ComposerHighlighter.h"
+#include <QQuickTextDocument>
 #include <QStorageInfo>
 #include <QRegularExpression>
 
@@ -571,6 +573,32 @@ void AdminController::setDefaultMeetingBitrateKbps(int kbps)
 QStringList AdminController::transportModeLabels() const
 {
     return {tr("Always on"), tr("On demand")};
+}
+
+void AdminController::styleComposer(QObject *document,const QVariantList &tiles,const QColor &color)
+{
+    auto *quick=qobject_cast<QQuickTextDocument *>(document);
+    if (quick && quick->textDocument()) ComposerHighlighter::apply(quick->textDocument(),tiles,color);
+}
+
+void AdminController::refreshUsage()
+{
+    if (!running()) return;
+    m_server->storage()->usageRows().then(this,[this,epoch=m_spaceSession](const QVariantList &rows){
+        if (running() && epoch==m_spaceSession) Q_EMIT usageReady(rows);
+    });
+}
+
+void AdminController::readDatabaseSize()
+{
+    if (!running()) return;
+    const auto now=QDateTime::currentMSecsSinceEpoch();
+    if (m_sizeEpoch==int(m_spaceSession) && now-m_sizeAt<60000) { Q_EMIT databaseSizeReady(m_dbBytes); return; }
+    m_server->storage()->databaseSize().then(this,[this,epoch=m_spaceSession,now](qint64 size){
+        if (!running() || epoch!=m_spaceSession) return;
+        m_sizeAt=now; m_sizeEpoch=int(epoch); m_dbBytes=size;
+        Q_EMIT databaseSizeReady(size);
+    });
 }
 
 QVariantMap AdminController::databaseSettings() const

@@ -14,7 +14,7 @@ public:
     explicit ActivityHistory(const QString &dataDir);
     ~ActivityHistory() { flush(); }
     void request(const QString &user={});
-    void traffic(qint64 bytes,bool failed=false);
+    void traffic(qint64 bytes,bool failed=false,const QString &category={});
     void observeActive(int count);
     void unexpectedExit();
     void flush();
@@ -24,7 +24,7 @@ private:
     QString m_hour;
     void roll();
     qint64 m_pending=0,m_errors=0,m_bytes=0;
-    QHash<QString,qint64> m_users;
+    QHash<QString,qint64> m_users,m_categories;
 };
 
 } // namespace qm

@@ -65,6 +65,10 @@ AppDialog {
         target: Admin
         function onRunningChanged() { root.busy=false; root.close() }
         function onAccountReady(uid,payload) {
+            if (!uid && payload.badgeUser===root.person.id && payload.awards) {
+                root.dataSet=Object.assign({},root.dataSet,{awards:payload.awards})
+                return
+            }
             if (uid!==root.person.id) return
             root.busy=false
             root.failed=!!payload.error
@@ -73,6 +77,44 @@ AppDialog {
             root.dataSet=payload
             tag.text=payload.tag || ""
             if (root.change.op==="CREDIT") amount.clear()
+        }
+    }
+    AppDialog {
+        id:awards; objectName:"memberBadges"; title:qsTr("Badges · %1").arg(root.person.name || root.person.username || "")
+        anchors.centerIn:parent; parent:Overlay.overlay; closeOnly:true
+        width:Math.min(515,parent.width-32); height:Math.min(525,parent.height-32)
+        Loader {
+            id:editorLoader; active:awards.visible
+            sourceComponent:NoticeEditor { badgeUser:root.person.id || 0; objectName:"badgeEditor" }
+        }
+        contentItem:ColumnLayout {
+            spacing:12
+            RowLayout {
+                Label { text:qsTr("Visible on this profile. Attachments are free."); wrapMode:Text.Wrap; Layout.fillWidth:true; color:root.theme.textMuted }
+                ActionButton { objectName:"createBadge"; glyph:"plus"; kind:"primary"; text:qsTr("New badge"); onClicked:editorLoader.item.start(null) }
+            }
+            ListView {
+                Layout.fillHeight:true; Layout.fillWidth:true; clip:true; spacing:6
+                model:root.dataSet.awards || []
+                ScrollBar.vertical:ChatScrollBar {}
+                Label { anchors.centerIn:parent; visible:!parent.count; text:qsTr("No badges yet"); color:root.theme.textDim }
+                delegate:Rectangle {
+                    id:award; required property var modelData
+                    width:ListView.view.width-14; height:76; radius:12; color:root.theme.surfaceAlt
+                    readonly property var photo:modelData.attachments.find(a=>a.image)
+                    RowLayout {
+                        anchors.fill:parent; anchors.margins:10; spacing:12
+                        Image { visible:!!award.photo; source:award.photo?Admin.noticeUrl(award.photo.asset):""; sourceSize:Qt.size(96,96); fillMode:Image.PreserveAspectFit; Layout.preferredWidth:52; Layout.preferredHeight:52 }
+                        Glyph { visible:!award.photo; name:"star"; size:24; color:root.theme.accent }
+                        ColumnLayout {
+                            Layout.fillWidth:true
+                            Label { text:award.modelData.title; textFormat:Text.PlainText; elide:Text.ElideRight; Layout.fillWidth:true; font.bold:true }
+                            Label { text:award.modelData.body||qsTr("%1 attachments").arg(award.modelData.attachments.length); textFormat:Text.PlainText; color:root.theme.textMuted; elide:Text.ElideRight; Layout.fillWidth:true }
+                        }
+                        ActionButton { glyph:"edit"; hint:qsTr("Edit badge"); onClicked:editorLoader.item.start(award.modelData) }
+                    }
+                }
+            }
         }
     }
     AppDialog {
@@ -170,6 +212,8 @@ AppDialog {
         }
         RowLayout {
             Label { Layout.fillWidth: true; text: root.busy ? qsTr("Loading…") : root.feedback; wrapMode: Text.Wrap; color: root.failed ? root.theme.danger : root.theme.success }
+            Label { text:qsTr("Level %1").arg(root.dataSet.level?.number || 1); color:root.theme.accent }
+            ActionButton { objectName:"openBadges"; text:qsTr("Badges (%1)").arg(root.dataSet.awards?.length || 0); enabled:!root.busy; glyph:"star"; onClicked:awards.open() }
             ActionButton { text: qsTr("Close"); onClicked: root.close() }
         }
     }

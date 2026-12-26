@@ -65,6 +65,29 @@ Rectangle {
                 anchors.leftMargin: 82
                 Connections { target: card.theme; function onDarkChanged() { chart.requestPaint() } }
                 Connections { target: Admin; function onNetworkChanged() { chart.requestPaint() } }
+                MouseArea {
+                    id:pointer; anchors.fill:parent; hoverEnabled:true; acceptedButtons:Qt.NoButton
+                    readonly property var sample:{
+                        const t=card.latest.time-(1-mouseX/Math.max(1,width))*60000
+                        return card.samples.reduce((a,s)=>!a || Math.abs(s.time-t)<Math.abs(a.time-t)?s:a,null)
+                    }
+                    Rectangle {
+                        visible:pointer.containsMouse && !!pointer.sample && x>=0
+                        x:parent.width*(1-(card.latest.time-(pointer.sample?.time||0))/60000)
+                        width:1; height:parent.height; color:Qt.alpha(card.theme.text,.44)
+                        Repeater {
+                            model:["rx","tx"]
+                            Rectangle {
+                                required property string modelData
+                                x:-4.5; y:chart.height-7-(chart.height-4)*(pointer.sample?.[modelData]||0)/card.scaleMax
+                                width:10; height:10; radius:5; border.width:2; border.color:card.theme.surface
+                                color:modelData==="rx"?card.theme.success:card.theme.accent
+                            }
+                        }
+                    }
+                    ToolTip.visible:containsMouse && !!sample
+                    ToolTip.text:sample?"↓ "+card.rate(sample.rx)+"    ↑ "+card.rate(sample.tx):""
+                }
                 onWidthChanged: requestPaint()
                 onHeightChanged: requestPaint()
                 onPaint: {

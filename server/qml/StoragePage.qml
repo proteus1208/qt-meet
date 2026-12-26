@@ -10,12 +10,16 @@ Item {
     id:page
     objectName:"storagePage"
     signal policyRequested()
+    signal databaseRequested()
+    property double dbSize:-1
+    Timer { interval:60000; running:page.visible && Admin.running; repeat:true; triggeredOnStart:true; onTriggered:Admin.readDatabaseSize() }
     readonly property Theme theme:Theme {}
     property var stats:({})
     readonly property bool warning:(stats.folders||[]).some(v=>v.constrained || v.available<=0)
     Timer { interval:30000; running:Admin.running; repeat:true; triggeredOnStart:true; onTriggered:Admin.refreshVolumes() }
     Connections {
         target:Admin
+        function onDatabaseSizeReady(bytes) { page.dbSize=bytes }
         function onVolumesReady(folders) { page.stats=Object.assign({},page.stats,{folders:folders}) }
     }
     property bool busy:false
@@ -125,7 +129,14 @@ Item {
             } else page.stats=data
         }
     }
-    Label { visible:!Admin.running; anchors.centerIn:parent; text:qsTr("Start the server to inspect attachment storage."); color:page.theme.textMuted }
+    RowLayout {
+        id:databaseBar
+        anchors.left:parent.left; anchors.right:parent.right; anchors.top:parent.top; spacing:14
+        Glyph { name:"server"; size:21; color:page.theme.accent }
+        Title { text:Admin.running && page.dbSize>=0 ? (Admin.databaseSettings().postgres ? "PostgreSQL" : "SQLite")+"  ·  "+page.bytes(page.dbSize) : qsTr("Database") }
+        Note { Layout.fillWidth:true; elide:Text.ElideRight; text:Admin.running ? qsTr("Size updates every minute") : qsTr("Choose a database before starting the service") }
+        ActionButton { objectName:"openDatabase"; glyph:"settings"; text:qsTr("Choose database"); enabled:!Admin.starting; onClicked:page.databaseRequested() }
+    }
     component Box:Rectangle {
         color:page.theme.surface; radius:page.theme.radius
         border.color:page.theme.border; Layout.fillWidth:true
@@ -134,7 +145,7 @@ Item {
     component Note:Label { color:page.theme.textMuted; font.pixelSize:13 }
     ColumnLayout {
         visible:Admin.running
-        anchors.fill:parent; spacing:12
+        anchors.fill:parent; anchors.topMargin:databaseBar.height+10; spacing:12
         RowLayout {
             Layout.fillWidth:true
             Note {
@@ -142,7 +153,7 @@ Item {
                 text:page.busy ? qsTr("Checking storage…") : page.result || qsTr("Only attachments stored on this server are counted.")
             }
             ActionButton { text:qsTr("Refresh"); enabled:!page.busy; onClicked:{ page.result=""; page.refresh() } }
-            ActionButton { text:qsTr("Storage limits"); glyph:"settings"; onClicked:page.policyRequested() }
+            ActionButton { objectName:"openStoragePolicy"; text:qsTr("Storage limits"); glyph:"settings"; onClicked:page.policyRequested() }
         }
         RowLayout {
             Layout.fillWidth:true; spacing:12

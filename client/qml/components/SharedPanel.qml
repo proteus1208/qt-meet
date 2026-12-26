@@ -8,6 +8,7 @@ Rectangle {
     id: panel
     signal closeRequested()
     signal giftRequested()
+    signal senderRequested(var receipt)
     signal creditRequested()
     readonly property var peer: Chat.activePeerId
     readonly property bool personal: !!peer && peer!==Session.account.adminId
@@ -101,10 +102,20 @@ Rectangle {
                         Label { width:parent.width; text:gift.modelData.title+"  × "+gift.modelData.owned; textFormat:Text.PlainText; elide:Text.ElideRight; font.weight:Font.DemiBold }
                         Repeater {
                             model:panel.receipts.filter(r=>r.item===gift.modelData.id)
-                            delegate:Label {
+                            delegate:RowLayout {
+                                id:receipt
                                 required property var modelData
-                                width:parent.width; wrapMode:Text.Wrap; textFormat:Text.PlainText; font.pixelSize:12; color:panel.theme.textMuted
-                                text:qsTr("From %1 · ×%2").arg(modelData.sender).arg(modelData.quantity)+"\n"+Qt.formatDateTime(new Date(Number(modelData.received_ms)),"d MMM yyyy, hh:mm")
+                                width:parent.width; spacing:7
+                                Avatar {
+                                    userId:receipt.modelData.sender_id; seed:userId; size:26
+                                    name:receipt.modelData.sender; allowFrame:false
+                                    TapHandler { onTapped:panel.senderRequested(receipt.modelData) }
+                                    HoverHandler { cursorShape:Qt.PointingHandCursor }
+                                }
+                                Label {
+                                    Layout.fillWidth:true; wrapMode:Text.Wrap; textFormat:Text.PlainText; font.pixelSize:12; color:panel.theme.textMuted
+                                    text:qsTr("From %1 · ×%2").arg(receipt.modelData.sender).arg(receipt.modelData.quantity)+"\n"+Qt.formatDateTime(new Date(Number(receipt.modelData.received_ms)),"d MMM yyyy, hh:mm")
+                                }
                             }
                         }
                     }

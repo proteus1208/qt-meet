@@ -1,4 +1,5 @@
 #pragma once
+#include <QColor>
 #include <QSet>
 
 #include "ChannelPreview.h"
@@ -100,6 +101,9 @@ public:
     Q_INVOKABLE void requestAudioAudit();
     Q_INVOKABLE QVariantList ports() const;
     Q_INVOKABLE QString configurePorts(int tcp, int http, int low, int high);
+    Q_INVOKABLE void styleComposer(QObject *document,const QVariantList &tiles,const QColor &color);
+    Q_INVOKABLE void refreshUsage();
+    Q_INVOKABLE void readDatabaseSize();
     Q_INVOKABLE QVariantMap databaseSettings() const;
     Q_INVOKABLE void databaseAction(const QVariantMap &values, const QString &action);
     Q_INVOKABLE void start();
@@ -158,6 +162,8 @@ Q_SIGNALS:
     void spaceError(const QString &message);
     void spaceCreated(qint64 id);
     void networkChanged();
+    void usageReady(const QVariantList &rows);
+    void databaseSizeReady(qint64 size);
     void databaseResult(bool success, const QString &message);
     void autoAcceptChanged();
     void hostedFolderChanged();
@@ -181,6 +187,8 @@ Q_SIGNALS:
 private:
     QHash<int,QVariantMap> m_activityCache;
     QSet<int> m_activityJobs;
+    qint64 m_sizeAt=0,m_dbBytes=-1;
+    int m_sizeEpoch=-1;
     QVariantList m_spaces;
     QVariantList m_bots;
     quint64 m_spaceSession = 0;

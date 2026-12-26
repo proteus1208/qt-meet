@@ -110,6 +110,7 @@ Q_SIGNALS:
     void unlockFailed(const QString &reason);
     void recentChat(const qm::proto::RecentChat &chat);
     void sessionChanged();
+    void distinctionsReady(qint64 peer,const QVariantList &awards,const QVariantMap &level);
     void giftsReady(qint64 peer,const QVariantList &items,const QVariantList &receipts);
     void accountChanged();
     void portraitReady(qint64 peer,qint64 version,const QVariantMap &data);

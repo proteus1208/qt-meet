@@ -10,7 +10,6 @@ import "theme"
 ColumnLayout {
     id: page
     objectName:"adminPlans"
-    signal allowanceRequested()
     readonly property Theme theme: Theme {}
     property int tab: 0
     property var planState: ({})
@@ -22,15 +21,6 @@ ColumnLayout {
     property bool failed: false
     property string feedback
     spacing: 12
-    property bool compareAfterLoad:false
-    function comparePlans() {
-        if (busy) { compareAfterLoad=true; return }
-        if (!planState.price) { compareAfterLoad=true; sync(); return }
-        feedback=""
-        normal.load(planState)
-        paid.load(planState)
-        compare.open()
-    }
     function submit(cmd) {
         if (busy || !Admin.running) return
         feedback=""
@@ -50,17 +40,15 @@ ColumnLayout {
         }
         function onAccountReady(uid,payload) {
             if (uid) return
-            if (!page.busy) { if (!payload.error) page.planState=payload; return }
+            if (!page.busy || payload.adminCommand!==page.operation) { if (payload.price) page.planState=payload; return }
             page.busy=false
             page.failed=!!payload.error
             page.feedback=payload.error || (page.operation==="STATUS" ? "" : qsTr("Changes saved"))
-            if (page.failed) { page.compareAfterLoad=false; return }
+            if (page.failed) return
             page.planState=payload
-            if(page.compareAfterLoad) { page.compareAfterLoad=false; if(page.visible) page.comparePlans() }
             if (page.operation==="ISSUE") { issue.close(); giftName.clear(); page.artwork=""; supply.text="1"; cost.clear() }
             if (page.operation==="EMOJI" || page.operation==="REMOVE_EMOJI") { pattern.clear(); symbol.clear(); page.icon="" }
             if (page.operation==="LIST") { listing.close(); page.selected={} }
-            if (page.operation==="PLANS") compare.close()
         }
     }
     function editGift(gift) {
@@ -98,78 +86,6 @@ ColumnLayout {
             }
         }
     }
-    component Tier:Rectangle {
-        id:tier
-        required property bool premium
-        readonly property int price:Number(costField.text)
-        readonly property double network:limit.text ? Math.round(Number(limit.text)*1e9) : -1
-        readonly property double storage:Math.round(Number(quota.text)*1e9)
-        readonly property int pins:pinCount.text ? Number(pinCount.text) : -1
-        readonly property bool badge:nameEmoji.checked
-        readonly property bool frame:frameToggle.checked
-        readonly property bool valid:costField.acceptableInput && storage>0 && quota.acceptableInput &&
-            (!limit.text || limit.acceptableInput) && (!pinCount.text || pinCount.acceptableInput)
-        function load(data) {
-            const bytes=premium ? data.premiumBytes : data.monthlyBytes
-            const cap=premium ? data.premiumPins : data.freePins
-            costField.text=String(premium ? data.price : data.resetPrice)
-            limit.text=bytes<0 ? "" : String(bytes/1e9)
-            quota.text=String((premium ? data.storagePremium : data.storageFree)/1e9)
-            pinCount.text=cap<0 ? "" : String(cap)
-            nameEmoji.checked=premium ? data.premiumBadge : data.freeBadge
-            frameToggle.checked=data.premiumFrame
-        }
-        implicitHeight:tierForm.implicitHeight+32
-        Layout.fillWidth:true; Layout.minimumWidth:230; Layout.fillHeight:true
-        radius:14; color:page.theme.surfaceAlt; border.color:premium ? page.theme.accent : page.theme.border
-        ColumnLayout {
-            id:tierForm; anchors.top:parent.top; anchors.left:parent.left; anchors.right:parent.right; anchors.margins:16
-            spacing:8
-            Heading { text:tier.premium ? qsTr("Premium") : qsTr("Free"); color:tier.premium ? page.theme.accent : page.theme.text }
-            Note { text:tier.premium ? qsTr("Price per 30 days") : qsTr("Early reset price · both plans") }
-            RowLayout { Coin {} NumberField { id:costField; Layout.fillWidth:true } }
-            Note { text:qsTr("Network · GB per 30 days") }
-            Field { id:limit; Layout.fillWidth:true; placeholderText:qsTr("Unlimited"); validator:DoubleValidator { locale:"C"; bottom:0; top:9000000; decimals:9; notation:DoubleValidator.StandardNotation } }
-            Note { text:qsTr("File storage · GB") }
-            Field { id:quota; Layout.fillWidth:true; validator:DoubleValidator { locale:"C"; bottom:0; top:9000000; decimals:9; notation:DoubleValidator.StandardNotation } }
-            Note { text:qsTr("Pins · chats and messages per chat") }
-            Field { id:pinCount; Layout.fillWidth:true; placeholderText:qsTr("Unlimited"); validator:IntValidator {bottom:0;top:1000000} }
-            Toggle { id:nameEmoji; text:qsTr("Name emoji") }
-            Toggle { id:frameToggle; visible:tier.premium; text:qsTr("Premium avatar frame") }
-        }
-    }
-    AppDialog {
-        id:compare; objectName:"planComparison"
-        title:qsTr("Compare & edit plans")
-        parent:Overlay.overlay; anchors.centerIn:parent
-        width:Math.min(680,parent.width-36); height:Math.min(parent.height-36,tiers.implicitHeight+206)
-        contentItem:ColumnLayout {
-            spacing:12
-            Note { text:qsTr("Leave data or pins blank for unlimited use. Zero disables them. Choose metered services in Network usage.") }
-            ScrollView {
-                ScrollBar.vertical: ChatScrollBar {}
-                id:planScroll; Layout.fillWidth:true; Layout.fillHeight:true
-                contentWidth:availableWidth; clip:true
-                RowLayout {
-                    id:tiers; width:planScroll.availableWidth-12; spacing:14
-                    Tier { id:normal; premium:false }
-                    Tier { id:paid; premium:true }
-                }
-            }
-            Note { visible:page.failed && !!text; text:page.feedback; color:page.theme.danger }
-            RowLayout {
-                Layout.alignment:Qt.AlignRight
-                ActionButton { text:qsTr("Cancel"); onClicked:compare.close() }
-                ActionButton {
-                    objectName:"savePlans"; text:qsTr("Save plans"); kind:"primary"; enabled:normal.valid && paid.valid && !page.busy
-                    onClicked:page.submit({op:"PLANS",price:paid.price,resetPrice:normal.price,bytes:String(normal.network),
-                        premiumBytes:String(paid.network),storageFree:String(normal.storage),storagePremium:String(paid.storage),
-                        freePins:normal.pins,premiumPins:paid.pins,freeBadge:Number(normal.badge),
-                        premiumBadge:Number(paid.badge),premiumFrame:Number(paid.frame)})
-                }
-            }
-        }
-    }
     AppDialog {
         id:issue; objectName:"issueGift"; parent:Overlay.overlay; anchors.centerIn:parent
         modal:true; width:Math.min(465,parent.width-28); padding:22
@@ -203,14 +119,14 @@ ColumnLayout {
     }
     FileDialog {
         id: choose
-        nameFilters: page.tab===1 ? [qsTr("Media (*.png *.jpg *.jpeg *.gif *.mp4 *.webm *.mov)")]
+        nameFilters: page.tab===0 ? [qsTr("Media (*.png *.jpg *.jpeg *.gif *.mp4 *.webm *.mov)")]
                                    : [qsTr("Images (*.png *.jpg *.jpeg *.gif)")]
-        onAccepted: if (page.tab===1) page.artwork=selectedFile; else page.icon=selectedFile
+        onAccepted: if (page.tab===0) page.artwork=selectedFile; else page.icon=selectedFile
     }
     RowLayout {
         Layout.fillWidth: true
         Repeater {
-            model: [qsTr("Shop"),qsTr("NFT gifts"),qsTr("Custom emoji")]
+            model: [qsTr("NFT gifts"),qsTr("Custom emoji")]
             ActionButton {
                 required property int index
                 required property string modelData
@@ -219,11 +135,6 @@ ColumnLayout {
                 kind: index===page.tab ? "selected":"quiet"
                 onClicked: page.tab=index
             }
-        }
-        ActionButton {
-            text:qsTr("Compare & edit plans"); objectName:"editPlans"; glyph:"edit"; kind:"primary"
-            enabled:!page.busy && !!page.planState.price
-            onClicked:page.comparePlans()
         }
         Item { Layout.fillWidth: true }
         Label {
@@ -237,93 +148,19 @@ ColumnLayout {
     Label { visible: !Admin.running; text: qsTr("Start the server to manage plans, gifts and emoji."); color: page.theme.textMuted }
     component Heading: Label { font.pixelSize: 18; font.weight: Font.DemiBold; Layout.fillWidth: true }
     component Note: Label { Layout.fillWidth: true; color: page.theme.textMuted; wrapMode: Text.Wrap; font.pixelSize: 13 }
-    component Product:Rectangle {
-        id:product
-        required property bool premium
-        Layout.fillWidth:true; Layout.preferredWidth:1; implicitHeight:282
-        radius:18; border.color:premium ? (page.theme.dark ? "#564999" : "#c2b4fa") : page.theme.border
-        readonly property color ink:premium ? (page.theme.dark ? "#cdbbff" : "#6042b0") : page.theme.accent
-        gradient:Gradient {
-            orientation:Gradient.Horizontal
-            GradientStop { position:0; color:product.premium ? (page.theme.dark ? "#2a2254":"#efe9ff") : page.theme.surface }
-            GradientStop { position:1; color:product.premium ? (page.theme.dark ? "#191e42":"#faf8ff") : page.theme.surface }
-        }
-        ColumnLayout {
-            anchors.fill:parent; anchors.margins:20; spacing:10
-            RowLayout {
-                spacing:12
-                Rectangle {
-                    implicitWidth:44; implicitHeight:44; radius:14
-                    color:product.premium ? "#724bd4" : page.theme.primary
-                    Glyph { anchors.centerIn:parent; size:24; color:"white"; name:product.premium ? "star" : "refresh" }
-                }
-                ColumnLayout {
-                    spacing:2
-                    Heading { text:product.premium ? qsTr("Premium") : qsTr("Data reset"); color:page.theme.text }
-                    Note { text:product.premium ? qsTr("30-day subscription") : qsTr("Free plan · One-time purchase") }
-                }
-            }
-            RowLayout {
-                spacing:8
-                Coin { size:25 }
-                Label {
-                    objectName:product.premium ? "premiumValue" : "resetValue"
-                    text:String((product.premium ? page.planState.price : page.planState.resetPrice) || 0)
-                    color:page.theme.text; font.pixelSize:30; font.bold:true
-                }
-                Note { text:qsTr("credits") }
-            }
-            Rectangle { Layout.fillWidth:true; implicitHeight:1; color:product.ink; opacity:0.2 }
-            Repeater {
-                model:product.premium ? [(page.planState.premiumBytes<0 ? qsTr("Unlimited data") : qsTr("%1 GB data").arg(page.planState.premiumBytes/1e9))+" · "+(page.planState.premiumPins<0 ? qsTr("Unlimited pins") : qsTr("%1 pins").arg(page.planState.premiumPins)),qsTr("%1 GB of attachment storage").arg((page.planState.storagePremium||0)/1e9)] :
-                    [page.planState.monthlyBytes<0 ? qsTr("Unlimited network usage") : qsTr("Restore the full %1 GB allowance").arg((page.planState.monthlyBytes||0)/1e9),qsTr("Start a new 30-day period immediately")]
-                RowLayout {
-                    required property string modelData
-                    spacing:8
-                    Glyph { name:"check"; size:16; color:product.ink }
-                    Note { text:parent.modelData; color:page.theme.text }
-                }
-            }
-            Item { Layout.fillHeight:true }
-            ActionButton {
-                objectName:product.premium ? "editPricing" : "editReset"
-                Layout.fillWidth:true; glyph:"edit"; kind:product.premium ? "primary" : "normal"
-                text:product.premium ? qsTr("Edit Premium price") : qsTr("Edit reset price and limits")
-                onClicked:page.allowanceRequested()
-            }
-        }
-    }
     component NumberField: Field { implicitHeight: 39; validator: IntValidator { bottom: 1; top: 1000000000 } }
     Rectangle {
         Layout.fillWidth: true
         Layout.fillHeight: true
         visible: Admin.running
         radius: page.theme.radius
-        color: page.tab===0 ? "transparent" : page.theme.surface
-        border.color: page.tab===0 ? "transparent" : page.theme.border
+        color: page.theme.surface
+        border.color: page.theme.border
         StackLayout {
             anchors.fill: parent
-            anchors.margins: page.tab===0 ? 0 : 18
+            anchors.margins: 14
             enabled: !page.busy && !!page.planState.price
             currentIndex: page.tab
-            ScrollView {
-                ScrollBar.vertical: ChatScrollBar {}
-                id: settings
-                clip: true
-                contentWidth: availableWidth
-                ColumnLayout {
-                    width: settings.availableWidth-10
-                    spacing:16
-                    GridLayout {
-                        Layout.fillWidth:true
-                        columns:width>=668 ? 2 : 1
-                        columnSpacing:16; rowSpacing:14
-                        Product { premium:true }
-                        Product { premium:false }
-                    }
-                    Note { text:qsTr("Members must approve an increase before their next Premium renewal.") }
-                }
-            }
             ColumnLayout {
                 spacing:12
                 RowLayout {

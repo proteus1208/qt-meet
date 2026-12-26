@@ -172,6 +172,17 @@ int main(int argc, char *argv[])
     }
 #endif
     qm::ServerApp server(settings);
+#ifdef Q_OS_WIN
+    if (QFileInfo::exists(installDir+"/qtmeet-server.installed") &&
+        !QFileInfo::exists(configPath) && !QFileInfo::exists(settings.dataDir+"/qtmeet.db")) {
+        server.preferPostgresOnInstall();
+        QObject::connect(&server,&qm::ServerApp::runningChanged,&server,[&] {
+            if (!server.isRunning()) return;
+            config.setServer(server.settings());
+            if (!config.save(configPath)) qWarning("Cannot save the initial database selection.");
+        },Qt::SingleShotConnection);
+    }
+#endif
     if (shared.isAttached()) {
         auto *status=static_cast<volatile char *>(shared.data());
         QObject::connect(&server,&qm::ServerApp::runningChanged,&server,[&server,status] {

@@ -151,17 +151,18 @@ QVariantMap auditMessages(QSqlDatabase db,ConversationId room,const QString &que
                WHERE cm.conversation_id=c.id ORDER BY cm.user_id LIMIT 1) || ' ↔ ' ||
               (SELECT u.display_name FROM conversation_members cm JOIN users u ON u.id=cm.user_id
                WHERE cm.conversation_id=c.id ORDER BY cm.user_id DESC LIMIT 1)),0,
-              (SELECT m.timestamp_ms FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1)
+              (SELECT m.timestamp_ms FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1),
+              CASE WHEN c.direct_key IS NOT NULL THEN (SELECT m.from_user FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) ELSE 0 END
             FROM conversations c LEFT JOIN chat_spaces s ON s.conversation_id=c.id
             LEFT JOIN meetings mt ON mt.conversation_id=c.id
             WHERE EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id)
             UNION ALL SELECT r.conversation_id,r.kind,r.title,1,
-              (SELECT d.sent_ms FROM audit_deleted d WHERE d.conversation_id=r.conversation_id ORDER BY d.message_id DESC LIMIT 1)
+              (SELECT d.sent_ms FROM audit_deleted d WHERE d.conversation_id=r.conversation_id ORDER BY d.message_id DESC LIMIT 1),0
             FROM audit_rooms r ORDER BY 5 DESC,1 DESC)")) return failed;
         QVariantList entries;
         while (rooms.next()) {
             entries.append(QVariantMap{{"id",rooms.value(0).toLongLong()},{"kind",kindName(rooms.value(1).toInt())},
-                {"title",rooms.value(2).toString()},{"removed",rooms.value(3).toBool()},{"updated",rooms.value(4).toLongLong()}});
+                {"title",rooms.value(2).toString()},{"removed",rooms.value(3).toBool()},{"updated",rooms.value(4).toLongLong()},{"peer",rooms.value(5).toLongLong()}});
         }
         page.insert("rooms",entries);
     }

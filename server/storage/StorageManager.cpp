@@ -123,7 +123,17 @@ QFuture<bool> StorageManager::start(bool initialize)
     m_initialized=false;
     m_schemaStatus.clear();
     return post<bool>([this, initialize] {
-        if (!openDatabase()) return false;
+        if (!openDatabase()) {
+            // Only an unconfigured installation may fall back, and only when
+            // no connection was established. Never hide a migration failure.
+            if (!m_tryPostgres || !m_database.postgres || QFileInfo::exists(m_databasePath)
+                || QSqlDatabase::database(m_connectionName,false).isOpen()) return false;
+            closeDatabase();
+            qWarning("First start: PostgreSQL unavailable. Selecting SQLite.");
+            m_database.postgres=false;
+            m_schemaStatus.clear();
+            if (!openDatabase()) return false;
+        }
         return !initialize || (m_initialized=migrate());
     });
 }
@@ -361,11 +371,70 @@ QFuture<bool> StorageManager::blocked(UserId first, UserId second)
     });
 }
 
+QFuture<QVariantList> StorageManager::usageRows()
+{
+    return post<QVariantList>([this] {
+        const auto now=QDateTime::currentMSecsSinceEpoch();
+        QSqlQuery q(QSqlDatabase::database(m_connectionName,false));
+        q.prepare(R"(SELECT u.id,u.display_name,u.username,
+            CASE WHEN w.until_ms>? THEN p.net_premium ELSE p.monthly_bytes END,coalesce(sum(m.volume),0) AS used
+            FROM users u CROSS JOIN plan_price p LEFT JOIN wallets w ON w.uid=u.id
+            LEFT JOIN monthly_usage m ON m.uid=u.id AND m.period=CAST(w.cycle_start AS TEXT)
+                AND w.cycle_start>? AND m.kind NOT IN ('images','videos')
+            WHERE u.service='' AND u.approved=1 AND p.id=1
+            GROUP BY u.id,u.display_name,u.username,w.until_ms,p.net_premium,p.monthly_bytes ORDER BY used DESC,u.id)");
+        q.addBindValue(now); q.addBindValue(now-30LL*86400000);
+        QVariantList result;
+        if (q.exec()) while(q.next()) result.append(QVariantMap{{"id",q.value(0)},{"name",q.value(1)},
+            {"username",q.value(2)},{"cap",q.value(3)},{"used",q.value(4)}});
+        return result;
+    });
+}
+
+QFuture<qint64> StorageManager::databaseSize()
+{
+    return post<qint64>([this] {
+        QSqlQuery q(QSqlDatabase::database(m_connectionName,false));
+        return q.exec(m_database.postgres ? "SELECT pg_database_size(current_database())" :
+            "SELECT page_count*page_size FROM pragma_page_count(),pragma_page_size()") && q.next()
+            ? q.value(0).toLongLong() : -1LL;
+    });
+}
+
+QFuture<bool> StorageManager::recordActivity(QList<UserId> online,QSet<UserId> active,int seconds)
+{
+    return post<bool>([this,online,active,seconds] {
+        auto db=QSqlDatabase::database(m_connectionName,false);
+        if (!db.transaction()) return false;
+        QSqlQuery q(db);
+        const auto now=QDateTime::currentMSecsSinceEpoch();
+        if (!q.prepare("UPDATE users SET last_use=?,focus_seconds=focus_seconds+? WHERE id=? AND service=''")) {
+            db.rollback(); return false;
+        }
+        for (auto id:online) {
+            q.bindValue(0,now);
+            q.bindValue(1,active.contains(id) ? qBound(0,seconds,30) : 0);
+            q.bindValue(2,qint64(id));
+            if (!q.exec()) { db.rollback(); return false; }
+        }
+        if (db.commit()) return true;
+        db.rollback();
+        return false;
+    });
+}
+
 QFuture<QVariantMap> StorageManager::account(UserId user,const QVariantMap &request,bool localAdmin)
 {
     return post<QVariantMap>([this,user,request,localAdmin] {
         auto result=accounts::execute(QSqlDatabase::database(m_connectionName,false),user,request,localAdmin);
         if (!result.error.isEmpty()) return QVariantMap{{"error",result.error}};
+        if (localAdmin && request.value("op")=="EXPIRE_INACTIVE") {
+            const auto root=defaultAttachmentRoot();
+            attachments::reclaim(QSqlDatabase::database(m_connectionName,false),root,result.state.take("hashes").toStringList());
+            static const QRegularExpression valid("^[a-f0-9-]{36}[.](png|bin)$");
+            for (const auto &asset:result.state.take("removedAssets").toStringList())
+                if (!root.isEmpty() && valid.match(asset).hasMatch()) QFile::remove(root+"/notices/"+asset);
+        }
         for (const auto &pin:result.removedPins) Q_EMIT pinRemoved(pin.first,pin.second);
         for (const auto &notice : result.notices) {
             Q_EMIT messageChanged(notice.second.conversation_id());
@@ -896,7 +965,7 @@ QFuture<QList<RecentChatRecord>> StorageManager::recentChats(UserId user)
         QList<RecentChatRecord> rows;
         QSqlQuery q(QSqlDatabase::database(m_connectionName, false));
         q.prepare(QStringLiteral(R"(
-            SELECT u.id, u.display_name, c.id, case when m.id<=h.through_id then '' when m.deleted=1 then 'Message deleted' else substr(coalesce(nullif(m.text, ''), f.name), 1, 160) end,
+            SELECT u.id, u.display_name, c.id, case when m.id<=h.through_id then '' when m.deleted=1 then 'Message deleted' when lower(f.mime) like 'image/%' then '🖼️ Image' when lower(f.mime) like 'video/%' then '🎬 Video' else substr(coalesce(nullif(m.text, ''), f.name), 1, 160) end,
                    m.timestamp_ms,
                    (SELECT count(*) FROM messages x WHERE x.conversation_id=c.id AND x.deleted=0
                      AND x.id>coalesce(h.through_id,0) AND x.from_user<>me.user_id AND x.id>coalesce((SELECT last_seen FROM chat_reads
@@ -1855,6 +1924,20 @@ QList<Migration> migrations(bool pg)
         // Preserve account login names and room membership. Owners can choose a new
         // handle for a legacy room that previously shared its name with a user.
         "UPDATE chat_spaces SET handle='' WHERE handle<>'' AND EXISTS(SELECT 1 FROM users WHERE lower(username)=lower(chat_spaces.handle))"
+    }});
+    steps.append({25, "Member awards, levels, activity and notice order", {
+        "ALTER TABLE notices ADD COLUMN badge_user BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE notices ADD COLUMN position BIGINT NOT NULL DEFAULT 0",
+        "CREATE INDEX notice_order ON notices(badge_user,position,updated_ms)",
+        "ALTER TABLE users ADD COLUMN last_use BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN focus_seconds BIGINT NOT NULL DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN prior_bytes BIGINT NOT NULL DEFAULT 0",
+        // Older versions only tracked chat focus, not authenticated use.
+        QString("UPDATE users SET last_use=%1").arg(QDateTime::currentMSecsSinceEpoch()),
+        "ALTER TABLE plan_price ADD COLUMN xp_hour INTEGER NOT NULL DEFAULT 20",
+        "ALTER TABLE plan_price ADD COLUMN xp_gb INTEGER NOT NULL DEFAULT 10",
+        "ALTER TABLE plan_price ADD COLUMN xp_coin INTEGER NOT NULL DEFAULT 5",
+        "CREATE TABLE collection_tabs(collection_id BIGINT NOT NULL REFERENCES collections(id) ON DELETE CASCADE, uid BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(collection_id,uid))"
     }});
     return steps;
 }

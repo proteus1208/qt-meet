@@ -14,15 +14,6 @@ ApplicationWindow {
         host: window; admin: false; visible: window.nativeCaption
         id: caption
         notices: Session.loggedIn && !Session.locked ? Session.account.notices || [] : []
-        tools: [
-            ActionButton {
-                objectName:"headerNoticeButton"
-                visible:caption.notices.length>0
-                glyph:"announce"; kind:"quiet"; implicitHeight:32
-                hint:qsTr("Read notice")
-                onClicked:window.readNotice(caption.noticeId)
-            }
-        ]
     }
     signal readNotice(string id)
     width: 1240

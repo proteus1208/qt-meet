@@ -115,6 +115,13 @@ AppDialog {
                             Label { text:row.person ? "@"+row.modelData.username : (row.modelData.handle ? "@"+row.modelData.handle+"  ·  ":"")+
                                 (row.modelData.hidden ? qsTr("Private"):qsTr("Public"))+(row.modelData.mine?qsTr("  ·  Owner"):""); color:panel.dialogTheme.textMuted; font.pixelSize:12 }
                         }
+                        ActionButton {
+                            visible:row.person && !!panel.current.mine
+                            readonly property bool pinned:(panel.current.tabs||[]).some(u=>u.id===row.modelData.id)
+                            text:pinned?qsTr("Remove tab"):qsTr("Add tab"); glyph:"user"; kind:pinned?"selected":"secondary"
+                            enabled:!Session.accountBusy; onClicked:panel.submit(pinned?"untab":"tab",row.modelData.id)
+                            hint:qsTr("Give members a shortcut to their own private chat with this person")
+                        }
                         ActionButton { visible:row.person; enabled:!Session.accountBusy; text:qsTr("Remove"); kind:"quiet"; onClicked:panel.submit("remove",row.modelData.id) }
                     }
                     onClicked:{

@@ -645,17 +645,13 @@ Rectangle {
                             implicitHeight:Math.min(114,composer.implicitHeight)
                             clip:true
                             ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
-                            TextArea {
+                            DraftEditor {
                                 id:composer
+                                stylist:Admin; catalog:root.catalog; suggestions:complete; padding:5
                                 ContextMenu.menu: EditMenu { editor:composer; copyAction:text=>Shell.copyText(Emoji.portable(text)) }
                                 objectName:"directComposer"
                                 placeholderText:root.news ? qsTr("Post to all members…") : qsTr("Write a message as Admin…")
-                                wrapMode:TextEdit.Wrap; textFormat:TextEdit.PlainText
-                                placeholderTextColor:root.theme.textMuted; color:root.theme.text
-                                font.pixelSize:14; background:null
-                                onCursorPositionChanged:if (complete) complete.update()
-                                onTextChanged:if (complete) complete.update()
-                                onActiveFocusChanged:if (complete) complete.update()
+                                background:null
                                 Keys.onPressed:event=>{
                                     if (Emoji.copySelection(event,composer,Shell) || complete.key(event) || Emoji.pasteCodes(event,composer,Shell,root.catalog)) return
                                     if(!inputMethodComposing && event.key===Qt.Key_Up && !event.modifiers && !length && !root.reply && !root.editing) {

@@ -17,6 +17,15 @@ ColumnLayout {
     readonly property Theme theme: Theme {}
     signal gallery(var items,int index)
     signal edit(var entry)
+    signal reorder(var ids)
+    property bool awards:false
+    readonly property int selectedIndex:notices.findIndex(item=>item.id===selectedId)
+    function shift(index,delta) {
+        const ids=notices.map(item=>item.id)
+        if (index<0 || index+delta<0 || index+delta>=ids.length) return
+        ids.splice(index+delta,0,ids.splice(index,1)[0])
+        reorder(ids)
+    }
     signal download(var entry)
     spacing: 14
     function select(id) {
@@ -28,19 +37,39 @@ ColumnLayout {
     onVisibleChanged: if (!visible) selectedId=""
     RowLayout {
         Layout.fillWidth: true
-        ActionButton { visible:!!board.current; glyph:"back"; kind:"quiet"; hint:qsTr("All notices"); onClicked:board.selectedId="" }
+        ActionButton { visible:!!board.current; glyph:"back"; kind:"quiet"; hint:board.awards ? qsTr("All badges") : qsTr("All notices"); onClicked:board.selectedId="" }
         Label {
             Layout.fillWidth: true
-            text: board.admin ? qsTr("Published notices · %1").arg(board.notices.length) : qsTr("Notice board")
+            text: board.awards ? qsTr("Member badges") : board.admin ? qsTr("Published notices · %1").arg(board.notices.length) : qsTr("Notice board")
             font.pixelSize: board.admin ? 17 : 24
             font.weight: Font.DemiBold
             color: board.theme.text
         }
         ActionButton {
-            visible: board.admin; enabled: !board.busy
+            visible:board.admin && !!board.current; enabled:!board.busy
+            objectName:"editNotice"; text:qsTr("Edit"); glyph:"edit"; kind:"primary"
+            onClicked:board.edit(board.current)
+        }
+        ActionButton {
+            visible: board.admin && !board.current; enabled: !board.busy
             objectName: "newNotice"; text: qsTr("New notice"); glyph: "plus"; kind: "primary"
             onClicked: board.edit(null)
         }
+    }
+    RowLayout {
+        Layout.fillWidth:true; visible:!!board.current && (board.admin || board.notices.length>1)
+        ActionButton {
+            kind:"quiet"; text:qsTr("Previous"); enabled:board.selectedIndex>0
+            onClicked:board.select(board.notices[board.selectedIndex-1].id)
+        }
+        Label { text:(board.selectedIndex+1)+" / "+board.notices.length; color:board.theme.textMuted; font.weight:Font.DemiBold }
+        ActionButton {
+            kind:"quiet"; text:qsTr("Next"); enabled:board.selectedIndex+1<board.notices.length
+            onClicked:board.select(board.notices[board.selectedIndex+1].id)
+        }
+        Item { Layout.fillWidth:true }
+        ActionButton { visible:board.admin; text:qsTr("Move earlier"); enabled:!board.busy && board.selectedIndex>0; onClicked:board.shift(board.selectedIndex,-1) }
+        ActionButton { visible:board.admin; text:qsTr("Move later"); enabled:!board.busy && board.selectedIndex+1<board.notices.length; onClicked:board.shift(board.selectedIndex,1) }
     }
     Item {
         Layout.fillWidth: true; Layout.fillHeight: true
@@ -48,7 +77,7 @@ ColumnLayout {
         Label {
             anchors.centerIn: parent
             color: board.theme.textMuted
-            text: board.busy ? qsTr("Loading notices…") : qsTr("No notices yet")
+            text:board.awards ? qsTr("No badges yet") : board.busy ? qsTr("Loading notices…") : qsTr("No notices yet")
         }
     }
     component Slide: Item {
@@ -63,11 +92,16 @@ ColumnLayout {
         onFailedChanged:if (failed) Qt.callLater(layer.deck.commit)
         width:layer.deck.width; height:layer.deck.height
         opacity:showing ? 1 : 0
-        x:showing ? 0 : -width*0.12
-        Behavior on opacity { NumberAnimation { duration:235 } }
-        Behavior on x { NumberAnimation { duration:250; easing.type:Easing.OutCubic } }
+        z:showing ? 2 : 1
+        x:showing ? 0 : width*(index%2 ? .09 : -.09)
+        scale:showing ? 1 : 1.085
+        Behavior on opacity { NumberAnimation { duration:350; easing.type:Easing.InOutQuad } }
+        Behavior on scale { NumberAnimation { duration:500; easing.type:Easing.OutCubic } }
+        Behavior on x { NumberAnimation { duration:465; easing.type:Easing.OutCubic } }
         Image {
             id:backdrop; anchors.fill:parent; source:layer.link; sourceSize:Qt.size(18,18)
+            scale:layer.showing ? 1.17 : 1.03
+            Behavior on scale { NumberAnimation { duration:1150; easing.type:Easing.OutCubic } }
             asynchronous:true; smooth:true; fillMode:Image.PreserveAspectCrop; opacity:0.52; autoTransform:true
         }
         Image {
@@ -125,7 +159,7 @@ ColumnLayout {
         Slide { id:second; deck:carousel }
         HoverHandler { id:over; cursorShape:Qt.PointingHandCursor }
         Timer {
-            id:prepare; interval:290
+            id:prepare; interval:530
             onTriggered:if (carousel.active && carousel.requested<0 && carousel.pictures.length>1)
                 carousel.spare.index=(carousel.slide+1)%carousel.pictures.length
         }
@@ -147,7 +181,7 @@ ColumnLayout {
             Timer { id:openArticle; interval:Qt.styleHints.mouseDoubleClickInterval; onTriggered:if (carousel.active) board.select(carousel.noticeId) }
         }
         Row {
-            anchors.bottom:parent.bottom; anchors.bottomMargin:6; anchors.horizontalCenter:parent.horizontalCenter
+            z:4; anchors.bottom:parent.bottom; anchors.bottomMargin:6; anchors.horizontalCenter:parent.horizontalCenter
             visible:carousel.pictures.length>1
             Repeater {
                 model:carousel.pictures.length
@@ -156,10 +190,6 @@ ColumnLayout {
                     width:Math.min(21,carousel.width/Math.max(1,carousel.pictures.length)); height:24
                     hoverEnabled:true; cursorShape:Qt.PointingHandCursor
                     onClicked:carousel.show(index)
-                    Rectangle {
-                        anchors.centerIn:parent; width:dot.width+4; height:width; radius:width/2
-                        color:"#40000000"; anchors.verticalCenterOffset:1
-                    }
                     Rectangle {
                         id:dot; anchors.centerIn:parent; width:parent.index===carousel.slide?10:7; height:width; radius:width/2
                         color:"white"; opacity:parent.index===carousel.slide || parent.containsMouse ? 1 : .64
@@ -171,7 +201,7 @@ ColumnLayout {
     }
     GridView {
         id:menu
-        objectName:"noticeGrid"
+        objectName:board.awards ? "badgeGrid" : "noticeGrid"
         visible:!board.current && count>0
         Layout.fillWidth:true; Layout.fillHeight:true; clip:true
         cellWidth:Math.floor((width-6)/Math.max(1,Math.floor(width/320)))
@@ -180,6 +210,7 @@ ColumnLayout {
         ScrollBar.vertical:ChatScrollBar {}
         delegate:Item {
             id:tile
+            required property int index
             required property var modelData
             readonly property var photos:(modelData.attachments||[]).filter(a=>a.image)
             readonly property int fileCount:(modelData.attachments||[]).length-photos.length
@@ -189,6 +220,12 @@ ColumnLayout {
                 color:board.theme.surface; radius:16; border.color:cardHover.hovered?board.theme.accent:board.theme.border
                 HoverHandler { id:cardHover; cursorShape:Qt.PointingHandCursor }
                 MouseArea { anchors.fill:parent; onClicked:board.select(tile.modelData.id) }
+                ActionButton {
+                    anchors.top:parent.top; anchors.right:parent.right; anchors.margins:12; z:5
+                    visible:board.admin; enabled:!board.busy; glyph:"edit"; kind:"secondary"
+                    implicitWidth:34; implicitHeight:34; hint:qsTr("Edit notice")
+                    onClicked:board.edit(tile.modelData)
+                }
                 ColumnLayout {
                     anchors.fill:parent; anchors.margins:13; spacing:9
                     Carousel {
@@ -197,7 +234,7 @@ ColumnLayout {
                         Layout.fillWidth:true; Layout.preferredHeight:tile.height-169
                     }
                     RowLayout {
-                        spacing:6
+                        spacing:6; Layout.rightMargin:board.admin && !tile.photos.length ? 40 : 0
                         Glyph { name:"announce"; color:board.theme.accent; size:16 }
                         Label {
                             Layout.fillWidth:true; color:board.theme.textMuted; font.pixelSize:12
@@ -205,10 +242,7 @@ ColumnLayout {
                         }
                         Glyph { visible:tile.fileCount>0; name:"clip"; size:16; color:board.theme.textMuted }
                         Label { visible:tile.fileCount>0; text:tile.fileCount; color:board.theme.textMuted }
-                        ActionButton {
-                            visible:board.admin; enabled:!board.busy; glyph:"edit"; kind:"quiet"
-                            implicitHeight:30; hint:qsTr("Edit notice"); onClicked:board.edit(tile.modelData)
-                        }
+                        Label { visible:board.admin; Layout.leftMargin:8; text:(tile.index+1)+" / "+board.notices.length; color:board.theme.textMuted }
                     }
                     Label {
                         Layout.fillWidth:true; text:tile.modelData.title; textFormat:Text.PlainText; color:board.theme.text
@@ -229,7 +263,7 @@ ColumnLayout {
         ListView {
             anchors.fill:parent
             id: article
-            objectName: "noticeArticle"
+            objectName:board.awards ? "badgeArticle" : "noticeArticle"
             clip: true
             ScrollBar.vertical: ChatScrollBar { visible: size<1 }
             header: ColumnLayout {
@@ -242,15 +276,9 @@ ColumnLayout {
                         textFormat: Text.PlainText; text: board.current?.title || ""
                         color: board.theme.text; wrapMode: Text.Wrap
                     }
-                    ActionButton {
-                        objectName: "editNotice"
-                        visible: board.admin; enabled: !board.busy
-                        text: qsTr("Edit"); glyph: "edit"; kind: "secondary"
-                        onClicked: board.edit(board.current)
-                    }
                 }
                 Carousel {
-                    objectName:"noticeCarousel"; full:true; pictures:board.pictures
+                    objectName:board.awards ? "badgeCarousel" : "noticeCarousel"; full:true; pictures:board.pictures
                     visible:pictures.length>0; active:visible
                     Layout.fillWidth:true; Layout.preferredHeight:Math.min(475,Math.max(175,width*.54))
                 }

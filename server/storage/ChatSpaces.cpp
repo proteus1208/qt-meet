@@ -116,6 +116,8 @@ bool directory(QSqlDatabase db, qint64 me, bool admin, proto::SpaceList &out)
                m.user_id,a.user_id,w.user_id,
                (SELECT count(*) FROM conversation_members WHERE conversation_id=s.conversation_id),
                CASE WHEN lastmsg.deleted=1 THEN 'Message deleted'
+                    WHEN lower(f.mime) LIKE 'image/%' THEN '🖼️ Image'
+                    WHEN lower(f.mime) LIKE 'video/%' THEN '🎬 Video'
                     ELSE substr(coalesce(nullif(lastmsg.text,''),f.name),1,160) END,lastmsg.timestamp_ms,
                u.service,s.departing,
                (SELECT count(*) FROM messages x WHERE x.conversation_id=m.conversation_id

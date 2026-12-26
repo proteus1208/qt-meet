@@ -135,9 +135,24 @@ Item {
         }
         MouseArea {
             id:pointer; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor
-            readonly property int idx: Math.round(Math.max(0,Math.min(1,(mouseX-plot.x-plot.axisX)/plot.w))*(card.points.length-1))
+            readonly property point origin:plot.mapToItem(pointer,0,0)
+            readonly property real offset:Math.min(plot.w,Math.max(0,mouseX-origin.x-plot.axisX))
+            readonly property int idx: Math.round(offset/plot.w*(card.points.length-1))
+            readonly property bool over:containsMouse && mouseY>=origin.y+12 && mouseY<=origin.y+12+plot.h &&
+                mouseX>=origin.x+plot.axisX && mouseX<=origin.x+plot.axisX+plot.w && !!card.points[idx]
             Rectangle {
-                visible:pointer.containsMouse && pointer.mouseY>plot.y && pointer.mouseX>=plot.x+plot.axisX && !!card.points[pointer.idx]
+                visible:pointer.over
+                width:1; height:plot.h; y:pointer.origin.y+12
+                x:pointer.origin.x+plot.axisX+(card.points.length<2 ? pointer.offset : pointer.idx*plot.w/(card.points.length-1))
+                color:Qt.alpha(panel.theme.text,.43)
+                Rectangle {
+                    width:10; height:10; radius:5; x:-4.5
+                    y:plot.h*(1-Number(card.points[pointer.idx]?.[card.item.field]||0)/card.ceiling)-5
+                    color:plot.ink; border.color:panel.theme.surface; border.width:2
+                }
+            }
+            Rectangle {
+                visible:pointer.over
                 width:reading.implicitWidth+20; height:28
                 x:Math.min(parent.width-width-8,pointer.mouseX+8)
                 y:Math.max(8,pointer.mouseY-height-8)
@@ -230,7 +245,11 @@ Item {
         }
         Label {
             Layout.fillWidth:true; elide:Text.ElideRight; color:panel.theme.textDim; font.pixelSize:12
-            text:qsTr("%1 · %2 unexpected exits · Updated %3 · Double-click a graph for full screen")
+            ToolTip.visible:hoverInfo.hovered
+            ToolTip.text:text
+            HoverHandler { id:hoverInfo }
+            readonly property string errors:Object.entries(panel.dataSet.reasons||{}).map(pair=>pair[0]+" × "+pair[1]).join("   ·   ")
+            text:(errors ? errors+"   ·   " : "")+qsTr("%1 · %2 unexpected exits · Updated %3 · Double-click a graph for full screen")
                 .arg(panel.days===1?qsTr("Hourly"):panel.days===0||panel.days===365?qsTr("Monthly"):qsTr("Daily")).arg(panel.dataSet.exits||0)
                 .arg(panel.dataSet.calculated?Qt.formatTime(panel.dataSet.calculated,"hh:mm"):"—")
         }

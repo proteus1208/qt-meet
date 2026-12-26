@@ -87,6 +87,7 @@ ApplicationWindow {
     readonly property Theme theme: Theme {}
     property int currentPage: 13
     readonly property bool narrow: width < 970
+    readonly property bool hasLocalStream: Admin.channels.some(c=>!c.stationId || c.receiving)
     readonly property var pages: [qsTr("Service"), qsTr("Library"), qsTr("Live streams"), qsTr("Users"),
         qsTr("Settings"), qsTr("Automations"), qsTr("Audit"), qsTr("Pricing & gifts"), qsTr("Groups & channels"), qsTr("Messages"), qsTr("Storage"), qsTr("Network usage"), qsTr("Notice board"), qsTr("Home")]
     function messageUser(id) {
@@ -163,7 +164,6 @@ ApplicationWindow {
         }
     }
     ManageWallet { id: wallet }
-    AllowanceDialog { id: allowances; onClosed:plans.sync(); onRulesRequested:window.currentPage=11 }
     StorageDialog { id: storagePolicy; onClosed: { storagePage.refresh(); plans.sync() } }
     FolderDialog {
         id: folderDialog
@@ -643,7 +643,7 @@ ApplicationWindow {
                         Layout.fillWidth: true; Layout.fillHeight: true
                         clip: true; cacheBuffer: 0
                         cellWidth: Math.floor((width-6)/Math.max(1,Math.floor((width-6)/310)))
-                        cellHeight: Math.min(200,Math.round((cellWidth-34)*9/16))+220
+                        cellHeight: Math.min(200,Math.round((cellWidth-34)*9/16))+(window.hasLocalStream ? 220 : 181)
                         model: stationManager.filterId ? Admin.channels.filter(c=>c.stationId===stationManager.filterId) : Admin.channels
                         ScrollBar.vertical: ChatScrollBar {}
                         delegate: Item {
@@ -707,11 +707,19 @@ ApplicationWindow {
                                             suffix.selectAll(); suffix.forceActiveFocus()
                                         } }
                                     }
-                                    Toggle {
-                                        objectName: "allowRecording-"+chDelegate.modelData.id
-                                        text: qsTr("Allow recording")
-                                        checked: !!chDelegate.modelData.recordingAllowed
-                                        onToggled: if (!Admin.allowChannelRecording(chDelegate.modelData.id,checked)) checked=!checked
+                                    RowLayout {
+                                        Layout.fillWidth:true
+                                        Toggle {
+                                            objectName: "allowRecording-"+chDelegate.modelData.id
+                                            text: qsTr("Allow recording")
+                                            checked: !!chDelegate.modelData.recordingAllowed
+                                            onToggled: if (!Admin.allowChannelRecording(chDelegate.modelData.id,checked)) checked=!checked
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        ActionButton {
+                                            glyph: "trash"; hint: qsTr("Remove channel"); kind: "quiet"; ink: window.theme.danger
+                                            onClicked: Admin.removeChannel(chDelegate.modelData.id)
+                                        }
                                     }
                                     RowLayout {
                                         spacing: 8
@@ -726,11 +734,6 @@ ApplicationWindow {
                                             visible: !chDelegate.modelData.stationId
                                             text: chDelegate.modelData.url ? qsTr("Edit group") : qsTr("Edit")
                                             onClicked: channelEditor.openEdit(chDelegate.modelData)
-                                        }
-                                        Item { Layout.fillWidth: true }
-                                        ActionButton {
-                                            glyph: "trash"; hint: qsTr("Remove channel"); kind: "quiet"; ink: window.theme.danger
-                                            onClicked: Admin.removeChannel(chDelegate.modelData.id)
                                         }
                                     }
                                 }
@@ -760,8 +763,8 @@ ApplicationWindow {
 
                 // 4 — Settings
                 ScrollView {
-                    ScrollBar.vertical: ChatScrollBar {}
-                    id: settingsView
+                    ScrollBar.vertical: ChatScrollBar { objectName:"settingsScroller" }
+                    id: settingsView; objectName:"settingsView"
                     readonly property bool loadFee: visible && Admin.running
                     onLoadFeeChanged: if (loadFee) Qt.callLater(plans.submit,{op:"STATUS"})
                     clip: true
@@ -770,40 +773,18 @@ ApplicationWindow {
                         width: Math.max(1,settingsView.availableWidth - 24)
                         x: 8
                         spacing: 18
+                        PlanSettings { controller:plans; Layout.fillWidth:true; visible:Admin.running }
                         GridLayout {
                             Layout.fillWidth: true
                             Layout.topMargin: 8
-                            columns: settingsView.availableWidth>=650 ? 3 : 2
+                            columns: 1
                             uniformCellWidths: true
                             columnSpacing: 10
                             rowSpacing: 10
                             ActionButton {
                                 Layout.fillWidth: true; alignLeft: true
-                                objectName: "openAllowance"; text: qsTr("Pricing & usage")
-                                kind: "selected"; glyph: "coin"
-                                hint: qsTr("Set Premium and reset prices and the 30-day limit")
-                                enabled: Admin.running; onClicked: allowances.open()
-                            }
-                            ActionButton {
-                                Layout.fillWidth: true; alignLeft: true
-                                objectName: "openNetworkUsage"; text: qsTr("Network usage"); glyph: "transfer"
-                                hint: qsTr("Choose which messages, files and calls count")
-                                onClicked: window.currentPage=11
-                            }
-                            ActionButton {
-                                Layout.fillWidth: true; alignLeft: true
-                                objectName: "openStoragePolicy"; text: qsTr("Storage limits"); glyph: "storage"
-                                enabled: Admin.running; onClicked: storagePolicy.open()
-                            }
-                            ActionButton {
-                                Layout.fillWidth: true; alignLeft: true
                                 enabled:!Admin.starting; objectName: "openPorts"; text: qsTr("Server ports"); glyph: "settings"
                                 onClicked: portsDialog.open()
-                            }
-                            ActionButton {
-                                Layout.fillWidth: true; alignLeft: true
-                                enabled:!Admin.starting; objectName: "openDatabase"; text: qsTr("Database settings"); glyph: "server"
-                                onClicked: databaseDialog.open()
                             }
                         }
                         RowLayout {
@@ -1064,7 +1045,6 @@ ApplicationWindow {
                 AuditPage { id: auditView; catalog: plans.planState.emoji || [] }
                 PlansPage {
                     id: plans
-                    onAllowanceRequested:allowances.open()
                     // Load the shared catalog once, even if Pricing was never opened.
                     readonly property bool readingChat: Admin.running && (auditView.visible || direct.visible)
                     onReadingChatChanged: if (readingChat) Qt.callLater(function() {
@@ -1089,8 +1069,8 @@ ApplicationWindow {
                     }
                 }
                 AdminChat { id: direct; catalog: plans.planState.emoji || [] }
-                StoragePage { id: storagePage; onPolicyRequested:storagePolicy.open() }
-                NetworkUsagePage { onPricingRequested:allowances.open() }
+                StoragePage { id: storagePage; onDatabaseRequested:databaseDialog.open(); onPolicyRequested:storagePolicy.open() }
+                NetworkUsagePage {}
                 NoticeBoard {
                     admin:true; provider:Admin; busy:plans.busy || !Admin.running
                     notices:plans.planState.notices || []
@@ -1098,6 +1078,7 @@ ApplicationWindow {
                     Component { id:galleryWindow; ImageGallery {} }
                     onGallery:(items,index)=>galleryWindow.createObject(window,{playlist:items,playlistIndex:index,visible:true})
                     onEdit: entry => noticeEditor.start(entry)
+                    onReorder:ids=>plans.submit({op:"NOTICE_ORDER",ids:ids})
                     Connections {
                         target: Admin
                         function onRunningChanged() {

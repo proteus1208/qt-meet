@@ -18,6 +18,19 @@ Popup {
     readonly property var contact: Chat.contacts[String(card.peer)]
     readonly property bool admin: card.peer === Session.account.adminId
     readonly property bool blocked: Chat.blocked.indexOf(String(card.peer))>=0
+    property var awards:[]
+    property var level:({})
+    onAboutToShow:{
+        awards=[]; level={}
+        if (peer && !admin && !blocked) Session.requestGifts(peer)
+    }
+    Connections {
+        target:Session
+        function onDistinctionsReady(uid,list,rank) {
+            if (uid===card.peer && card.visible) { card.awards=list; card.level=rank }
+        }
+    }
+    MemberAwards { id:awardSheet; entries:card.awards }
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(390,parent.width-30)
@@ -71,6 +84,12 @@ Popup {
                     }
                 }
             }
+        }
+        RowLayout {
+            visible:!!card.level.number && !card.admin
+            Layout.fillWidth:true
+            Label { text:qsTr("Level %1").arg(card.level.number||1); color:card.theme.accent; Layout.fillWidth:true; font.bold:true }
+            ActionButton { visible:card.awards.length>0; kind:"selected"; glyph:"star"; text:qsTr("%1 badges").arg(card.awards.length); onClicked:awardSheet.open() }
         }
         Rectangle { visible:!card.admin; Layout.fillWidth: true; implicitHeight: 1; color: card.theme.border }
         ActionButton {

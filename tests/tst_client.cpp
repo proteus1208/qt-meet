@@ -2464,7 +2464,7 @@ private Q_SLOTS:
                 db.setDatabaseName(temp.filePath("db/qtmeet.db"));
                 QVERIFY(db.open());
                 QSqlQuery seed(db);
-                QVERIFY(seed.exec("INSERT INTO notices VALUES('demo','Local network service · Maintenance at 8 AM','Schedule','[]',1798099200000),('other','Second notice','Details','[]',1798012800000)"));
+                QVERIFY(seed.exec("INSERT INTO notices(id,title,body,attachments,updated_ms) VALUES('demo','Local network service · Maintenance at 8 AM','Schedule','[]',1798099200000),('other','Second notice','Details','[]',1798012800000)"));
                 QVERIFY(QDir().mkpath(temp.filePath("db/blobs/notices")));
                 QImage banner(400,240,QImage::Format_RGB32);
                 banner.fill(Qt::cyan);
